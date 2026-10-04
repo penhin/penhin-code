@@ -19,16 +19,8 @@ from penhin.tools.builtin.orchestration import (
 from penhin.tools.builtin.shell import command_escapes_workspace, command_is_dangerous, command_references_ignored_path, run_bash
 from penhin.orchestration.models import AgentJob, AgentRole, Artifact
 from penhin.result import Result
-from penhin.tools.task_state import TaskStatusManager
-from penhin.tools.builtin import tasks as task_tools
 
 from tests.helpers import run_spec_tool
-
-
-@pytest.fixture(autouse=True)
-def isolated_task_status(tmp_path, monkeypatch):
-    """Keep task-tool tests independent of any persisted local `.tasks` state."""
-    monkeypatch.setattr(task_tools, "task_status", TaskStatusManager(tmp_path / "tasks"))
 
 
 def test_agent_job_start_returns_persistent_uuid_and_preserves_root() -> None:
@@ -216,14 +208,6 @@ def test_bash_preserves_tail_without_duplicating_output_in_data() -> None:
     assert len(result.message.encode("utf-8")) <= 50_000
 
 
-def test_list_ignored_skills_path_mentions_loader() -> None:
-    result = run_list("skills")
-
-    assert result.ok is True
-    assert "ignored path: skills" in result.message
-    assert "load_skill" in result.message
-
-
 def test_read_cache_returns_placeholder_for_large_hit() -> None:
     path = Path(".cache-read-test.txt")
     try:
@@ -355,7 +339,6 @@ def test_task_tool_registered() -> None:
     assert "Use verify" in TOOL_SPECS["task"].description
     assert "isolated context" in TOOL_SPECS["task"].description
     assert TOOL_SPECS["task"].input_schema["properties"]["agent_type"]["enum"] == ["explore", "general", "plan"]
-    assert "plan_slug" in TOOL_SPECS["task_start"].input_schema["properties"]
 
 
 def test_verify_tool_registered() -> None:
@@ -369,79 +352,6 @@ def test_verify_tool_registered() -> None:
     assert "saved plan is loaded automatically" in TOOL_SPECS["verify"].description
     assert schema["required"] == ["goal"]
     assert {"goal", "plan", "plan_slug", "changes", "test_hint"} <= set(schema["properties"])
-
-
-def test_task_start_with_plan_sets_todos() -> None:
-    result = run_spec_tool(
-        "task_start",
-        subject="Build workflow",
-        plan=["inspect code", "make change", "run smoke"],
-    )
-    todos = run_spec_tool("todo_show")
-
-    assert result.ok is True
-    assert todos.ok is True
-    assert "1. [ ] inspect code" in todos.message
-    assert "2. [ ] make change" in todos.message
-    assert "3. [ ] run smoke" in todos.message
-
-    run_spec_tool("task_complete")
-
-
-def test_task_show_includes_current_todos() -> None:
-    run_spec_tool(
-        "task_start",
-        subject="Show planner state",
-        plan=["inspect code", "run smoke"],
-    )
-
-    result = run_spec_tool("task_show")
-
-    assert result.ok is True
-    assert result.data["subject"] == "Show planner state"
-    assert result.data["todos"] == [
-        {"index": 1, "text": "inspect code", "done": False},
-        {"index": 2, "text": "run smoke", "done": False},
-    ]
-    assert "Show planner state" in result.message
-    assert "inspect code" in result.message
-
-    run_spec_tool("task_complete")
-
-
-def test_task_complete_includes_todo_summary() -> None:
-    run_spec_tool(
-        "task_start",
-        subject="Complete planner state",
-        plan=["inspect code", "run smoke"],
-    )
-    run_spec_tool("todo_done", index=1)
-
-    result = run_spec_tool("task_complete", note="done")
-
-    assert result.ok is True
-    assert result.data["subject"] == "Complete planner state"
-    assert result.data["status"] == "completed"
-    assert result.data["todos"] == [
-        {"index": 1, "text": "inspect code", "done": True},
-        {"index": 2, "text": "run smoke", "done": False},
-    ]
-    assert result.data["todo_summary"] == {
-        "total": 2,
-        "done": 1,
-        "remaining": 1,
-    }
-
-def test_task_start_rejects_when_current_task_is_running() -> None:
-    first = run_spec_tool("task_start", subject="Current task")
-    second = run_spec_tool("task_start", subject="Accidental workflow step")
-
-    assert first.ok is True
-    assert second.ok is False
-    assert second.meta["code"] == "task_already_running"
-    assert second.data["current_task"]["subject"] == "Current task"
-
-    run_spec_tool("task_complete")
 
 
 def test_tool_schemas_match_handlers() -> None:
@@ -468,11 +378,8 @@ def test_tool_schemas_match_handlers() -> None:
         "integration_verify",
             "write",
             "edit",
-            "edit_batch",
         }
     assert "task" in handler_names
-    assert "task_start" in handler_names
-    assert "task_show" in handler_names
     assert "compact" in handler_names
     assert "snip" in handler_names
 
@@ -497,11 +404,8 @@ def test_tool_specs_declare_parallel_safety() -> None:
         "glob",
         "integration_show",
         "list",
-        "load_skill",
         "read",
         "search",
-        "task_show",
-        "todo_show",
         "workspace",
     }
     assert all(isinstance(spec.parallel_safe, bool) for spec in TOOL_SPECS.values())

@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
 from penhin.result import Result
+from penhin.agent.questions import answer_question, prompt_question
 from penhin.agent.planning_protocol import PlanningQuestion, parse_response
 
 if TYPE_CHECKING:
@@ -40,11 +41,12 @@ def accept_reply(context: RunContext, reply: str) -> None:
     reply = reply.strip()
     if not reply:
         return
-    if state.awaiting == "question" and reply == "4":
-        save_planning(context, replace(state, awaiting="answer"))
-    elif state.awaiting in {"question", "answer"}:
+    if state.awaiting in {"question", "answer"}:
         question = state.questions[0]
-        answer = question["options"][int(reply) - 1] if state.awaiting == "question" and reply in {"1", "2", "3"} else reply
+        answer = answer_question(question, reply, free_text=state.awaiting == "answer")
+        if answer is None:
+            save_planning(context, replace(state, awaiting="answer"))
+            return
         save_planning(context, replace(
             state, questions=state.questions[1:],
             answers=[*state.answers, {"question": question["question"], "answer": answer}],
@@ -64,10 +66,8 @@ def collect_replies(context: RunContext) -> Result:
     try:
         while context.planning.awaiting:
             state = context.planning
-            if state.awaiting == "question":
-                question = state.questions[0]
-                options = tuple((str(i), label) for i, label in enumerate(question["options"], 1))
-                reply = ui.prompt_plan_choice(question["question"], options + (("4", "其它"),))
+            if state.awaiting in {"question", "answer"}:
+                reply = prompt_question(state.questions[0], free_text=state.awaiting == "answer")
             elif state.awaiting == "approval":
                 reply = ui.prompt_plan_choice(state.content, (("1", "实施计划"), ("2", "计划有问题")))
             else:

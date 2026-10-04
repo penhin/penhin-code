@@ -74,35 +74,15 @@ def _available_tool_names(tool_names: set[str]) -> set[str]:
 
 
 def _readonly_tool_allowlist() -> set[str]:
-    return _available_tool_names({
-        "glob",
-        "list",
-        "read",
-        "search",
-        "workspace",
-    })
+    return {"read"}
 
 
 def _verification_tool_allowlist() -> set[str]:
-    return _available_tool_names({
-        "bash",
-        "compact",
-        "glob",
-        "list",
-        "read",
-        "search",
-        "task_show",
-        "todo_show",
-        "workspace",
-    })
+    return {"read", "bash"}
 
 
 def _child_tool_allowlist() -> set[str]:
-    return {
-        name
-        for name, spec in TOOL_SPECS.items()
-        if spec.available_to_child
-    }
+    return {"read", "edit", "bash"}
 
 
 def _agent_type_config(

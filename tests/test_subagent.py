@@ -17,7 +17,6 @@ from penhin.agent.prompts import (
 )
 from penhin.providers.protocols import LLMUsage
 from penhin.result import Result
-from penhin.tools.task_state import TaskStatusManager
 from penhin.tools import TOOL_SPECS
 from penhin.tools.builtin import tasks as task_tools
 from penhin.tools.builtin.plans import write_plan
@@ -145,7 +144,7 @@ def test_run_subagent_uses_verification_type() -> None:
     tool_names = {tool["name"] for tool in runtime.calls[0]["tools"]}
     assert result.ok is True
     assert runtime.calls[0]["system"] == build_verification_system()
-    assert {"bash", "read", "search", "task_show", "todo_show"} <= tool_names
+    assert {"bash", "read"} == tool_names
     assert "write" not in tool_names
     assert "edit" not in tool_names
     assert "task" not in tool_names
@@ -161,7 +160,7 @@ def test_run_subagent_uses_exploration_type() -> None:
     tool_names = {tool["name"] for tool in runtime.calls[0]["tools"]}
     assert result.ok is True
     assert runtime.calls[0]["system"] == build_exploration_system()
-    assert tool_names == {"glob", "list", "read", "search", "workspace"}
+    assert tool_names == {"read"}
     assert "bash" not in tool_names
     assert "write" not in tool_names
     assert "edit" not in tool_names
@@ -191,7 +190,7 @@ def test_run_subagent_uses_plan_type() -> None:
     assert runtime.calls[0]["system"] == build_plan_agent_system()
     assert runtime.calls[0]["system"].startswith("You are a software architect.")
     assert "penhin.dag/v1" in runtime.calls[0]["system"]
-    assert tool_names == {"glob", "list", "read", "search", "workspace"}
+    assert tool_names == {"read"}
     assert "bash" not in tool_names
     assert "write" not in tool_names
     assert "edit" not in tool_names
@@ -368,89 +367,3 @@ def test_verify_tool_handler_uses_verification_subagent() -> None:
     assert result.result.ok is True
     assert "finish work" in mocked_run_subagent.call_args.args[0]
     assert mocked_run_subagent.call_args.kwargs["agent_type"] == "verification"
-
-
-def test_run_verify_loads_current_task_plan_slug() -> None:
-    original_task_status = task_tools.task_status
-    slug = "verify-associated-plan-test"
-    plan_path = write_plan("1. implement verify\n2. run smoke", slug=slug)
-
-    try:
-        manager = TaskStatusManager(Path.cwd() / ".tasks-test-verify")
-        task_tools.task_status = manager
-        manager.start("verify work", plan_slug=slug)
-
-        with mocked_orchestration_service("verified") as mocked_run_subagent:
-            result = task_tools.run_verify(goal="confirm verification")
-
-        prompt = mocked_run_subagent.call_args.args[0]
-        assert result.ok is True
-        assert f"Plan ({slug}):\n1. implement verify\n2. run smoke" in prompt
-        assert mocked_run_subagent.call_args.kwargs["agent_type"] == "verification"
-        shown = manager.show()
-        assert shown.verified_plan_slug == slug
-    finally:
-        task_tools.task_status = original_task_status
-        plan_path.unlink(missing_ok=True)
-        test_tasks_dir = Path.cwd() / ".tasks-test-verify"
-        for path in test_tasks_dir.glob("*"):
-            path.unlink()
-        test_tasks_dir.rmdir()
-
-
-def test_run_verify_loads_explicit_plan_slug() -> None:
-    original_task_status = task_tools.task_status
-    slug = "verify-explicit-slug-test"
-    plan_path = write_plan("1. load explicit slug\n2. verify", slug=slug)
-
-    try:
-        manager = TaskStatusManager(Path.cwd() / ".tasks-test-explicit-slug")
-        task_tools.task_status = manager
-        manager.start("verify work", plan_slug="different-current-plan")
-
-        with mocked_orchestration_service("verified") as mocked_run_subagent:
-            result = task_tools.run_verify(
-                goal="confirm verification",
-                plan_slug=slug,
-            )
-
-        prompt = mocked_run_subagent.call_args.args[0]
-        assert result.ok is True
-        assert f"Plan ({slug}):\n1. load explicit slug\n2. verify" in prompt
-        assert manager.show().verified_plan_slug == slug
-    finally:
-        task_tools.task_status = original_task_status
-        plan_path.unlink(missing_ok=True)
-        test_tasks_dir = Path.cwd() / ".tasks-test-explicit-slug"
-        for path in test_tasks_dir.glob("*"):
-            path.unlink()
-        test_tasks_dir.rmdir()
-
-
-def test_run_verify_explicit_plan_overrides_current_task_plan_slug() -> None:
-    original_task_status = task_tools.task_status
-    slug = "verify-explicit-plan-test"
-    plan_path = write_plan("associated plan should not appear", slug=slug)
-
-    try:
-        manager = TaskStatusManager(Path.cwd() / ".tasks-test-explicit-verify")
-        task_tools.task_status = manager
-        manager.start("verify work", plan_slug=slug)
-
-        with mocked_orchestration_service("verified") as mocked_run_subagent:
-            result = task_tools.run_verify(
-                goal="confirm verification",
-                plan="explicit plan wins",
-            )
-
-        prompt = mocked_run_subagent.call_args.args[0]
-        assert result.ok is True
-        assert "Plan:\nexplicit plan wins" in prompt
-        assert "associated plan should not appear" not in prompt
-    finally:
-        task_tools.task_status = original_task_status
-        plan_path.unlink(missing_ok=True)
-        test_tasks_dir = Path.cwd() / ".tasks-test-explicit-verify"
-        for path in test_tasks_dir.glob("*"):
-            path.unlink()
-        test_tasks_dir.rmdir()

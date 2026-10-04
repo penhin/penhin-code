@@ -19,7 +19,6 @@ IGNORED_PATH_PARTS = [
     ".npmrc",
     ".pypirc",
     "__pycache__",
-    "skills",
 ]
 
 

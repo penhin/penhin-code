@@ -658,4 +658,4 @@ def test_plan_is_an_explicit_local_command_in_help_and_completion(tmp_path):
 def test_workspace_lists_only_current_model_tools():
     with patch("penhin.cli.commands._handlers.workspace_info", return_value={}) as workspace, patch("penhin.cli.ui.print_json"):
         router.handle_local_command("/workspace", empty_context())
-    workspace.assert_called_once_with(["read", "edit", "bash"])
+    workspace.assert_called_once_with(["read", "edit", "bash", "ask_user"])

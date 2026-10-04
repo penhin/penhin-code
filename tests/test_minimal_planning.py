@@ -256,7 +256,7 @@ def test_model_cannot_enter_planning_through_tools_or_structured_text(tmp_path, 
     assert state.terminal_reason == TerminalReason.END_TURN
     assert not context.planning.active
     assert not context.planning.approved
-    assert {tool["name"] for tool in provider.requests[0]["tools"]} == {"read", "edit", "bash"}
+    assert {tool["name"] for tool in provider.requests[0]["tools"]} == {"read", "edit", "bash", "ask_user"}
     result = json.loads(context.messages[-2]["content"][0]["content"])
     assert result["meta"]["code"] == "unknown_tool"
 
@@ -306,4 +306,4 @@ def test_planning_discovers_searches_and_reads_code_without_shell_or_writes(tmp_
     assert not (tmp_path / "forbidden").exists()
     assert (source / "parser.py").read_text() == "def parse_config():\n    return {}\n"
     assert state.terminal_reason == TerminalReason.PLAN_SELECTION_REQUIRED
-    assert {tool["name"] for tool in provider.requests[0]["tools"]} == {"read", "edit", "bash"}
+    assert {tool["name"] for tool in provider.requests[0]["tools"]} == {"read", "edit", "bash", "ask_user"}

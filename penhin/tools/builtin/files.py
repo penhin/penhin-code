@@ -122,7 +122,7 @@ def run_read(
             key,
             result,
             description=f"read {path}",
-            is_valid=(lambda: True) if continuing_snapshot else file_validator(file_path, signature),
+            is_valid=(lambda: True) if signature is None else file_validator(file_path, signature),
         )
     except Exception as error:
         return Result.failure(f"Error: {error}", code="read_error")
@@ -152,7 +152,7 @@ def _read_directory(path: str, limit: int | None, offset: int, pattern: str | No
     )
 
 
-def run_write(path: str, content: str = None) -> Result:
+def run_write(path: str, content: str | None = None) -> Result:
     try:
         if not write_is_allowed():
             return Result.failure("Error: writes are disabled for this agent worktree", code="readonly_workspace")
@@ -171,14 +171,13 @@ def run_write(path: str, content: str = None) -> Result:
         return Result.failure(f"Error: {error}", code="write_error")
 
 
-def run_list(path: str = ".", limit: int = None) -> Result:
+def run_list(path: str = ".", limit: int | None = None) -> Result:
     try:
         resolved = (WORKDIR / path).resolve()
         ignored_part = ignored_path_part(resolved)
         if ignored_part:
-            hint = " Use load_skill(name=...) for skill instructions." if ignored_part == "skills" else ""
             return Result.success(
-                f"(ignored path: {ignored_part}.{hint})",
+                f"(ignored path: {ignored_part}.)",
                 data={"path": path, "ignored_part": ignored_part},
             )
 
@@ -218,7 +217,13 @@ def run_list(path: str = ".", limit: int = None) -> Result:
         return Result.failure(f"Error: {error}", code="list_error")
 
 
-def run_edit(path: str, old: str, new: str) -> Result:
+def run_edit(path: str | None = None, old: str | None = None, new: str | None = None, *, edits: list[dict[str, str]] | None = None) -> Result:
+    if edits is not None:
+        if any(value is not None for value in (path, old, new)):
+            return Result.failure("Use edits or path/old/new, not both", code="invalid_tool_input")
+        return run_edit_batch(edits)
+    if path is None or old is None or new is None:
+        return Result.failure("Provide edits or path/old/new", code="invalid_tool_input")
     try:
         if not write_is_allowed():
             return Result.failure("Error: edits are disabled for this agent worktree", code="readonly_workspace")
@@ -256,8 +261,10 @@ def run_edit_batch(edits: list[dict[str, str]]) -> Result:
                     raise ValueError("Each edit requires string path, snapshot_id, old, and new")
                 file_path = safe_path(edit["path"])
                 snapshot_id, snapshot_lines, _size = _read_snapshot(file_path, edit["snapshot_id"])
-                original, current, _snapshot = prepared.get(file_path, (file_path.read_text(encoding="utf-8"), file_path.read_text(encoding="utf-8"), snapshot_id))
-                if current.splitlines() != snapshot_lines:
+                raw = file_path.read_bytes()
+                identity = hashlib.sha256(str(file_path).encode("utf-8") + b"\0" + raw).hexdigest()[:24]
+                original, current, _snapshot = prepared.get(file_path, (raw.decode("utf-8"), raw.decode("utf-8"), snapshot_id))
+                if identity != snapshot_id:
                     raise ValueError(f"Stale read snapshot for {edit['path']}")
                 count = current.count(edit["old"])
                 if count != 1:

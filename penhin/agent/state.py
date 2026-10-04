@@ -21,6 +21,7 @@ class AgentPhase(str, Enum):
 
 class TerminalReason(str, Enum):
     PLAN_SELECTION_REQUIRED = "plan_selection_required"
+    USER_INPUT_REQUIRED = "user_input_required"
     END_TURN = "end_turn"
     CIRCUIT_OPEN = "circuit_open"
     NO_TOOL_RESULTS = "no_tool_results"
@@ -75,6 +76,8 @@ def finish(
 
 def step_agent(context: RunContext, state: AgentState, deps: AgentDeps) -> AgentState:
     if state.phase == AgentPhase.COMPACT_CONTEXT:
+        if context.clarification.awaiting:
+            return finish(state, TerminalReason.USER_INPUT_REQUIRED)
         if context.planning.awaiting:
             return finish(state, TerminalReason.PLAN_SELECTION_REQUIRED)
         deps.compact_context(context)

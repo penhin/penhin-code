@@ -1,14 +1,11 @@
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from penhin.result import Result
-from penhin.tools.task_state import TaskStatusManager
 from penhin.tools import PARENT_TOOLS, TOOL_SPECS
-from penhin.tools.builtin import tasks as task_tools
 from penhin.agent.messages import block_get
 
 try:
@@ -27,9 +24,6 @@ TOOL_PROMPTS = {
     "task": "Call the `task` tool with task exactly `Reply with the word done and do not use tools.`.",
     "verify": "Call the `verify` tool with goal exactly `Confirm the work is complete`.",
     "compact": "Call the `compact` tool with an empty input object.",
-    "task_start": "Call the `task_start` tool with subject exactly `llm tool test task`.",
-    "task_show": "Call the `task_show` tool with id 1.",
-    "task_complete": "Call the `task_complete` tool with note exactly `done`.",
     "agent_job_start": (
         "Call the `agent_job_start` tool with task exactly "
         "`Reply with the word done and do not use tools.`."
@@ -43,10 +37,6 @@ TOOL_PROMPTS = {
         "old exactly `old`, and new exactly `new`."
     ),
     "search": "Call the `search` tool with query exactly `penhin-code`, path exactly `README.md`, and limit 1.",
-    "todo_set": "Call the `todo_set` tool with items exactly [`inspect`, `verify`].",
-    "todo_show": "Call the `todo_show` tool with an empty input object.",
-    "todo_done": "Call the `todo_done` tool with index 1.",
-    "todo_clear": "Call the `todo_clear` tool with an empty input object.",
     "workspace": "Call the `workspace` tool with an empty input object.",
 }
 
@@ -57,14 +47,7 @@ EXECUTE_HANDLER_TOOLS = {
     "list",
     "edit",
     "search",
-    "todo_set",
-    "todo_show",
-    "todo_done",
-    "todo_clear",
     "workspace",
-    "task_start",
-    "task_show",
-    "task_complete",
 }
 
 
@@ -159,14 +142,6 @@ def call_expected_tool(runtime, expected_tool: str):
     return tool_use, response, messages
 
 
-def prepare_handler_state() -> TaskStatusManager:
-    manager = TaskStatusManager(Path(tempfile.mkdtemp(prefix="penhin-llm-tools-")))
-    main_task = manager.start("existing main task")
-    assert main_task.id == 1
-
-    return manager
-
-
 def restore_handler_state() -> None:
     for path in (Path(".llm_tool_test.txt"), Path(".llm_tool_test_edit.txt")):
         path.unlink(missing_ok=True)
@@ -178,8 +153,6 @@ def execute_handler(tool_use) -> Result:
 
     if tool_name == "edit":
         Path(".llm_tool_test_edit.txt").write_text("old", encoding="utf-8")
-    if tool_name in {"todo_show", "todo_done"}:
-        run_spec_handler("todo_set", items=["inspect", "verify"])
 
     return run_spec_handler(tool_name, **block_get(tool_use, "input", {}))
 
@@ -192,11 +165,8 @@ def test_llm_calls_requested_tool() -> None:
 
     init_runtime()
     runtime = get_runtime()
-    manager = prepare_handler_state()
-    original_task_status = task_tools.task_status
 
     try:
-        task_tools.task_status = manager
         for expected_tool in tool_test_names():
             print(f"[llm-tool-test] requesting {expected_tool}")
             tool_use, _, _ = call_expected_tool(runtime, expected_tool)
@@ -206,7 +176,6 @@ def test_llm_calls_requested_tool() -> None:
                 if handler_result.ok is False:
                     raise AssertionError(f"{tool_name} handler failed: {handler_result.to_json()}")
     finally:
-        task_tools.task_status = original_task_status
         restore_handler_state()
 
 

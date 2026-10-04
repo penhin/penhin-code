@@ -26,7 +26,7 @@ def test_default_session_catalog_hides_and_rejects_retired_model_tools(tmp_path,
     provider = Provider()
     try:
         call_llm(context, provider, runtime.catalog())
-        assert {tool["name"] for tool in provider.request["tools"]} == {"read", "edit", "bash"}
+        assert {tool["name"] for tool in provider.request["tools"]} == {"read", "edit", "bash", "ask_user"}
         response = type("Response", (), {"content": [
             {"type": "tool_use", "id": "retired", "name": "compact", "input": {}},
             {"type": "tool_use", "id": "plan", "name": "plan", "input": {}},

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ from penhin.agent.compaction import (
 )
 from penhin.agent.projection import mark_message_snipped
 from penhin.agent.planning import PlanningState
+from penhin.agent.clarification import ClarificationState
 from penhin.permissions import PermissionMode
 from penhin.result import Result
 from penhin.tools.execution import ApprovalFlow, PermissionPolicy
@@ -33,18 +35,12 @@ POST_DELEGATION_BLOCKED_TOOLS = {
     "compact",
     "glob",
     "list",
-    "load_skill",
     "search",
     "snip",
     "task",
-    "task_complete",
-    "task_start",
     "verify",
     "workspace",
     "agent_job_start",
-    "todo_clear",
-    "todo_done",
-    "todo_set",
 }
 
 
@@ -63,14 +59,18 @@ class RunContext:
     runtime_envelope: RuntimeEnvelope | None = None
     runtime_envelope_recorded: bool = False
     planning: PlanningState = field(default_factory=PlanningState)
+    clarification: ClarificationState = field(default_factory=ClarificationState)
 
     def __post_init__(self) -> None:
         self.restore_planning()
 
     def restore_planning(self) -> None:
         self.planning = PlanningState()
+        self.clarification = ClarificationState()
         if self.session_manager is not None:
             for entry in self.session_manager.branch_entries():
+                if entry["type"] == "clarification":
+                    self.clarification = ClarificationState(**entry["state"])
                 if entry["type"] == "planning":
                     self.planning = PlanningState.from_entry(entry)
 
@@ -85,7 +85,12 @@ class RunContext:
         if not is_tool_result_content(content):
             self.clear_post_delegation_guard()
             from penhin.agent.planning import accept_reply, collect_replies, save_planning
-            if isinstance(content, str) and self.planning.awaiting:
+            if isinstance(content, str) and self.clarification.awaiting:
+                from penhin.agent import clarification
+                clarification.accept_reply(self, content)
+                result = clarification.collect_replies(self)
+                content = result.message + "\n" + json.dumps(result.data, ensure_ascii=False)
+            elif isinstance(content, str) and self.planning.awaiting:
                 accept_reply(self, content)
                 if self.planning.awaiting:
                     collect_replies(self)

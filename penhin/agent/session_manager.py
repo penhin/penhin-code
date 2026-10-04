@@ -443,6 +443,9 @@ class SessionManager:
             from dataclasses import asdict
             from penhin.agent.planning import PlanningState
             forked.append_entry("planning", state=asdict(PlanningState.from_entry(planning)))
+        clarification = next((entry for entry in reversed(self.branch_entries(target)) if entry["type"] == "clarification"), None)
+        if clarification is not None:
+            forked.append_entry("clarification", state=clarification["state"])
         return forked
 
     def render_tree(self) -> list[str]:

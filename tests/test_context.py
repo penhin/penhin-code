@@ -55,8 +55,6 @@ def test_post_delegation_guard_blocks_bypass_tools() -> None:
     bash_block = context.post_delegation_tool_block("bash")
     compact_block = context.post_delegation_tool_block("compact")
     workspace_block = context.post_delegation_tool_block("workspace")
-    task_start_block = context.post_delegation_tool_block("task_start")
-    todo_set_block = context.post_delegation_tool_block("todo_set")
 
     assert bash_block is not None
     assert bash_block.meta["code"] == "post_delegation_broad_tool_blocked"
@@ -65,7 +63,3 @@ def test_post_delegation_guard_blocks_bypass_tools() -> None:
     assert compact_block.meta["code"] == "post_delegation_broad_tool_blocked"
     assert workspace_block is not None
     assert workspace_block.meta["code"] == "post_delegation_broad_tool_blocked"
-    assert task_start_block is not None
-    assert task_start_block.meta["code"] == "post_delegation_broad_tool_blocked"
-    assert todo_set_block is not None
-    assert todo_set_block.meta["code"] == "post_delegation_broad_tool_blocked"

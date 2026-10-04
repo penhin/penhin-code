@@ -48,7 +48,10 @@ def _save_plan_and_exit(payload: dict[str, Any], context: object) -> Result:
     from penhin.tools.builtin.plan_mode import run_exit_plan
     return run_exit_plan(payload["plan_content"], context)
 
+from penhin.agent.clarification import ask_user
+
 DEFAULT_EFFECTS: dict[str, EffectDefinition] = {
+    "ask_user": ({"required": {"questions": list}, "optional": set()}, ask_user),
     "compact_context": ({"required": {}, "optional": set()}, _compact),
     "snip_turns": ({"required": {"selectors": (str, list)}, "optional": set()}, _snip),
     "enter_plan_mode": ({"required": {}, "optional": set()}, _enter_plan),
@@ -91,8 +94,10 @@ class ToolInvocation:
         approval = approval or default_approval_flow(policy, catalog)
         call_id, start = f"tool-{next(_CALL_IDS)}", time.perf_counter()
         spec = catalog.get(tool_name)
+        if getattr(getattr(context, "clarification", None), "awaiting", ""):
+            return ToolRun(Result.failure("Answer the pending questions before further tools.", code="user_input_required"))
         planning = getattr(context, "planning", None)
-        if planning is not None and planning.active and spec is not None and spec.category != ToolCategory.readonly:
+        if planning is not None and planning.active and spec is not None and spec.category != ToolCategory.readonly and tool_name != "ask_user":
             return ToolRun(Result.failure("Implementation waits for final user approval in CLI planning mode. Use read to inspect, then submit questions or a complete proposal in your response.", code="plan_selection_required"))
         access = check_tool_access(tool_name, tool_input, policy, approval, catalog)
         if access is not None:

@@ -107,7 +107,7 @@ def test_runtime_permission_setup_for_parent_modes() -> None:
 
     auto_policy, auto_approval = tool_runtime.runtime_permission_setup("auto-review")
     assert "read" in auto_policy.allow
-    assert "task_show" in auto_policy.allow
+    assert "task_show" not in auto_policy.allow
     assert "write" in auto_policy.deny
     assert "bash" in auto_policy.allow
     assert not auto_approval.is_approved("bash", {"command": "git status"})

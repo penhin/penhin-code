@@ -41,7 +41,7 @@ class SkillLoader:
         for skill_file in self._skill_files():
             try:
                 metadata, _ = self._parse_frontmatter(skill_file.read_text(encoding="utf-8"))
-            except OSError:
+            except (OSError, UnicodeError):
                 continue
             name = metadata.get("name", skill_file.parent.name)
             if isinstance(name, str) and _SKILL_NAME.fullmatch(name):
@@ -54,11 +54,31 @@ class SkillLoader:
         for name, skill_file in self._discover().items():
             try:
                 metadata, _ = self._parse_frontmatter(skill_file.read_text(encoding="utf-8"))
-            except OSError:
+            except (OSError, UnicodeError):
                 continue
             description = " ".join(str(metadata.get("description", "No description")).split())
             descriptions[name] = description
         return descriptions
+
+    def metadata(self) -> list[dict[str, str]]:
+        """Describe readable workspace skills without putting their bodies in context."""
+        from penhin.tools.builtin.workspace import is_ignored_path
+
+        entries = []
+        for name, path in self._discover().items():
+            location = path.resolve()
+            if is_ignored_path(location):
+                continue
+            try:
+                metadata, _ = self._parse_frontmatter(location.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError):
+                continue
+            entries.append({
+                "name": name,
+                "description": " ".join(str(metadata.get("description", "No description")).split()),
+                "location": str(location),
+            })
+        return entries
 
     def get_descriptions(self) -> str:
         descriptions = self.list_skills()
