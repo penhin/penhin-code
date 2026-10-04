@@ -21,34 +21,13 @@ SYSTEM = (
 )
 
 TOOL_PROMPTS = {
-    "task": "Call the `task` tool with task exactly `Reply with the word done and do not use tools.`.",
-    "verify": "Call the `verify` tool with goal exactly `Confirm the work is complete`.",
-    "compact": "Call the `compact` tool with an empty input object.",
-    "agent_job_start": (
-        "Call the `agent_job_start` tool with task exactly "
-        "`Reply with the word done and do not use tools.`."
-    ),
-    "bash": "Call the `bash` tool with command exactly `printf llm_tool_test`.",
-    "read": "Call the `read` tool with path exactly `README.md` and limit 1.",
-    "write": "Call the `write` tool with path exactly `.llm_tool_test.txt` and content exactly `hello`.",
-    "list": "Call the `list` tool with path exactly `.` and limit 1.",
-    "edit": (
-        "Call the `edit` tool with path exactly `.llm_tool_test_edit.txt`, "
-        "old exactly `old`, and new exactly `new`."
-    ),
-    "search": "Call the `search` tool with query exactly `penhin-code`, path exactly `README.md`, and limit 1.",
-    "workspace": "Call the `workspace` tool with an empty input object.",
+    "bash": "Call bash with command exactly `printf llm_tool_test`.",
+    "read": "Call read with path exactly `README.md` and limit 1.",
+    "edit": "Call edit with path `.llm_tool_test_edit.txt`, old `old`, and new `new`.",
+    "ask_user": 'Call ask_user with questions [{"question":"Target?","options":["A","B","C"]}].',
 }
 
-EXECUTE_HANDLER_TOOLS = {
-    "bash",
-    "read",
-    "write",
-    "list",
-    "edit",
-    "search",
-    "workspace",
-}
+EXECUTE_HANDLER_TOOLS = {"bash", "read", "edit"}
 
 
 def text_blocks(content) -> str:
@@ -89,7 +68,7 @@ def assert_registered_tool(expected_tool: str) -> None:
         raise AssertionError(f"{expected_tool} is not in PARENT_TOOLS")
     if expected_tool not in TOOL_SPECS:
         raise AssertionError(f"{expected_tool} is not in TOOL_SPECS")
-    if expected_tool != "compact" and TOOL_SPECS[expected_tool].handler is None:
+    if TOOL_SPECS[expected_tool].handler is None:
         raise AssertionError(f"{expected_tool} has no handler")
 
 
@@ -97,7 +76,7 @@ def run_spec_handler(tool_name: str, **kwargs) -> Result:
     handler = TOOL_SPECS[tool_name].handler
     if handler is None:
         raise AssertionError(f"{tool_name} has no handler")
-    return handler(**kwargs)
+    return handler(**kwargs).result
 
 
 def tool_test_names() -> list[str]:
@@ -148,9 +127,6 @@ def restore_handler_state() -> None:
 
 def execute_handler(tool_use) -> Result:
     tool_name = block_get(tool_use, "name")
-    if tool_name == "compact":
-        return Result(message="Compacted conversation history now")
-
     if tool_name == "edit":
         Path(".llm_tool_test_edit.txt").write_text("old", encoding="utf-8")
 
@@ -171,7 +147,7 @@ def test_llm_calls_requested_tool() -> None:
             print(f"[llm-tool-test] requesting {expected_tool}")
             tool_use, _, _ = call_expected_tool(runtime, expected_tool)
             tool_name = block_get(tool_use, "name")
-            if tool_name in EXECUTE_HANDLER_TOOLS or tool_name == "compact":
+            if tool_name in EXECUTE_HANDLER_TOOLS:
                 handler_result = execute_handler(tool_use)
                 if handler_result.ok is False:
                     raise AssertionError(f"{tool_name} handler failed: {handler_result.to_json()}")
@@ -189,7 +165,7 @@ def test_llm_calls_requested_tool_and_finishes() -> None:
 
     init_runtime()
     runtime = get_runtime()
-    expected_tool = os.getenv("LLM_TOOL_TEST_NAME", "workspace")
+    expected_tool = os.getenv("LLM_TOOL_TEST_NAME", "read")
     tool_use, response, messages = call_expected_tool(runtime, expected_tool)
     handler_result = run_spec_handler(tool_use.name, **tool_use.input)
     messages.append({"role": "assistant", "content": response.content})

@@ -8,6 +8,7 @@ import itertools
 import time
 from typing import Any
 from penhin.result import Result
+from penhin.agent.clarification import ask_user
 from penhin.tools.catalog import ToolCatalog
 from penhin.tools.registry import DEFAULT_TOOL_CATALOG
 from penhin.tools.types import ToolCategory, ToolEffect, ToolInput, ToolOutcome
@@ -22,40 +23,9 @@ _CALL_IDS = itertools.count(1)
 EffectExecutor = Callable[[dict[str, Any], object], Result]
 EffectDefinition = tuple[dict[str, Any], EffectExecutor]
 ApprovalResolver = Callable[[str, dict[str, Any], PermissionPolicy, ApprovalFlow], ToolRun]
-DELEGATION_TOOLS = {"task", "verify"}
-
-def _compact(_payload: dict[str, Any], context: object) -> Result:
-    if context is not None: context.request_force_compact()
-    return Result.success()
-
-def _snip(payload: dict[str, Any], context: object) -> Result:
-    if context is None: return Result.failure("No active session to snip.", code="missing_context")
-    value = payload["selectors"]
-    selector_texts = value.split() if isinstance(value, str) else [str(item) for item in value]
-    try:
-        from penhin.agent.context import parse_snip_selectors
-        selectors = parse_snip_selectors(selector_texts)
-    except ValueError:
-        return Result.failure("Invalid snip selector. Use turn numbers or ranges like 2 or 2-4.", code="invalid_tool_input")
-    snipped = context.force_snip_turns(selectors)
-    return Result.success(f"Marked {snipped} messages as snipped.", snipped=snipped)
-
-def _enter_plan(_payload: dict[str, Any], context: object) -> Result:
-    from penhin.tools.builtin.plan_mode import run_enter_plan
-    return run_enter_plan(context)
-
-def _save_plan_and_exit(payload: dict[str, Any], context: object) -> Result:
-    from penhin.tools.builtin.plan_mode import run_exit_plan
-    return run_exit_plan(payload["plan_content"], context)
-
-from penhin.agent.clarification import ask_user
 
 DEFAULT_EFFECTS: dict[str, EffectDefinition] = {
     "ask_user": ({"required": {"questions": list}, "optional": set()}, ask_user),
-    "compact_context": ({"required": {}, "optional": set()}, _compact),
-    "snip_turns": ({"required": {"selectors": (str, list)}, "optional": set()}, _snip),
-    "enter_plan_mode": ({"required": {}, "optional": set()}, _enter_plan),
-    "save_plan_and_exit": ({"required": {"plan_content": str}, "optional": set()}, _save_plan_and_exit),
 }
 
 @dataclass(frozen=True)
@@ -159,7 +129,6 @@ class ToolInvocation:
             effects.append({"kind": effect.kind, "status": "applied"})
         return ToolRun(
             outcome.result,
-            manual_compact=any(effect["kind"] == "compact_context" and effect["status"] == "applied" for effect in effects),
             effects=effects,
         )
 
@@ -174,22 +143,22 @@ class ToolInvocation:
             if not isinstance(effect.payload[key], expected): return f"Tool Effect {effect.kind}.{key} has the wrong type"
         return None
 
-    def execute_blocks(self, content: Any, execution: ToolExecutionContext) -> tuple[list[dict[str, Any]], bool]:
-        calls, results, batch, manual_compact = collect_tool_calls(content), [], [], False
+    def execute_blocks(self, content: Any, execution: ToolExecutionContext) -> list[dict[str, Any]]:
+        calls, results, batch = collect_tool_calls(content), [], []
         def flush() -> None:
-            nonlocal batch, manual_compact
+            nonlocal batch
             if not batch: return
             with ThreadPoolExecutor(max_workers=5) as executor: completed = list(executor.map(lambda call: self._run_call(call, execution), batch))
-            results.extend(block for _index, block, _compact in sorted(completed)); manual_compact = manual_compact or any(compact for _index, _block, compact in completed); batch = []
+            results.extend(block for _index, block in sorted(completed)); batch = []
         for call in calls:
             spec = execution.catalog.get(call.tool_name)
             if spec is not None and spec.parallel_safe and not spec.approval.requires_approval: batch.append(call)
             else:
-                flush(); _index, block, compact = self._run_call(call, execution); results.append(block); manual_compact = manual_compact or compact
+                flush(); _index, block = self._run_call(call, execution); results.append(block)
         flush()
-        return results, manual_compact
+        return results
 
-    def _run_call(self, call: ToolCall, execution: ToolExecutionContext) -> tuple[int, dict[str, Any], bool]:
+    def _run_call(self, call: ToolCall, execution: ToolExecutionContext) -> tuple[int, dict[str, Any]]:
         with execution.budget_lock:
             exhausted = execution.max_tool_calls is not None and execution.tool_calls_used >= execution.max_tool_calls
             if not exhausted:
@@ -197,8 +166,6 @@ class ToolInvocation:
         if exhausted:
             run = ToolRun(Result.failure(f"Tool budget exhausted before {call.tool_name}.", code="tool_budget_exhausted"))
         else:
-            blocked = execution.run_context.post_delegation_tool_block(call.tool_name) if execution.run_context is not None else None
-            run = ToolRun(blocked) if blocked else self.invoke(call.tool_name, call.tool_input, execution.policy, execution.approval, execution.run_context, execution.catalog)
+            run = self.invoke(call.tool_name, call.tool_input, execution.policy, execution.approval, execution.run_context, execution.catalog)
         if run.approval_required and execution.approval_resolver is not None: run = execution.approval_resolver(call.tool_name, call.tool_input, execution.policy, execution.approval)
-        if execution.run_context is not None and call.tool_name in DELEGATION_TOOLS and run.result.ok: execution.run_context.activate_post_delegation_guard(call.tool_name)
-        return call.index, tool_result_block(call, run), any(item["kind"] == "compact_context" and item["status"] == "applied" for item in run.effects)
+        return call.index, tool_result_block(call, run)

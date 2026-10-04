@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -96,34 +95,6 @@ def tree_signature(paths, workdir: Path) -> tuple:
         except (OSError, ValueError):
             continue
         entries.append((rel_path, stat.st_mtime_ns, stat.st_size))
-    return tuple(sorted(entries))
-
-
-def directory_tree_signature(
-    root: Path,
-    workdir: Path,
-    is_ignored,
-    recursive: bool = True,
-) -> tuple:
-    entries = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        current = Path(dirpath)
-        if is_ignored(current):
-            dirnames[:] = []
-            continue
-        dirnames[:] = [
-            dirname for dirname in dirnames
-            if not is_ignored(current / dirname)
-        ]
-        try:
-            stat = current.stat()
-            rel_path = str(current.relative_to(workdir))
-        except (OSError, ValueError):
-            continue
-        visible_filenames = tuple(sorted(filenames))
-        entries.append((rel_path, stat.st_mtime_ns, visible_filenames))
-        if not recursive:
-            dirnames[:] = []
     return tuple(sorted(entries))
 
 

@@ -5,7 +5,7 @@ from penhin.agent.planning_protocol import PROTOCOL
 from pathlib import Path
 
 from penhin.skills import load_skill
-from penhin.tools.registry import MODEL_DEFAULT_TOOLS, tool_description_lines
+from penhin.tools.registry import PARENT_TOOLS, tool_description_lines
 from penhin.orchestration.planning import dag_protocol_instructions
 
 
@@ -226,7 +226,7 @@ FILE_SCOPE_SECTION = (
 )
 
 
-def available_tools_section(tools=MODEL_DEFAULT_TOOLS) -> str:
+def available_tools_section(tools=PARENT_TOOLS) -> str:
     return "Available tools:\n" + "\n".join(tool_description_lines(tools))
 
 
@@ -239,7 +239,7 @@ def available_skills_section() -> str:
     )
 
 
-def build_main_system_sections(tools=MODEL_DEFAULT_TOOLS) -> list[str]:
+def build_main_system_sections(tools=PARENT_TOOLS) -> list[str]:
     return [
         xml_section("identity", IDENTITY_SECTION),
         xml_section("tool_usage", TOOL_USAGE_SECTION),
@@ -250,7 +250,7 @@ def build_main_system_sections(tools=MODEL_DEFAULT_TOOLS) -> list[str]:
     ]
 
 
-def build_main_system_base(tools=MODEL_DEFAULT_TOOLS) -> str:
+def build_main_system_base(tools=PARENT_TOOLS) -> str:
     return "\n\n".join(section.strip() for section in build_main_system_sections(tools) if section.strip())
 
 

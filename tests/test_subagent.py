@@ -1,5 +1,4 @@
 import sys
-from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,18 +15,6 @@ from penhin.agent.prompts import (
     build_verification_system,
 )
 from penhin.providers.protocols import LLMUsage
-from penhin.result import Result
-from penhin.tools import TOOL_SPECS
-from penhin.tools.builtin import tasks as task_tools
-from penhin.tools.builtin.plans import write_plan
-
-
-@contextmanager
-def mocked_orchestration_service(message: str):
-    with patch("penhin.orchestration.service.orchestration_service_from_env") as factory:
-        run_job = factory.return_value.run_job
-        run_job.return_value = Result.success(message)
-        yield run_job
 
 
 class FakeResponse:
@@ -279,8 +266,8 @@ def test_run_subagent_state_machine_stops_at_max_turns_after_tool_results() -> N
         call_llm=lambda ctx: response,
         record_llm_response=lambda ctx, resp: ctx.add_assistant_message(resp.content),
         should_continue_with_tools=lambda resp: True,
-        execute_tool_uses=lambda ctx, resp: (tool_results, False),
-        record_tool_results=lambda ctx, results, manual: ctx.add_tool_results(results),
+        execute_tool_uses=lambda ctx, resp: tool_results,
+        record_tool_results=lambda ctx, results: ctx.add_tool_results(results),
         handle_circuit_open=lambda ctx, error: events.append("circuit"),
     )
 
@@ -291,79 +278,3 @@ def test_run_subagent_state_machine_stops_at_max_turns_after_tool_results() -> N
     assert state.terminal_reason == TerminalReason.MAX_TURNS
     assert state.turn == 1
     assert context.messages[-1] == {"role": "user", "content": tool_results}
-
-
-def test_task_tool_exposes_limited_agent_types() -> None:
-    schema = TOOL_SPECS["task"].input_schema
-
-    assert schema["properties"]["agent_type"]["enum"] == ["explore", "general", "plan"]
-    assert schema["required"] == ["task"]
-
-
-def test_run_task_uses_general_subagent() -> None:
-    with mocked_orchestration_service("ok") as mocked_run_subagent:
-        result = task_tools.run_task("inspect work")
-
-    assert result.ok is True
-    mocked_run_subagent.assert_called_once_with("inspect work", agent_type="general")
-
-
-def test_run_task_uses_requested_subagent_type() -> None:
-    with mocked_orchestration_service("ok") as mocked_run_subagent:
-        result = task_tools.run_task("inspect work", agent_type="explore")
-
-    assert result.ok is True
-    mocked_run_subagent.assert_called_once_with("inspect work", agent_type="explore")
-
-
-def test_task_tool_handler_uses_general_subagent() -> None:
-    handler = TOOL_SPECS["task"].handler
-    assert handler is not None
-
-    with mocked_orchestration_service("ok") as mocked_run_subagent:
-        result = handler(task="inspect work")
-
-    assert result.result.ok is True
-    mocked_run_subagent.assert_called_once_with("inspect work", agent_type="general")
-
-
-def test_task_tool_handler_uses_requested_subagent_type() -> None:
-    handler = TOOL_SPECS["task"].handler
-    assert handler is not None
-
-    with mocked_orchestration_service("ok") as mocked_run_subagent:
-        result = handler(task="inspect work", agent_type="explore")
-
-    assert result.result.ok is True
-    mocked_run_subagent.assert_called_once_with("inspect work", agent_type="explore")
-
-
-def test_run_verify_uses_verification_subagent() -> None:
-    with mocked_orchestration_service("verified") as mocked_run_subagent:
-        result = task_tools.run_verify(
-            goal="add verification tool",
-            plan="wire tool registry",
-            changes="updated tools/tasks.py",
-            test_hint=".venv/bin/python tests/test_smoke.py",
-        )
-
-    assert result.ok is True
-    prompt = mocked_run_subagent.call_args.args[0]
-    assert "Goal:\nadd verification tool" in prompt
-    assert "Plan:\nwire tool registry" in prompt
-    assert "Changes:\nupdated tools/tasks.py" in prompt
-    assert "Suggested checks:\n.venv/bin/python tests/test_smoke.py" in prompt
-    mocked_run_subagent.assert_called_once()
-    assert mocked_run_subagent.call_args.kwargs["agent_type"] == "verification"
-
-
-def test_verify_tool_handler_uses_verification_subagent() -> None:
-    handler = TOOL_SPECS["verify"].handler
-    assert handler is not None
-
-    with mocked_orchestration_service("verified") as mocked_run_subagent:
-        result = handler(goal="finish work", test_hint="run smoke")
-
-    assert result.result.ok is True
-    assert "finish work" in mocked_run_subagent.call_args.args[0]
-    assert mocked_run_subagent.call_args.kwargs["agent_type"] == "verification"

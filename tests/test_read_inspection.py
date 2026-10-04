@@ -2,17 +2,17 @@
 import pytest
 
 from penhin.tools.execution import run_tool, runtime_permission_setup
-from penhin.tools.registry import MODEL_TOOL_CATALOG
+from penhin.tools.registry import DEFAULT_TOOL_CATALOG
 
 
 @pytest.fixture
 def inspect(tmp_path, monkeypatch):
-    for module in ("files", "workspace", "glob"):
+    for module in ("files", "workspace"):
         monkeypatch.setattr(f"penhin.tools.builtin.{module}.WORKDIR", tmp_path)
     policy, approval = runtime_permission_setup("full-access")
 
     def invoke(**arguments):
-        return run_tool("read", arguments, policy, approval, catalog=MODEL_TOOL_CATALOG).result
+        return run_tool("read", arguments, policy, approval, catalog=DEFAULT_TOOL_CATALOG).result
 
     return invoke
 

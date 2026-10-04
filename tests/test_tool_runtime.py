@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.tools.execution import service as tool_runtime
 from penhin.tools.execution.observability import input_summary
 from penhin.approval_rules import bash_command_operations, bash_prefix_matches, suggest_bash_prefix
 from penhin.agent.context import RunContext
@@ -17,44 +16,26 @@ from penhin.tools.execution import (
     PermissionPolicy,
     ToolRun,
     run_tool,
+    runtime_permission_setup,
     tool_names_for,
 )
 
 
-def test_tool_runtime_policy_and_control_signals() -> None:
-    assert "compact" in PARENT_AGENT_POLICY.allow
-    assert "snip" in PARENT_AGENT_POLICY.allow
-    assert "task" in PARENT_AGENT_POLICY.allow
-    assert "task" not in tool_names_for("child")
-
-    approval = ApprovalFlow.preapproved({"workspace", "compact"})
-
-    policy = PermissionPolicy(allow={"workspace", "compact"}, deny={"workspace"})
-    denied = run_tool("workspace", {}, policy)
-    assert denied.result.ok is False
-    assert "Denied by policy" in denied.result.error
-
-    policy = PermissionPolicy(allow={"workspace", "compact"}, deny=set())
-    workspace = run_tool("workspace", {}, policy)
-    assert workspace.result.ok is True
-    assert workspace.manual_compact is False
-
-    compact_run = run_tool("compact", {}, policy, approval)
-    assert compact_run.result.ok is True
-    assert compact_run.manual_compact is True
-
-    not_allowed = run_tool("read", {"path": "README.md"}, policy)
-    assert not_allowed.result.ok is False
-    assert "Not allowed by policy" in not_allowed.result.error
-
+def test_tool_runtime_policy_and_access() -> None:
+    assert PARENT_AGENT_POLICY.allow == {"read", "edit", "bash", "ask_user"}
+    assert tool_names_for("child") == {"read", "edit", "bash"}
+    denied = run_tool("read", {"path": "."}, PermissionPolicy(allow={"read"}, deny={"read"}))
+    assert denied.result.meta["code"] == "tool_denied"
+    allowed = run_tool("read", {"path": "."}, PermissionPolicy(allow={"read"}))
+    assert allowed.result.ok
+    not_allowed = run_tool("read", {"path": "."}, PermissionPolicy(allow=set()))
+    assert not_allowed.result.meta["code"] == "tool_not_allowed"
     approval_required = run_tool(
-        "write",
-        {"path": "README.md", "content": "test"},
-        PermissionPolicy(allow={"write"}, deny=set()),
-        ApprovalFlow.require_confirmation({"write"}),
+        "edit", {"path": "README.md", "old": "before", "new": "after"},
+        PermissionPolicy(allow={"edit"}), ApprovalFlow.require_confirmation({"edit"}),
     )
-    assert approval_required.result.ok is False
-    assert "Approval required" in approval_required.result.error
+    assert approval_required.approval_required
+    assert approval_required.result.meta["code"] == "tool_approval_required"
 
 
 def empty_context() -> RunContext:
@@ -65,7 +46,7 @@ def empty_context() -> RunContext:
     )
 
 
-def test_snip_tool_marks_selected_turns() -> None:
+def test_host_snip_marks_selected_turns() -> None:
     context = empty_context()
     context.messages[:] = [
         {"role": "user", "content": "first request"},
@@ -73,49 +54,28 @@ def test_snip_tool_marks_selected_turns() -> None:
         {"role": "user", "content": "second request"},
     ]
 
-    result = run_tool(
-        "snip",
-        {"selectors": ["1"]},
-        PermissionPolicy(allow={"snip"}, deny=set()),
-        ApprovalFlow.preapproved({"snip"}),
-        context=context,
-    )
-
-    assert result.result.ok is True
-    assert result.result.meta["snipped"] == 2
+    assert context.force_snip_turns([1]) == 2
     assert context.messages[0]["_meta"]["snipped"] is True
     assert context.messages[1]["_meta"]["snipped"] is True
     assert "_meta" not in context.messages[2]
 
 
-def test_snip_tool_requires_context() -> None:
-    result = run_tool(
-        "snip",
-        {"selectors": ["1"]},
-        PermissionPolicy(allow={"snip"}, deny=set()),
-        ApprovalFlow.preapproved({"snip"}),
-    )
-
-    assert result.result.ok is False
-    assert result.result.meta["code"] == "missing_context"
-
-
 def test_runtime_permission_setup_for_parent_modes() -> None:
-    default_policy, default_approval = tool_runtime.runtime_permission_setup("default")
-    assert "write" in default_policy.allow
-    assert not default_approval.is_approved("write", {"path": "demo.txt", "content": "hello"})
+    default_policy, default_approval = runtime_permission_setup("default")
+    assert "edit" in default_policy.allow
+    assert not default_approval.is_approved("edit", {"path": "demo.txt", "old": "before", "new": "hello"})
 
-    auto_policy, auto_approval = tool_runtime.runtime_permission_setup("auto-review")
+    auto_policy, auto_approval = runtime_permission_setup("auto-review")
     assert "read" in auto_policy.allow
     assert "task_show" not in auto_policy.allow
-    assert "write" in auto_policy.deny
+    assert "edit" in auto_policy.deny
     assert "bash" in auto_policy.allow
     assert not auto_approval.is_approved("bash", {"command": "git status"})
-    assert not auto_approval.is_approved("write", {"path": "demo.txt", "content": "hello"})
+    assert not auto_approval.is_approved("edit", {"path": "demo.txt", "old": "before", "new": "hello"})
 
-    full_policy, full_approval = tool_runtime.runtime_permission_setup("full-access")
-    assert "write" in full_policy.allow
-    assert full_approval.is_approved("write", {"path": "demo.txt", "content": "hello"})
+    full_policy, full_approval = runtime_permission_setup("full-access")
+    assert "edit" in full_policy.allow
+    assert full_approval.is_approved("edit", {"path": "demo.txt", "old": "before", "new": "hello"})
 
 
 def test_bash_prefix_approval_allows_matching_commands() -> None:
@@ -186,18 +146,17 @@ def test_tool_runtime_logs_result_status() -> None:
                 "penhin.tools.execution.invocation.ToolInvocation.apply_outcome",
             return_value=ToolRun(Result.failure("broken", code="tool_error")),
         ):
-            result = run_tool("workspace", {}, PermissionPolicy(allow={"workspace"}, deny=set()))
+            result = run_tool("read", {"path": "."}, PermissionPolicy(allow={"read"}, deny=set()))
     finally:
         restore_tool_logs(handler, logger, original_level, original_propagate)
 
     output = stream.getvalue()
     assert result.result.ok is False
     assert "[tool] start call_id=tool-" in output
-    assert "name=workspace input=<none>" in output
+    assert 'name=read input=path="."' in output
     assert "status=error" in output
     assert "duration_ms=" in output
     assert "code=tool_error" in output
-    assert "manual_compact=false" in output
     assert "approval_required=false" in output
     assert "message_chars=0" in output
     assert "error_chars=6" in output
@@ -210,13 +169,14 @@ def test_tool_runtime_logs_input_summary(tmp_path: Path, monkeypatch) -> None:
 
     monkeypatch.setattr(files, "WORKDIR", tmp_path)
     monkeypatch.setattr(workspace, "WORKDIR", tmp_path)
+    (tmp_path / "penhin.agent.loop.py").write_text("before")
     stream, handler, logger, original_level, original_propagate = capture_tool_logs()
     try:
         result = run_tool(
-            "write",
-            {"path": "penhin.agent.loop.py", "content": "secret content"},
-            PermissionPolicy(allow={"write"}, deny=set()),
-            ApprovalFlow.preapproved({"write"}),
+            "edit",
+            {"path": "penhin.agent.loop.py", "old": "before", "new": "secret content"},
+            PermissionPolicy(allow={"edit"}, deny=set()),
+            ApprovalFlow.preapproved({"edit"}),
         )
     finally:
         restore_tool_logs(handler, logger, original_level, original_propagate)
@@ -226,10 +186,9 @@ def test_tool_runtime_logs_input_summary(tmp_path: Path, monkeypatch) -> None:
     assert (tmp_path / "penhin.agent.loop.py").read_text() == "secret content"
     assert "[tool] start call_id=tool-" in output
     assert "status=ok" in output
-    assert "manual_compact=false" in output
     assert "approval_required=false" in output
-    assert 'input=content_sha="' in output
-    assert "content_chars=14" in output
+    assert 'input=new_sha="' in output
+    assert "new_chars=14" in output
     assert 'path="penhin.agent.loop.py"' in output
     assert "secret content" not in output
 
@@ -238,10 +197,10 @@ def test_tool_runtime_logs_blocked_access() -> None:
     stream, handler, logger, original_level, original_propagate = capture_tool_logs()
     try:
         result = run_tool(
-            "write",
-            {"path": "penhin.agent.loop.py", "content": "secret content"},
-            PermissionPolicy(allow={"write"}, deny=set()),
-            ApprovalFlow.require_confirmation({"write"}),
+            "edit",
+            {"path": "penhin.agent.loop.py", "old": "before", "new": "secret content"},
+            PermissionPolicy(allow={"edit"}, deny=set()),
+            ApprovalFlow.require_confirmation({"edit"}),
         )
     finally:
         restore_tool_logs(handler, logger, original_level, original_propagate)
@@ -250,34 +209,14 @@ def test_tool_runtime_logs_blocked_access() -> None:
     assert result.approval_required is True
     assert result.result.ok is False
     assert "[tool] blocked call_id=tool-" in output
-    assert "name=write" in output
+    assert "name=edit" in output
     assert "status=approval_required" in output
     assert "duration_ms=" in output
     assert "code=tool_approval_required" in output
     assert 'path="penhin.agent.loop.py"' in output
-    assert 'content_sha="' in output
-    assert "content_chars=14" in output
+    assert 'new_sha="' in output
+    assert "new_chars=14" in output
     assert "secret content" not in output
-
-
-def test_tool_runtime_logs_manual_compact_flag() -> None:
-    stream, handler, logger, original_level, original_propagate = capture_tool_logs()
-    try:
-        result = run_tool(
-            "compact",
-            {},
-            PermissionPolicy(allow={"compact"}, deny=set()),
-            ApprovalFlow.preapproved({"compact"}),
-        )
-    finally:
-        restore_tool_logs(handler, logger, original_level, original_propagate)
-
-    output = stream.getvalue()
-    assert result.manual_compact is True
-    assert result.result.ok is True
-    assert "name=compact" in output
-    assert "manual_compact=true" in output
-    assert "approval_required=false" in output
 
 
 def test_tool_runtime_reports_missing_required_input() -> None:
@@ -322,19 +261,22 @@ def test_tool_runtime_reports_invalid_input_type() -> None:
 
 
 def test_tool_runtime_reports_invalid_enum_value() -> None:
-    result = run_tool(
-        "task",
-        {"task": "verify work", "agent_type": "verification"},
-        PermissionPolicy(allow={"task"}, deny=set()),
-    )
+    from penhin.tools.catalog import ToolCatalog
+    from penhin.tools.types import ToolSpec, ToolCategory, ToolOutcome
+    catalog = ToolCatalog([ToolSpec(
+        name="choose", description="Choose a mode", category=ToolCategory.readonly,
+        input_schema={"type": "object", "properties": {"mode": {"type": "string", "enum": ["fast", "thorough"]}}},
+        handler=lambda **kwargs: ToolOutcome(Result.success()),
+    )])
+    result = run_tool("choose", {"mode": "unknown"}, PermissionPolicy(allow={"choose"}), catalog=catalog)
 
     assert result.result.ok is False
-    assert "Invalid input value: agent_type must be one of explore, general, plan" in result.result.error
+    assert "Invalid input value: mode must be one of fast, thorough" in result.result.error
     assert result.result.meta["code"] == "invalid_tool_input"
-    assert result.result.meta["field"] == "agent_type"
+    assert result.result.meta["field"] == "mode"
     assert result.result.meta["expected"] == "enum"
-    assert result.result.meta["allowed"] == ["explore", "general", "plan"]
-    assert result.result.meta["actual"] == "verification"
+    assert result.result.meta["allowed"] == ["fast", "thorough"]
+    assert result.result.meta["actual"] == "unknown"
 
 
 def test_tool_runtime_logs_unknown_input_fields_without_blocking() -> None:

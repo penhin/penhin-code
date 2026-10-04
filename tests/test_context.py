@@ -42,24 +42,3 @@ def test_run_context_stores_session_path() -> None:
     )
 
     assert context.session_path == session_path
-
-
-def test_post_delegation_guard_blocks_bypass_tools() -> None:
-    context = RunContext(
-        messages=[],
-        policy=empty_policy(),
-        approval=ApprovalFlow.require_confirmation(set()),
-    )
-    context.activate_post_delegation_guard("task")
-
-    bash_block = context.post_delegation_tool_block("bash")
-    compact_block = context.post_delegation_tool_block("compact")
-    workspace_block = context.post_delegation_tool_block("workspace")
-
-    assert bash_block is not None
-    assert bash_block.meta["code"] == "post_delegation_broad_tool_blocked"
-    assert "Do not call more tools" in bash_block.error
-    assert compact_block is not None
-    assert compact_block.meta["code"] == "post_delegation_broad_tool_blocked"
-    assert workspace_block is not None
-    assert workspace_block.meta["code"] == "post_delegation_broad_tool_blocked"

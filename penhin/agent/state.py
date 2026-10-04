@@ -36,7 +36,6 @@ class AgentState:
     turn: int = 0
     response: Any = None
     tool_results: ToolResults | None = None
-    manual_compact: bool = False
     last_stop_reason: str | None = None
     terminal_reason: TerminalReason | None = None
     error: str | None = None
@@ -48,8 +47,8 @@ class AgentDeps:
     call_llm: Callable[[RunContext], Any]
     record_llm_response: Callable[[RunContext, Any], None]
     should_continue_with_tools: Callable[[Any], bool]
-    execute_tool_uses: Callable[[RunContext, Any], tuple[ToolResults, bool]]
-    record_tool_results: Callable[[RunContext, ToolResults, bool], None]
+    execute_tool_uses: Callable[[RunContext, Any], ToolResults]
+    record_tool_results: Callable[[RunContext, ToolResults], None]
     handle_circuit_open: Callable[[RunContext, CircuitBreakerOpen], None]
 
 
@@ -68,7 +67,6 @@ def finish(
         phase=phase,
         response=None,
         tool_results=None,
-        manual_compact=False,
         terminal_reason=reason,
         error=error,
     )
@@ -115,25 +113,23 @@ def step_agent(context: RunContext, state: AgentState, deps: AgentDeps) -> Agent
         return replace(next_state, phase=AgentPhase.EXECUTE_TOOLS)
 
     if state.phase == AgentPhase.EXECUTE_TOOLS:
-        tool_results, manual_compact = deps.execute_tool_uses(context, state.response)
+        tool_results = deps.execute_tool_uses(context, state.response)
         if not tool_results:
             return finish(state, TerminalReason.NO_TOOL_RESULTS)
         return replace(
             state,
             phase=AgentPhase.RECORD_TOOL_RESULTS,
             tool_results=tool_results,
-            manual_compact=manual_compact,
         )
 
     if state.phase == AgentPhase.RECORD_TOOL_RESULTS:
         assert state.tool_results is not None
-        deps.record_tool_results(context, state.tool_results, state.manual_compact)
+        deps.record_tool_results(context, state.tool_results)
         return replace(
             state,
             phase=AgentPhase.COMPACT_CONTEXT,
             response=None,
             tool_results=None,
-            manual_compact=False,
         )
 
     return state

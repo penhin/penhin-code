@@ -147,7 +147,6 @@ def test_invalid_planning_input_never_reaches_user(tmp_path, monkeypatch, argume
     assert not context.planning.approved
 
 
-
 @pytest.mark.parametrize("choice, awaiting", [(None, "approval"), ("2", "feedback")])
 def test_cancelled_final_review_preserves_approval_boundary(tmp_path, monkeypatch, choice, awaiting):
     def select(*args):
@@ -228,11 +227,11 @@ def test_simple_task_uses_bash_without_planning(tmp_path, monkeypatch):
 
 def test_begin_planning_blocks_writes_before_questions(tmp_path, monkeypatch):
     from penhin.tools.execution import run_tool
-    from penhin.tools.registry import MODEL_TOOL_CATALOG
+    from penhin.tools.registry import DEFAULT_TOOL_CATALOG
 
     monkeypatch.setattr("penhin.tools.builtin.shell.WORKDIR", tmp_path)
     context = context_for(tmp_path)
-    blocked = run_tool("bash", {"command": "touch premature"}, context.policy, context.approval, context, MODEL_TOOL_CATALOG)
+    blocked = run_tool("bash", {"command": "touch premature"}, context.policy, context.approval, context, DEFAULT_TOOL_CATALOG)
     assert blocked.result.meta["code"] == "plan_selection_required"
     assert not (tmp_path / "premature").exists()
 
@@ -278,7 +277,7 @@ def test_planning_protocol_does_not_stream_raw_json_into_transcript(tmp_path, mo
 
 
 def test_planning_discovers_searches_and_reads_code_without_shell_or_writes(tmp_path, monkeypatch):
-    for module in ("files", "workspace", "glob", "shell"):
+    for module in ("files", "workspace", "shell"):
         monkeypatch.setattr(f"penhin.tools.builtin.{module}.WORKDIR", tmp_path)
     source = tmp_path / "src"
     source.mkdir()

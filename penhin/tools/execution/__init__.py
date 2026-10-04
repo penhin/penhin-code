@@ -4,7 +4,7 @@ from .approval import (
     ApprovalFlow, PARENT_AGENT_POLICY, PermissionPolicy, approval_key,
     runtime_permission_setup, tool_names_for,
 )
-from .service import ToolRun, execute_tool, run_tool
+from .service import ToolRun, run_tool
 from penhin.tools.catalog import ToolCatalog
 from penhin.tools.registry import DEFAULT_TOOL_CATALOG
 
@@ -21,5 +21,5 @@ class ToolExecutor:
 
 __all__ = [
     "ApprovalFlow", "PARENT_AGENT_POLICY", "PermissionPolicy", "ToolExecutor", "ToolRun",
-    "approval_key", "execute_tool", "run_tool", "runtime_permission_setup", "tool_names_for", "ToolCatalog",
+    "approval_key", "run_tool", "runtime_permission_setup", "tool_names_for", "ToolCatalog",
 ]

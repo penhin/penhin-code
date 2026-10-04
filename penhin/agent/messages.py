@@ -29,7 +29,7 @@ def add_tool_result_cache_control(tool_results: ToolResults) -> None:
             block["cache_control"] = dict(CACHE_CONTROL_EPHEMERAL)
             return
 
-def execute_tool_blocks(content: Any, execution_context: ToolExecutionContext) -> tuple[ToolResults, bool]:
-    results, manual_compact = ToolInvocation().execute_blocks(content, execution_context)
+def execute_tool_blocks(content: Any, execution_context: ToolExecutionContext) -> ToolResults:
+    results = ToolInvocation().execute_blocks(content, execution_context)
     add_tool_result_cache_control(results)
-    return results, manual_compact
+    return results

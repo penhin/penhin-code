@@ -5,15 +5,15 @@ from penhin.tools.execution.invocation import ToolInvocation
 from penhin.tools.types import ToolEffect, ToolOutcome
 
 
-def test_invocation_applies_registered_effect_and_records_it() -> None:
-    context = RunContext([], PermissionPolicy(allow={"compact"}), ApprovalFlow.preapproved({"compact"}))
-    invocation = ToolInvocation()
-
-    run = invocation.invoke("compact", {}, context.policy, context.approval, context)
-
+def test_invocation_applies_registered_effect_and_records_it(monkeypatch) -> None:
+    monkeypatch.setattr("penhin.cli.ui.prompt_plan_choice", lambda *args: "2")
+    context = RunContext([], PermissionPolicy(allow={"ask_user"}), ApprovalFlow())
+    run = ToolInvocation().invoke("ask_user", {"questions": [
+        {"question": "Target?", "options": ["A", "B", "C"]},
+    ]}, context.policy, context.approval, context)
     assert run.result.ok
-    assert run.manual_compact is True
-    assert run.effects == [{"kind": "compact_context", "status": "applied"}]
+    assert run.result.data["answers"] == [{"question": "Target?", "answer": "B"}]
+    assert run.effects == [{"kind": "ask_user", "status": "applied"}]
 
 
 def test_invocation_rejects_unknown_effect_without_mutating_session() -> None:
@@ -26,7 +26,6 @@ def test_invocation_rejects_unknown_effect_without_mutating_session() -> None:
     assert not run.result.ok
     assert run.result.meta["code"] == "unknown_tool_effect"
     assert run.effects == [{"kind": "unknown", "status": "failed", "code": "unknown_tool_effect"}]
-    assert context.pending_force_compact_hint is None
 
 
 def test_effect_failure_stops_later_effects() -> None:

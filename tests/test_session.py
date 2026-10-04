@@ -32,7 +32,7 @@ def test_interactive_skill_submission_loads_content_on_the_agent_queue(tmp_path,
     from types import SimpleNamespace
     from penhin.skills import SkillLoader
     from penhin.agent.session_manager import SessionManager
-    from penhin.tools.registry import MODEL_TOOL_CATALOG
+    from penhin.tools.registry import DEFAULT_TOOL_CATALOG
 
     skill = tmp_path / "skills" / "review" / "SKILL.md"
     skill.parent.mkdir(parents=True)
@@ -66,7 +66,7 @@ def test_interactive_skill_submission_loads_content_on_the_agent_queue(tmp_path,
     monkeypatch.setattr(main_module, "get_permission_mode", lambda: "default")
     monkeypatch.setattr(main_module, "resolve_envelope", lambda *args: None)
     monkeypatch.setattr(main_module, "plugin_runtime_for_session", lambda: SimpleNamespace(
-        catalog=lambda: MODEL_TOOL_CATALOG, active=lambda: (), close=lambda: None,
+        catalog=lambda: DEFAULT_TOOL_CATALOG, active=lambda: (), close=lambda: None,
     ))
     monkeypatch.setattr(main_module, "workspace_info", lambda *args: {})
     monkeypatch.setattr(main_module, "agent_loop", run_agent)

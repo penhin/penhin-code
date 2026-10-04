@@ -17,7 +17,7 @@ from penhin.runtime import AuthenticationRequired, runtime_manager
 from penhin.runtime.envelope import resolve_envelope
 from penhin.plugins.bootstrap import plugin_runtime_for_session
 from penhin.tools.execution import runtime_permission_setup
-from penhin.tools.registry import MODEL_DEFAULT_TOOLS, tool_names
+from penhin.tools.registry import PARENT_TOOLS, tool_names
 from penhin.tools.builtin.workspace import workspace_info
 from penhin.agent.session_store import sessions
 from penhin.cli import ui
@@ -37,7 +37,7 @@ def non_negative_int(value: str) -> int:
 
 
 def workspace_summary_line(info: dict[str, object] | None = None) -> str:
-    info = workspace_info(tool_names(MODEL_DEFAULT_TOOLS)) if info is None else info
+    info = workspace_info(tool_names(PARENT_TOOLS)) if info is None else info
     dirty = info.get("dirty_files_count")
     if dirty is None:
         dirty = "unknown"

@@ -87,11 +87,9 @@ PARENT_AGENT_POLICY = PermissionPolicy(allow=tool_names_for("parent"))
 def policy_for_runtime_mode(mode: str, catalog: ToolCatalog = DEFAULT_TOOL_CATALOG) -> PermissionPolicy:
     if mode == "auto-review":
         allow = tool_names_by_category({ToolCategory.readonly, ToolCategory.state}, catalog)
-        if catalog.get("compact") is not None:
-            allow.add("compact")
         if catalog.get("bash") is not None:
             allow.add("bash")
-        return PermissionPolicy(allow=allow, deny={"write", "edit", "task", "agent_job_start"}, mode=mode)
+        return PermissionPolicy(allow=allow, deny={"edit"}, mode=mode)
     return PermissionPolicy(allow=tool_names_for("parent", catalog), mode=mode)
 
 

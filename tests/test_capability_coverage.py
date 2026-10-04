@@ -27,13 +27,13 @@ def test_startup_skill_metadata_delivers_content_through_model_read(tmp_path, mo
 
 def test_model_edit_validates_all_snapshots_before_writing(tmp_path, monkeypatch):
     from penhin.tools.execution import run_tool
-    from penhin.tools.registry import MODEL_TOOL_CATALOG
+    from penhin.tools.registry import DEFAULT_TOOL_CATALOG
     for module in ('files', 'workspace'):
         monkeypatch.setattr(f'penhin.tools.builtin.{module}.WORKDIR', tmp_path)
     context = context_for(tmp_path, planning=False)
 
     def invoke(name, **payload):
-        return run_tool(name, payload, context.policy, context.approval, context, MODEL_TOOL_CATALOG).result
+        return run_tool(name, payload, context.policy, context.approval, context, DEFAULT_TOOL_CATALOG).result
 
     for name in ('a.txt', 'b.txt'):
         (tmp_path / name).write_text('before\n')
@@ -148,15 +148,15 @@ def test_model_creates_explores_edits_and_runs_checks(tmp_path, monkeypatch):
 
 def test_edit_rejects_newline_only_snapshot_change(tmp_path, monkeypatch):
     from penhin.tools.execution import run_tool
-    from penhin.tools.registry import MODEL_TOOL_CATALOG
+    from penhin.tools.registry import DEFAULT_TOOL_CATALOG
     for module in ('files', 'workspace'):
         monkeypatch.setattr(f'penhin.tools.builtin.{module}.WORKDIR', tmp_path)
     context = context_for(tmp_path, planning=False)
     target = tmp_path / 'line.txt'
     target.write_bytes(b'before\n')
-    snapshot = run_tool('read', {'path': 'line.txt'}, context.policy, context.approval, context, MODEL_TOOL_CATALOG).result.data['snapshot_id']
+    snapshot = run_tool('read', {'path': 'line.txt'}, context.policy, context.approval, context, DEFAULT_TOOL_CATALOG).result.data['snapshot_id']
     target.write_bytes(b'before\r\n')
     result = run_tool('edit', {'edits': [dict(path='line.txt', snapshot_id=snapshot, old='before', new='after')]},
-                      context.policy, context.approval, context, MODEL_TOOL_CATALOG).result
+                      context.policy, context.approval, context, DEFAULT_TOOL_CATALOG).result
     assert not result.ok
     assert target.read_bytes() == b'before\r\n'

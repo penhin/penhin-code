@@ -236,7 +236,6 @@ def build_subagent_deps(
     def record_subagent_tool_results(
         context: RunContext,
         tool_results: list[dict[str, Any]],
-        _manual_compact: bool,
     ) -> None:
         context.add_tool_results(tool_results)
         budget_exhausted["value"] = (

@@ -17,8 +17,6 @@ from penhin.agent.compaction import (
 from penhin.agent.projection import mark_message_snipped
 from penhin.agent.planning import PlanningState
 from penhin.agent.clarification import ClarificationState
-from penhin.permissions import PermissionMode
-from penhin.result import Result
 from penhin.tools.execution import ApprovalFlow, PermissionPolicy
 
 
@@ -29,21 +27,6 @@ if TYPE_CHECKING:
     from penhin.agent.session_manager import SessionManager
 
 
-POST_DELEGATION_READ_BUDGET = 3
-POST_DELEGATION_BLOCKED_TOOLS = {
-    "bash",
-    "compact",
-    "glob",
-    "list",
-    "search",
-    "snip",
-    "task",
-    "verify",
-    "workspace",
-    "agent_job_start",
-}
-
-
 @dataclass
 class RunContext:
     messages: list[dict[str, Any]]
@@ -51,10 +34,6 @@ class RunContext:
     approval: ApprovalFlow
     session_path: Path | None = None
     session_manager: SessionManager | None = None
-    post_delegation_read_budget: int | None = None
-    post_delegation_source: str = ""
-    pending_force_compact_hint: str | None = None
-    pre_plan_mode: PermissionMode | None = None
     plugin_runtime: Any = None
     runtime_envelope: RuntimeEnvelope | None = None
     runtime_envelope_recorded: bool = False
@@ -83,7 +62,6 @@ class RunContext:
 
     def add_user_message(self, content: Any) -> None:
         if not is_tool_result_content(content):
-            self.clear_post_delegation_guard()
             from penhin.agent.planning import accept_reply, collect_replies, save_planning
             if isinstance(content, str) and self.clarification.awaiting:
                 from penhin.agent import clarification
@@ -119,60 +97,6 @@ class RunContext:
 
     def add_tool_results(self, tool_results: list[dict[str, Any]]) -> None:
         self.add_user_message(tool_results)
-
-    def clear_post_delegation_guard(self) -> None:
-        self.post_delegation_read_budget = None
-        self.post_delegation_source = ""
-
-    def activate_post_delegation_guard(self, source_tool: str) -> None:
-        self.post_delegation_read_budget = POST_DELEGATION_READ_BUDGET
-        self.post_delegation_source = source_tool
-
-    def post_delegation_tool_block(self, tool_name: str) -> Result | None:
-        if self.post_delegation_read_budget is None:
-            return None
-
-        if tool_name in POST_DELEGATION_BLOCKED_TOOLS:
-            return Result.failure(
-                (
-                    f"Blocked broad {tool_name} after {self.post_delegation_source}. "
-                    "Use the delegated result as primary evidence; only narrow read calls "
-                    "are allowed to verify specific findings. Do not call more tools for "
-                    "this investigation; answer from the delegated result now. Do not ask "
-                    "the user to reset, retry, or grant more inspection for this same request."
-                ),
-                code="post_delegation_broad_tool_blocked",
-                source_tool=self.post_delegation_source,
-                blocked_tool=tool_name,
-                read_budget_remaining=self.post_delegation_read_budget,
-            )
-
-        if tool_name == "read":
-            if self.post_delegation_read_budget <= 0:
-                return Result.failure(
-                    (
-                        f"Post-delegation read budget exhausted after {self.post_delegation_source}. "
-                        "Do not call more tools for this investigation; summarize from the delegated result "
-                        "now. Do not ask the user to reset, retry, or grant more inspection for this same request."
-                    ),
-                    code="post_delegation_read_budget_exhausted",
-                    source_tool=self.post_delegation_source,
-                    blocked_tool=tool_name,
-                    read_budget_remaining=0,
-                )
-            self.post_delegation_read_budget -= 1
-
-        return None
-
-    def request_force_compact(self, hint: str | None = None) -> None:
-        self.pending_force_compact_hint = hint or ""
-
-    def consume_force_compact_hint(self) -> str | None:
-        if self.pending_force_compact_hint is None:
-            return None
-        hint = self.pending_force_compact_hint
-        self.pending_force_compact_hint = None
-        return hint or None
 
     def auto_compact_if_needed(self, context_window: int, reserve_tokens: int) -> bool:
         started = time.perf_counter()

@@ -1,9 +1,6 @@
-import json
 import os
 import subprocess
 from pathlib import Path
-
-from penhin.result import Result
 
 
 WORKDIR = Path.cwd().resolve()
@@ -101,8 +98,3 @@ def workspace_info(tool_names: list[str] | None = None) -> dict[str, object]:
         "test_command_hint": test_command_hint(),
         "tools": tool_names or [],
     }
-
-
-def run_workspace(tool_names: list[str] | None = None) -> Result:
-    info = workspace_info(tool_names)
-    return Result.success(json.dumps(info, ensure_ascii=False, indent=2), data=info)

@@ -10,7 +10,7 @@ from penhin.orchestration.permissions import write_is_allowed
 from penhin.tools.output_budget import MAX_TOOL_OUTPUT_LINES, bound_text
 
 from .cache import file_signature, file_validator, tool_result_cache, tree_signature, tree_validator
-from .workspace import IGNORED_PATH_PARTS, WORKDIR, is_ignored_path, iter_workspace_files
+from .workspace import WORKDIR, is_ignored_path, iter_workspace_files
 
 
 FILE_LOCK = threading.RLock()
@@ -28,18 +28,6 @@ def safe_path(path: str) -> Path:
         raise ValueError(f"Path is inside blocked directory: {path}")
 
     return resolved
-
-
-def ignored_path_part(path: Path) -> str | None:
-    try:
-        relative_parts = path.resolve().relative_to(WORKDIR).parts
-    except ValueError:
-        return None
-
-    for part in relative_parts:
-        if part in IGNORED_PATH_PARTS:
-            return part
-    return None
 
 
 def _read_snapshot(file_path: Path, snapshot_id: str | None) -> tuple[str, list[str], int]:
@@ -74,7 +62,7 @@ def run_read(
                 return Result.failure("Content search requires a nonempty query; pattern, snapshot_id and offset are not supported.", code="invalid_tool_input")
             if not file_path.exists():
                 return Result.failure(f"Path does not exist: {path}", code="read_error")
-            return run_search(query, path, limit=limit)
+            return _search(query, path, limit=limit)
         if file_path.is_dir():
             if snapshot_id is not None:
                 return Result.failure("snapshot_id is only supported for file reads.", code="invalid_tool_input")
@@ -131,10 +119,9 @@ def run_read(
 def _read_directory(path: str, limit: int | None, offset: int, pattern: str | None) -> Result:
     root = safe_path(path)
     if pattern is not None:
-        from .glob import glob_workspace_files
         if not pattern:
             return Result.failure("Filename pattern cannot be empty.", code="invalid_tool_input")
-        files = glob_workspace_files(root, pattern)
+        files = (file for file in root.glob(pattern) if file.is_file() and not is_ignored_path(file))
     else:
         files = iter_workspace_files(root)
     paths = sorted(str(file.relative_to(WORKDIR)) for file in files)
@@ -150,71 +137,6 @@ def _read_directory(path: str, limit: int | None, offset: int, pattern: str | No
               "complete": next_offset is None},
         count=len(page), truncated=next_offset is not None or bounded.truncated,
     )
-
-
-def run_write(path: str, content: str | None = None) -> Result:
-    try:
-        if not write_is_allowed():
-            return Result.failure("Error: writes are disabled for this agent worktree", code="readonly_workspace")
-        if content is None:
-            return Result.failure("Error: content is required", code="missing_content")
-        file_path = safe_path(path)
-        with FILE_LOCK:
-            file_path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(file_path, content)
-        tool_result_cache.clear()
-        return Result.success(
-            f"Wrote {len(content)} bytes to {path}",
-            data={"path": path, "bytes": len(content)},
-        )
-    except Exception as error:
-        return Result.failure(f"Error: {error}", code="write_error")
-
-
-def run_list(path: str = ".", limit: int | None = None) -> Result:
-    try:
-        resolved = (WORKDIR / path).resolve()
-        ignored_part = ignored_path_part(resolved)
-        if ignored_part:
-            return Result.success(
-                f"(ignored path: {ignored_part}.)",
-                data={"path": path, "ignored_part": ignored_part},
-            )
-
-        file_path = safe_path(path)
-        if not file_path.is_dir():
-            return Result.failure("Error: Path should be a dir", code="not_directory", data={"path": path})
-
-        key = ("list", str(file_path), limit)
-        cached = tool_result_cache.get(key)
-        if cached is not None:
-            return cached
-
-        def signature_factory():
-            return tree_signature(iter_workspace_files(file_path), WORKDIR)
-
-        signature = signature_factory()
-        paths = []
-        for child in iter_workspace_files(file_path):
-            paths.append(str(child.relative_to(WORKDIR)))
-            if limit and len(paths) >= limit:
-                paths.append("... (limit reached)")
-                break
-
-        result = Result.success(
-            "\n".join(paths),
-            data={"path": path, "paths": paths, "limit": limit},
-            count=len(paths),
-        )
-        return tool_result_cache.set(
-            key,
-            result,
-            description=f"list {path}",
-            is_valid=tree_validator(signature_factory, signature),
-        )
-
-    except Exception as error:
-        return Result.failure(f"Error: {error}", code="list_error")
 
 
 def run_edit(path: str | None = None, old: str | None = None, new: str | None = None, *, edits: list[dict[str, str]] | None = None) -> Result:
@@ -319,7 +241,7 @@ def _search_file(query: str, file_path: Path, workdir: Path, limit: int) -> list
     return matches
 
 
-def run_search(query: str, path: str = ".", limit: int | None = None, timeout: int = 30) -> Result:
+def _search(query: str, path: str = ".", limit: int | None = None, timeout: int = 30) -> Result:
     try:
         if limit is not None and limit < 0:
             return Result.failure("Error: limit cannot be negative", code="invalid_limit")

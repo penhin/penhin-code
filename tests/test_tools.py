@@ -1,87 +1,21 @@
-import json
 import sys
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from penhin.tools import CHILD_TOOLS, PARENT_TOOLS, TOOL_SPECS, ToolCategory
 from penhin.tools.builtin.cache import tool_result_cache
-from penhin.tools.builtin.files import run_edit_batch, run_list, run_read, run_search, run_write
-from penhin.tools.builtin.glob import run_glob
-from penhin.tools.builtin.orchestration import (
-    run_agent_job_cancel, run_agent_job_list, run_agent_job_show,
-    run_agent_job_start, run_agent_job_wait,
-)
+from penhin.tools.builtin.files import run_edit, run_read
 from penhin.tools.builtin.shell import command_escapes_workspace, command_is_dangerous, command_references_ignored_path, run_bash
-from penhin.orchestration.models import AgentJob, AgentRole, Artifact
-from penhin.result import Result
 
-from tests.helpers import run_spec_tool
-
-
-def test_agent_job_start_returns_persistent_uuid_and_preserves_root() -> None:
-    job = AgentJob(
-        id="job-uuid",
-        root_task_id="root-uuid",
-        parent_id="root-uuid",
-        role=AgentRole.VERIFY,
-        subject="verify release",
-        instruction="verify release",
-    )
-    with patch("penhin.tools.builtin.orchestration.orchestration_service_from_env") as factory:
-        factory.return_value.start_job.return_value = job
-        result = run_agent_job_start("verify release", "verification", "root-uuid")
-
-    assert result.ok is True
-    assert result.data["id"] == "job-uuid"
-    assert result.data["root_task_id"] == "root-uuid"
-    factory.return_value.start_job.assert_called_once_with("verify release", agent_type="verification", root_task_id="root-uuid")
-
-
-def test_agent_job_start_validates_role_before_scheduling() -> None:
-    with patch("penhin.tools.builtin.orchestration.orchestration_service_from_env") as factory:
-        result = run_agent_job_start("inspect", "review")
-
-    assert result.ok is False
-    assert result.meta["code"] == "unknown_agent_type"
-    factory.assert_not_called()
-
-
-def test_agent_job_query_wait_and_cancel_use_persistent_state() -> None:
-    job = AgentJob(
-        id="job-uuid", root_task_id="root-uuid", role=AgentRole.EXPLORE,
-        subject="inspect", instruction="inspect", result_artifact_id="artifact-uuid",
-    )
-    artifact = Artifact("artifact-uuid", job.id, "agent_handoff.v1", {"summary": "done"})
-    repository = type("Repository", (), {
-        "get_job": lambda self, _id: job,
-        "list_jobs": lambda self, root, status: [job],
-    })()
-    scheduler = type("Scheduler", (), {"request_cancel": lambda self, _id: job})()
-    wait_result = Result.success("done", data=[{"job": job.to_dict(), "artifact": artifact}])
-    with (
-        patch("penhin.tools.builtin.orchestration._repository_or_failure", return_value=(repository, None)),
-        patch("penhin.tools.builtin.orchestration.orchestration_service_from_env") as factory,
-    ):
-        factory.return_value.scheduler = scheduler
-        factory.return_value.await_graph.return_value = wait_result
-        shown = run_agent_job_show(job.id)
-        listed = run_agent_job_list("root-uuid", "queued")
-        waited = run_agent_job_wait(job.id, 5)
-        cancelled = run_agent_job_cancel(job.id)
-
-    assert shown.data["id"] == job.id
-    assert [item["id"] for item in listed.data] == [job.id]
-    assert waited.data["artifact"]["content"] == {"summary": "done"}
-    assert cancelled.data["id"] == job.id
+from penhin.tools.builtin.workspace import workspace_info
 
 
 def test_list_ignores_internal_files() -> None:
-    output = run_list(".").message
+    output = run_read(".").message
     paths = output.splitlines()
 
     assert not any(path == ".venv" or path.startswith(".venv/") for path in paths)
@@ -157,7 +91,7 @@ def test_edit_batch_applies_related_snapshot_validated_changes_atomically() -> N
         second.write_text("two", encoding="utf-8")
         first_read, second_read = run_read(str(first)), run_read(str(second))
 
-        result = run_edit_batch([
+        result = run_edit(edits=[
             {"path": str(first), "snapshot_id": first_read.data["snapshot_id"], "old": "one", "new": "ONE"},
             {"path": str(second), "snapshot_id": second_read.data["snapshot_id"], "old": "two", "new": "TWO"},
         ])
@@ -180,7 +114,7 @@ def test_edit_batch_rejects_a_stale_snapshot_without_changing_any_target() -> No
         first_read, second_read = run_read(str(first)), run_read(str(second))
         second.write_text("changed", encoding="utf-8")
 
-        result = run_edit_batch([
+        result = run_edit(edits=[
             {"path": str(first), "snapshot_id": first_read.data["snapshot_id"], "old": "one", "new": "ONE"},
             {"path": str(second), "snapshot_id": second_read.data["snapshot_id"], "old": "two", "new": "TWO"},
         ])
@@ -228,7 +162,7 @@ def test_read_cache_returns_placeholder_for_large_hit() -> None:
         path.unlink(missing_ok=True)
 
 
-def test_write_invalidates_read_cache() -> None:
+def test_edit_invalidates_read_cache() -> None:
     path = Path(".cache-write-test.txt")
     try:
         tool_result_cache.clear()
@@ -236,7 +170,7 @@ def test_write_invalidates_read_cache() -> None:
         assert run_read(str(path), line_numbers=False).message == "before"
         assert run_read(str(path), line_numbers=False).meta["cached"] is True
 
-        result = run_write(str(path), "after")
+        result = run_edit(str(path), "before", "after")
 
         assert result.ok is True
         reread = run_read(str(path), line_numbers=False)
@@ -247,49 +181,15 @@ def test_write_invalidates_read_cache() -> None:
         path.unlink(missing_ok=True)
 
 
-def test_list_glob_search_cache_hits() -> None:
+def test_read_search_cache_hits() -> None:
     root = Path(".cache-tools-test")
     try:
         tool_result_cache.clear()
         root.mkdir(exist_ok=True)
         (root / "alpha.txt").write_text("needle\n", encoding="utf-8")
 
-        assert "cached" not in run_list(str(root)).meta
-        assert run_list(str(root)).meta["cached"] is True
-
-        assert "cached" not in run_glob("*.txt", str(root)).meta
-        assert run_glob("*.txt", str(root)).meta["cached"] is True
-
-        assert "cached" not in run_search("needle", str(root)).meta
-        assert run_search("needle", str(root)).meta["cached"] is True
-    finally:
-        tool_result_cache.clear()
-        for child in root.glob("*"):
-            child.unlink()
-        root.rmdir()
-
-
-def test_glob_cache_uses_directory_changes_not_file_content() -> None:
-    root = Path(".cache-glob-validator-test")
-    try:
-        tool_result_cache.clear()
-        root.mkdir(exist_ok=True)
-        file_path = root / "alpha.py"
-        file_path.write_text("before", encoding="utf-8")
-
-        first = run_glob("*.py", str(root))
-        file_path.write_text("after", encoding="utf-8")
-        second = run_glob("*.py", str(root))
-
-        assert first.ok is True
-        assert second.meta["cached"] is True
-
-        (root / "beta.py").write_text("new", encoding="utf-8")
-        third = run_glob("*.py", str(root))
-
-        assert third.ok is True
-        assert "cached" not in third.meta
-        assert "beta.py" in third.message
+        assert "cached" not in run_read(str(root), query="needle").meta
+        assert run_read(str(root), query="needle").meta["cached"] is True
     finally:
         tool_result_cache.clear()
         for child in root.glob("*"):
@@ -316,42 +216,10 @@ def test_bash_blocks_paths_outside_assigned_worktree() -> None:
 
 
 def test_workspace_tool() -> None:
-    result = run_spec_tool("workspace")
-    assert result.ok is True
-
-    data = json.loads(result.message)
-    result_data = json.loads(result.to_json())["data"]
-    assert "cwd" in data
-    assert "git_branch" in data
-    assert isinstance(data["dirty_files_count"], int) or data["dirty_files_count"] is None
+    data = workspace_info([tool["name"] for tool in PARENT_TOOLS])
+    assert data["cwd"] == str(Path.cwd())
     assert data["has_agents_md"] is (Path.cwd() / "AGENTS.md").exists()
-    assert data["test_command_hint"] == ".venv/bin/python -m pytest -q"
-    assert ".venv" in data["ignored"]
-    assert ".penhin_todos.json" in data["ignored"]
-    assert "workspace" in data["tools"]
-    assert "task" in data["tools"]
-    assert result_data["cwd"] == data["cwd"]
-    assert result_data["dirty_files_count"] == data["dirty_files_count"]
-
-
-def test_task_tool_registered() -> None:
-    assert TOOL_SPECS["task"].handler is not None
-    assert "Use verify" in TOOL_SPECS["task"].description
-    assert "isolated context" in TOOL_SPECS["task"].description
-    assert TOOL_SPECS["task"].input_schema["properties"]["agent_type"]["enum"] == ["explore", "general", "plan"]
-
-
-def test_verify_tool_registered() -> None:
-    parent_tool_names = {tool["name"] for tool in PARENT_TOOLS}
-    child_tool_names = {tool["name"] for tool in CHILD_TOOLS}
-    schema = TOOL_SPECS["verify"].input_schema
-
-    assert "verify" in parent_tool_names
-    assert "verify" not in child_tool_names
-    assert TOOL_SPECS["verify"].handler is not None
-    assert "saved plan is loaded automatically" in TOOL_SPECS["verify"].description
-    assert schema["required"] == ["goal"]
-    assert {"goal", "plan", "plan_slug", "changes", "test_hint"} <= set(schema["properties"])
+    assert data["tools"] == ["read", "edit", "bash", "ask_user"]
 
 
 def test_tool_schemas_match_handlers() -> None:
@@ -371,17 +239,8 @@ def test_tool_schemas_match_handlers() -> None:
     assert child_tool_names == {name for name, spec in TOOL_SPECS.items() if spec.available_to_child}
     assert parent_tool_names == {name for name, spec in TOOL_SPECS.items() if spec.available_to_parent}
     assert child_tool_names | parent_tool_names == spec_names
-    assert approval_tool_names == {
-        "agent_dag_finalize",
-        "agent_job_start",
-        "bash",
-        "integration_verify",
-            "write",
-            "edit",
-        }
-    assert "task" in handler_names
-    assert "compact" in handler_names
-    assert "snip" in handler_names
+    assert approval_tool_names == {"edit", "bash"}
+    assert handler_names == {"read", "edit", "bash", "ask_user"}
 
 
 def test_tool_specs_have_one_category() -> None:
@@ -395,52 +254,7 @@ def test_tool_specs_declare_parallel_safety() -> None:
         if spec.parallel_safe
     }
 
-    assert parallel_safe == {
-        "agent_artifact_show",
-        "agent_dag_show",
-        "agent_job_list",
-        "agent_job_show",
-        "agent_job_wait",
-        "glob",
-        "integration_show",
-        "list",
-        "read",
-        "search",
-        "workspace",
-    }
+    assert parallel_safe == {"read"}
     assert all(isinstance(spec.parallel_safe, bool) for spec in TOOL_SPECS.values())
     assert all("parallel_safe" in tool for tool in PARENT_TOOLS)
     assert all("parallel_safe" in tool for tool in CHILD_TOOLS)
-
-
-def test_compact_tool_is_parent_only() -> None:
-    parent_tool_names = {tool["name"] for tool in PARENT_TOOLS}
-    child_tool_names = {tool["name"] for tool in CHILD_TOOLS}
-
-    assert "compact" in parent_tool_names
-    assert "compact" not in child_tool_names
-    assert TOOL_SPECS["compact"].handler is not None
-
-
-def test_snip_tool_is_parent_only() -> None:
-    parent_tool_names = {tool["name"] for tool in PARENT_TOOLS}
-    child_tool_names = {tool["name"] for tool in CHILD_TOOLS}
-
-    assert "snip" in parent_tool_names
-    assert "snip" not in child_tool_names
-    assert TOOL_SPECS["snip"].handler is not None
-
-
-def test_plan_mode_tools_are_registered() -> None:
-    assert TOOL_SPECS["enter_plan"].handler is not None
-    assert TOOL_SPECS["exit_plan"].handler is not None
-
-
-def test_plan_mode_tools_are_parent_only() -> None:
-    parent_tool_names = {tool["name"] for tool in PARENT_TOOLS}
-    child_tool_names = {tool["name"] for tool in CHILD_TOOLS}
-
-    assert "enter_plan" in parent_tool_names
-    assert "exit_plan" in parent_tool_names
-    assert "enter_plan" not in child_tool_names
-    assert "exit_plan" not in child_tool_names

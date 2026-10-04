@@ -20,7 +20,7 @@ class Runtime:
 def envelope() -> RuntimeEnvelope:
     return RuntimeEnvelope.root(
         Runtime(),
-        PermissionPolicy(allow={"read", "write"}),
+        PermissionPolicy(allow={"read", "edit"}),
         DEFAULT_TOOL_CATALOG,
         cwd=Path("/tmp/workspace"),
     )
@@ -33,7 +33,7 @@ def test_root_envelope_receipt_exposes_resolved_capabilities() -> None:
     assert receipt["model"] == "gpt-test"
     assert receipt["sandbox"] is False
     assert receipt["writable_roots"] == ["/tmp/workspace"]
-    assert set(receipt["tools"]) == {"read", "write"}
+    assert set(receipt["tools"]) == {"read", "edit"}
     assert receipt["budget"] == {"max_tokens": 1_000, "max_turns": None, "max_tool_calls": None}
 
 

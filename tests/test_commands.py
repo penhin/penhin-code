@@ -180,8 +180,8 @@ def test_handle_permission_command_updates_config_and_context() -> None:
 
     mocked_set_permission_mode.assert_called_once_with("full-access")
     mocked_print_info.assert_called_once_with("permission: full-access")
-    assert "write" in context.policy.allow
-    assert context.approval.is_approved("write", {"path": "demo.txt", "content": "hello"})
+    assert "edit" in context.policy.allow
+    assert context.approval.is_approved("edit", {"path": "demo.txt", "old": "before", "new": "hello"})
 
 
 def test_handle_permission_command_rejects_unknown_mode() -> None:

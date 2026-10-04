@@ -15,7 +15,7 @@ from penhin.providers.protocols import LLMUsage
 from penhin.result import Result
 from penhin.tools.execution import ApprovalFlow, PermissionPolicy, ToolRun
 from penhin.tools.catalog import ToolCatalog
-from penhin.tools.registry import DEFAULT_TOOL_CATALOG, MODEL_TOOL_CATALOG
+from penhin.tools.registry import DEFAULT_TOOL_CATALOG
 
 
 @pytest.fixture(autouse=True)
@@ -75,16 +75,16 @@ class CircuitOpenRuntime:
 
 
 def test_resolve_approval_approves_for_session() -> None:
-    approval = ApprovalFlow.require_confirmation({"write"})
-    policy = PermissionPolicy(allow={"write"}, deny=set())
-    tool_input = {"path": "demo.txt", "content": "hello"}
+    approval = ApprovalFlow.require_confirmation({"edit"})
+    policy = PermissionPolicy(allow={"edit"}, deny=set())
+    tool_input = {"path": "demo.txt", "old": "before", "new": "hello"}
 
     with patch("builtins.input", return_value="ys"), patch("penhin.agent.loop.run_tool") as mocked_run_tool:
         mocked_run_tool.return_value = ToolRun(Result.success("ok"))
-        tool_run = agent.resolve_approval("write", tool_input, policy, approval)
+        tool_run = agent.resolve_approval("edit", tool_input, policy, approval)
 
     assert tool_run.result.message == "ok"
-    assert approval.is_approved("write", tool_input)
+    assert approval.is_approved("edit", tool_input)
     mocked_run_tool.assert_called_once()
 
 
@@ -103,18 +103,18 @@ def test_resolve_approval_approves_bash_prefix_for_session() -> None:
 
 
 def test_resolve_approval_rejects_when_input_is_unavailable() -> None:
-    approval = ApprovalFlow.require_confirmation({"write"})
-    policy = PermissionPolicy(allow={"write"}, deny=set())
-    tool_input = {"path": "demo.txt", "content": "hello"}
+    approval = ApprovalFlow.require_confirmation({"edit"})
+    policy = PermissionPolicy(allow={"edit"}, deny=set())
+    tool_input = {"path": "demo.txt", "old": "before", "new": "hello"}
 
     with patch("builtins.input", side_effect=EOFError), patch("penhin.agent.loop.run_tool") as mocked_run_tool:
         mocked_run_tool.return_value = ToolRun(Result.failure("rejected"))
-        tool_run = agent.resolve_approval("write", tool_input, policy, approval)
+        tool_run = agent.resolve_approval("edit", tool_input, policy, approval)
 
     assert tool_run.result.ok is False
-    assert approval.is_rejected("write", tool_input) is False
+    assert approval.is_rejected("edit", tool_input) is False
     rejected_approval = mocked_run_tool.call_args.args[3]
-    assert rejected_approval.is_rejected("write", tool_input)
+    assert rejected_approval.is_rejected("edit", tool_input)
 
 
 def test_auto_review_allows_static_bash_without_prompt() -> None:
@@ -237,7 +237,7 @@ def test_agent_dependencies_read_a_fresh_catalog_before_each_model_turn() -> Non
         approval=ApprovalFlow.require_confirmation(set()),
     )
     runtime = RecordingRuntime()
-    catalogs = [MODEL_TOOL_CATALOG, ToolCatalog(())]
+    catalogs = [DEFAULT_TOOL_CATALOG, ToolCatalog(())]
     deps = agent.build_agent_deps(runtime, catalog_provider=lambda: catalogs.pop(0))
 
     deps.call_llm(context)
@@ -323,8 +323,8 @@ def test_step_agent_uses_injected_deps_without_runtime() -> None:
         call_llm=lambda ctx: response,
         record_llm_response=lambda ctx, resp: events.append("record_response"),
         should_continue_with_tools=lambda resp: False,
-        execute_tool_uses=lambda ctx, resp: ([], False),
-        record_tool_results=lambda ctx, results, manual: events.append("record_tools"),
+        execute_tool_uses=lambda ctx, resp: [],
+        record_tool_results=lambda ctx, results: events.append("record_tools"),
         handle_circuit_open=lambda ctx, error: events.append("circuit"),
     )
 
@@ -354,8 +354,8 @@ def test_step_agent_records_tools_and_loops_to_compact() -> None:
         call_llm=lambda ctx: response,
         record_llm_response=lambda ctx, resp: events.append("record_response"),
         should_continue_with_tools=lambda resp: True,
-        execute_tool_uses=lambda ctx, resp: (tool_results, True),
-        record_tool_results=lambda ctx, results, manual: events.append(("record_tools", results, manual)),
+        execute_tool_uses=lambda ctx, resp: tool_results,
+        record_tool_results=lambda ctx, results: events.append(("record_tools", results)),
         handle_circuit_open=lambda ctx, error: events.append("circuit"),
     )
 
@@ -363,29 +363,27 @@ def test_step_agent_records_tools_and_loops_to_compact() -> None:
     for _ in range(5):
         state = step_agent(context, state, deps)
 
-    assert events == ["compact", "record_response", ("record_tools", tool_results, True)]
+    assert events == ["compact", "record_response", ("record_tools", tool_results)]
     assert state.phase == AgentPhase.COMPACT_CONTEXT
     assert state.turn == 1
     assert state.response is None
     assert state.tool_results is None
-    assert state.manual_compact is False
 
 
 def test_execute_tool_uses_returns_tool_results() -> None:
     context = RunContext(
         messages=[],
-        policy=PermissionPolicy(allow={"workspace"}, deny=set()),
+        policy=PermissionPolicy(allow={"read"}, deny=set()),
         approval=ApprovalFlow.require_confirmation(set()),
     )
-    response = FakeResponse([FakeToolBlock(name="workspace", block_id="tool-1")], stop_reason="tool_use")
+    response = FakeResponse([FakeToolBlock(name="read", block_id="tool-1")], stop_reason="tool_use")
 
     with patch("penhin.tools.execution.invocation.ToolInvocation.invoke", return_value=ToolRun(Result.success("ok"))):
-        tool_results, manual_compact = agent.execute_tool_uses(context, response)
+        tool_results = agent.execute_tool_uses(context, response)
 
-    assert manual_compact is False
     assert len(tool_results) == 1
     assert tool_results[0]["type"] == "tool_result"
-    assert tool_results[0]["tool_name"] == "workspace"
+    assert tool_results[0]["tool_name"] == "read"
     assert tool_results[0]["tool_use_id"] == "tool-1"
     assert '"ok": true' in tool_results[0]["content"]
     assert "cache_control" not in tool_results[0]
@@ -394,10 +392,10 @@ def test_execute_tool_uses_returns_tool_results() -> None:
 def test_execute_tool_uses_renders_the_model_tool_call(monkeypatch) -> None:
     context = RunContext(
         messages=[],
-        policy=PermissionPolicy(allow={"workspace"}, deny=set()),
+        policy=PermissionPolicy(allow={"read"}, deny=set()),
         approval=ApprovalFlow.require_confirmation(set()),
     )
-    response = FakeResponse([FakeToolBlock(name="workspace", block_id="tool-1")], stop_reason="tool_use")
+    response = FakeResponse([FakeToolBlock(name="read", block_id="tool-1")], stop_reason="tool_use")
     terminal = ui.TerminalInterface(lambda _message: None)
     monkeypatch.setattr(ui, "active_terminal", terminal)
 
@@ -405,26 +403,26 @@ def test_execute_tool_uses_renders_the_model_tool_call(monkeypatch) -> None:
         agent.execute_tool_uses(context, response)
 
     assert [(card.kind, card.name, card.status) for card in terminal.cards] == [
-        ("tool", "workspace", "done"),
+        ("tool", "read", "done"),
     ]
 
 
 def test_execute_tool_uses_caches_large_tool_result() -> None:
     context = RunContext(
         messages=[],
-        policy=PermissionPolicy(allow={"workspace"}, deny=set()),
+        policy=PermissionPolicy(allow={"read"}, deny=set()),
         approval=ApprovalFlow.require_confirmation(set()),
     )
-    response = FakeResponse([FakeToolBlock(name="workspace", block_id="tool-1")], stop_reason="tool_use")
+    response = FakeResponse([FakeToolBlock(name="read", block_id="tool-1")], stop_reason="tool_use")
     large_result = Result.success("x" * 3000)
 
     with patch("penhin.tools.execution.invocation.ToolInvocation.invoke", return_value=ToolRun(large_result)):
-        tool_results, _ = agent.execute_tool_uses(context, response)
+        tool_results = agent.execute_tool_uses(context, response)
 
     assert tool_results[0]["cache_control"] == {"type": "ephemeral"}
 
 
-def test_record_tool_results_updates_context_and_compacts() -> None:
+def test_record_tool_results_updates_context_without_forcing_compaction() -> None:
     context = RunContext(
         messages=[],
         policy=empty_policy(),
@@ -433,7 +431,7 @@ def test_record_tool_results_updates_context_and_compacts() -> None:
     tool_results = [{"type": "tool_result", "tool_use_id": "tool-1", "content": "{}"}]
 
     with patch.object(context, "force_auto_compact") as mocked_compact:
-        agent.record_tool_results(context, tool_results, manual_compact=True)
+        agent.record_tool_results(context, tool_results)
 
     assert context.messages == [
         {
@@ -442,38 +440,3 @@ def test_record_tool_results_updates_context_and_compacts() -> None:
         },
     ]
     mocked_compact.assert_not_called()
-    assert context.pending_force_compact_hint is None
-
-
-def test_compact_context_for_llm_consumes_pending_force_compact() -> None:
-    context = RunContext(
-        messages=[],
-        policy=empty_policy(),
-        approval=ApprovalFlow.require_confirmation(set()),
-    )
-    context.request_force_compact("keep current bug report")
-
-    with (
-        patch.object(context, "force_auto_compact") as mocked_force_compact,
-        patch.object(context, "auto_compact_if_needed") as mocked_auto_compact,
-    ):
-        agent.compact_context_for_llm(context, FakeRuntime())
-
-    mocked_force_compact.assert_called_once_with(hint="keep current bug report")
-    mocked_auto_compact.assert_not_called()
-    assert context.pending_force_compact_hint is None
-
-
-def test_compact_context_for_llm_restores_hint_when_compaction_fails() -> None:
-    context = RunContext(
-        messages=[{"role": "user", "content": "keep me"}],
-        policy=empty_policy(),
-        approval=ApprovalFlow.require_confirmation(set()),
-    )
-    context.request_force_compact("keep current bug report")
-
-    with patch.object(context, "force_auto_compact", side_effect=agent.CompactionError("offline")):
-        agent.compact_context_for_llm(context, FakeRuntime())
-
-    assert context.messages == [{"role": "user", "content": "keep me"}]
-    assert context.pending_force_compact_hint == "keep current bug report"

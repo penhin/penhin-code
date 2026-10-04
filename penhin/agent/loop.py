@@ -8,7 +8,6 @@ from penhin.cli import ui
 from penhin.agent.state import AgentDeps, AgentState, is_terminal, step_agent
 from penhin.approval_rules import suggest_bash_prefix
 from penhin.runtime.retry import CircuitBreakerOpen
-from penhin.agent.compaction import CompactionError
 from penhin.agent.context import RunContext
 from penhin.agent.messages import ToolResults, build_tool_execution_context, execute_tool_blocks
 from penhin.agent.projection import messages_for_api
@@ -18,7 +17,7 @@ from penhin.runtime.manager import log_usage
 from penhin.tools.execution import ApprovalFlow, PermissionPolicy, approval_key, run_tool
 from penhin.tools.execution.invocation import collect_tool_calls
 from penhin.tools.catalog import ToolCatalog
-from penhin.tools.registry import DEFAULT_TOOL_CATALOG, MODEL_TOOL_CATALOG
+from penhin.tools.registry import DEFAULT_TOOL_CATALOG
 
 
 API_UNAVAILABLE_MESSAGE = "API is temporarily unavailable because the circuit breaker is open. Please try again later."
@@ -134,19 +133,10 @@ def resolve_approval(
 
 
 def compact_context_for_llm(context: RunContext, runtime) -> None:
-    force_compact_hint = context.consume_force_compact_hint()
-    if force_compact_hint is not None:
-        try:
-            context.force_auto_compact(hint=force_compact_hint)
-        except CompactionError as error:
-            context.request_force_compact(force_compact_hint)
-            logger.warning(f"[compact] {error}")
-        return
-
     context.auto_compact_if_needed(runtime.context_window, runtime.compaction_reserve_tokens)
 
 
-def call_llm(context: RunContext, runtime, catalog: ToolCatalog = MODEL_TOOL_CATALOG):
+def call_llm(context: RunContext, runtime, catalog: ToolCatalog = DEFAULT_TOOL_CATALOG):
     ensure_project_instructions_message(context.messages)
     streamed = False
     stream = None
@@ -190,12 +180,12 @@ def should_continue_with_tools(response) -> bool:
 def execute_tool_uses(
     context: RunContext,
     response,
-    catalog: ToolCatalog = MODEL_TOOL_CATALOG,
-) -> tuple[ToolResults, bool]:
+    catalog: ToolCatalog = DEFAULT_TOOL_CATALOG,
+) -> ToolResults:
     calls = collect_tool_calls(response.content)
     cards = [ui.start_tool_call(call.tool_name, call.tool_input) for call in calls]
     try:
-        results = execute_tool_blocks(
+        tool_results = execute_tool_blocks(
             response.content,
             build_tool_execution_context(
                 context.policy,
@@ -211,17 +201,16 @@ def execute_tool_uses(
         for card in cards:
             ui.finish_tool_call(card, ok=False)
         raise
-    tool_results, manual_compact = results
     for card, block in zip(cards, tool_results):
         try:
             ok = bool(json.loads(str(block.get("content", "{}"))).get("ok"))
         except (TypeError, ValueError, json.JSONDecodeError):
             ok = False
         ui.finish_tool_call(card, ok=ok)
-    return tool_results, manual_compact
+    return tool_results
 
 
-def record_tool_results(context: RunContext, tool_results: ToolResults, manual_compact: bool) -> None:
+def record_tool_results(context: RunContext, tool_results: ToolResults) -> None:
     context.add_tool_results(tool_results)
 
 
@@ -234,7 +223,7 @@ def handle_circuit_open(context: RunContext, error: CircuitBreakerOpen) -> None:
 
 def build_agent_deps(
     runtime,
-    catalog: ToolCatalog = MODEL_TOOL_CATALOG,
+    catalog: ToolCatalog = DEFAULT_TOOL_CATALOG,
     catalog_provider: Callable[[], ToolCatalog] | None = None,
 ) -> AgentDeps:
     current_catalog = catalog_provider or (lambda: catalog)
@@ -260,7 +249,7 @@ def run_agent_state_machine(
     return state
 
 
-def agent_loop(context: RunContext, catalog: ToolCatalog = MODEL_TOOL_CATALOG) -> AgentState:
+def agent_loop(context: RunContext, catalog: ToolCatalog = DEFAULT_TOOL_CATALOG) -> AgentState:
     runtime = runtime_manager.current()
     plugin_runtime = context.plugin_runtime
     catalog_provider = plugin_runtime.catalog if plugin_runtime is not None else None
