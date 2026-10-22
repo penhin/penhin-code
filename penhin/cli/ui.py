@@ -1,11 +1,10 @@
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from queue import Queue
 from shutil import get_terminal_size
-from threading import Lock
+from threading import Event, Lock
 from typing import Callable
-from unicodedata import east_asian_width
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import ConditionalCompleter
@@ -25,6 +24,7 @@ from prompt_toolkit.data_structures import Point
 from prompt_toolkit.layout.margins import ScrollbarMargin
 from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
 from prompt_toolkit.styles import Style
+from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame, TextArea
 from rich.columns import Columns
 from rich.console import Console, Group
@@ -34,6 +34,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from penhin.infrastructure.observability import cli_status_line
+from penhin.cli.tool_preview import MAX_TOOL_CARD_CHARS, MAX_TOOL_CARD_LINES, terminal_text, tool_preview
 
 
 console = Console()
@@ -43,7 +44,6 @@ status_context = None
 status_queue = None
 active_terminal = None
 LATEST_SCROLL = 1_000_000
-MAX_TOOL_CARD_CHARS = 1_200
 
 
 TERMINAL_STYLE = Style.from_dict({
@@ -80,10 +80,11 @@ IDENTITY_COLORS = {
 
 
 def _terminal_width(text: str) -> int:
-    return sum(2 if east_asian_width(character) in {"F", "W"} else 1 for character in text)
+    return get_cwidth(text)
 
 
 def _fit_terminal_width(text: str, width: int) -> str:
+    width = max(0, width)
     fitted: list[str] = []
     used = 0
     for character in text:
@@ -93,6 +94,14 @@ def _fit_terminal_width(text: str, width: int) -> str:
         fitted.append(character)
         used += character_width
     return "".join(fitted) + " " * (width - used)
+
+
+def _clip_terminal_width(text: str, width: int) -> str:
+    if width <= 0:
+        return ""
+    if _terminal_width(text) <= width:
+        return text
+    return _fit_terminal_width(text, width - 1).rstrip() + "…"
 
 
 def _wrap_terminal_width(text: str, width: int) -> list[str]:
@@ -114,22 +123,16 @@ def _wrap_terminal_width(text: str, width: int) -> list[str]:
 
 
 def _tool_card_content(tool_input: object) -> str:
-    """Return a bounded, redacted diagnostic view that can never break a tool call."""
-    try:
-        from penhin.auth.secrets import redact_text, safe_value
-
-        content = redact_text(format_terminal_data(safe_value(tool_input))) or "(no input)"
-    except Exception:
-        content = "(input unavailable)"
-    if len(content) > MAX_TOOL_CARD_CHARS:
-        return content[:MAX_TOOL_CARD_CHARS - 1].rstrip() + "…"
-    return content
+    return tool_preview(tool_input)
 
 
 def _card_header_parts(card: "MessageCard", width: int) -> tuple[str, str, str, str]:
     """Build a fieldset-like header with the title breaking the top border."""
     usage = " " + (f"{card.tokens} tok  " if card.tokens is not None else "") + card.created_at
-    prefix = f"╭──╴ {card.name} ╶"
+    name = terminal_text(card.name, multiline=False)
+    if _terminal_width(usage) + 12 > width:
+        usage = ""
+    prefix = f"╭──╴ {_clip_terminal_width(name, width - _terminal_width(usage) - 11)} ╶"
     suffix = " ─╮"
     border = "─" * max(1, width - _terminal_width(prefix) - _terminal_width(usage) - _terminal_width(suffix))
     return prefix, border, usage, suffix
@@ -146,6 +149,7 @@ class MessageCard:
     created_at: str = field(default_factory=lambda: datetime.now().strftime("%H:%M"))
     tokens: int | None = None
     status: str | None = None
+    _owner: "Transcript | None" = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -156,10 +160,12 @@ class CardStream:
     def write(self, text: str) -> None:
         with self.transcript._lock:
             self.card.content += text
+        self.transcript.changed()
 
     def finish(self, *, tokens: int | None = None) -> None:
         with self.transcript._lock:
             self.card.tokens = tokens
+        self.transcript.changed()
 
 
 @dataclass
@@ -168,6 +174,17 @@ class Transcript:
 
     cards: list[MessageCard] = field(default_factory=list)
     _lock: Lock = field(default_factory=Lock, init=False, repr=False)
+    on_change: Callable[[], None] | None = field(default=None, repr=False)
+
+    def changed(self) -> None:
+        callback = self.on_change
+        if callback is not None:
+            try:
+                callback()
+            except Exception:
+                # A repaint failure (including a loop closing concurrently)
+                # must not lose the card handle or interrupt tool execution.
+                return
 
     def message_color(self, name: str) -> str:
         normalized = name.casefold()
@@ -182,87 +199,105 @@ class Transcript:
         with self._lock:
             card = MessageCard(kind, name, content, self.message_color(name), tokens=tokens)
             self.cards.append(card)
-            return card
+        self.changed()
+        return card
 
     def start_stream(self, name: str) -> CardStream:
         return CardStream(self, self.add_message("agent", name, ""))
 
-    def add_tool_call(self, name: str, tool_input: dict[str, object]) -> MessageCard:
-        content = _tool_card_content(tool_input)
+    def add_tool_call(self, name: str, tool_input: object) -> MessageCard:
+        try:
+            content = _tool_card_content(tool_input)
+        except Exception:
+            content = "(input unavailable)"
+        name = terminal_text(name[:100], multiline=False) if type(name) is str else "(tool unavailable)"
         with self._lock:
-            card = MessageCard("tool", name, content, "#94a3b8", status="running")
+            card = MessageCard("tool", name, content, "#94a3b8", status="running", _owner=self)
             self.cards.append(card)
-            return card
+        self.changed()
+        return card
 
     def finish_tool_call(self, card: MessageCard, *, ok: bool) -> None:
         with self._lock:
+            if card._owner is not self:
+                return
             card.status = "done" if ok else "failed"
             card.color = "#22c55e" if ok else "#f87171"
+        self.changed()
 
     def render(self) -> str:
-        rendered: list[str] = []
-        for card in self.cards:
-            if card.kind == "planning":
-                rendered.extend((card.content, ""))
-                continue
-            if card.kind == "tool":
-                status = {"running": "… running", "done": "✓ done", "failed": "✗ failed"}.get(card.status, card.status or "")
-                rendered.extend((
-                    f"╭─ tool · {card.name}",
-                    *[f"│ {line}" for line in (card.content.splitlines() or [""])],
-                    f"╰─ {status}",
-                    "",
-                ))
-                continue
-            width = max(24, min(100, max((len(line) for line in card.content.splitlines() or [""]), default=0) + 4))
-            prefix, border, usage, suffix = _card_header_parts(card, width)
-            rendered.extend((
-                prefix + border + usage + suffix,
-                *[f"│ {line[:width - 4]:<{width - 4}} │" for line in (card.content.splitlines() or [""])],
-                "╰" + "─" * (width - 2) + "╯",
-                "",
-            ))
-        return "\n".join(rendered)
+        return "".join(text for _style, text in self.formatted())
 
-    def formatted(self) -> FormattedText:
-        result = FormattedText()
+    def formatted(self, width: int = 60) -> FormattedText:
+        # Copy values under the lock: workers can update content/status while a
+        # frame is being built, but each rendered card must be internally coherent.
         with self._lock:
-            cards = tuple(self.cards)
-        outer_width = 60
+            cards = [replace(card) for card in self.cards]
+        result = FormattedText()
+        width = max(1, min(60, width))
         for card in cards:
-            if card.kind == "planning":
-                for line in card.content.splitlines():
-                    style = "bold class:card-content" if line.startswith("#") else "class:card-content"
-                    result.append((style, line.lstrip("# ") if line.startswith("#") else line))
-                    result.append(("", "\n"))
-                result.append(("", "\n"))
-                continue
-            if card.kind == "tool":
-                status = {"running": "… running", "done": "✓ done", "failed": "✗ failed"}.get(card.status, card.status or "")
-                result.extend((("class:prompt-label", f"╭─ tool · {card.name}\n"),))
-                for line in card.content.splitlines() or [""]:
-                    for wrapped_line in _wrap_terminal_width(line, outer_width - 2):
-                        result.extend((("class:prompt-label", "│ "), ("class:card-content", wrapped_line + "\n")))
-                result.extend(((f"fg:{card.color}", f"╰─ {status}\n\n"),))
-                continue
-            if card.kind == "startup":
-                lines = card.content.splitlines()
-                for index, line in enumerate(lines[:3]):
-                    result.append(("fg:#22d3ee bold" if index != 1 else "fg:#3b82f6 bold", line + "\n"))
-                result.extend((("class:heading", "\n".join(lines[3:]) + "\n\n"),))
-                continue
-            prefix, border, usage, suffix = _card_header_parts(card, outer_width)
-            result.extend((
-                (f"fg:{card.color} bold", prefix + border),
-                ("class:prompt-label", usage),
-                (f"fg:{card.color} bold", suffix + "\n"),
-            ))
-            for line in card.content.splitlines() or [""]:
-                for wrapped_line in _wrap_terminal_width(line, outer_width - 4):
-                    content = _fit_terminal_width(wrapped_line, outer_width - 4)
-                    result.extend(((f"fg:{card.color} bold", "│ "), ("class:card-content", content), (f"fg:{card.color} bold", " │\n")))
-            result.extend(((f"fg:{card.color} bold", "╰" + "─" * (outer_width - 2) + "╯\n\n"),))
+            try:
+                result.extend(self._format_card(card, width))
+            except Exception:
+                # Do not interpolate the exception or untrusted card into this
+                # fallback: either can contain credentials or terminal controls.
+                result.extend(_diagnostic_card(width))
         return result
+
+    @staticmethod
+    def _format_card(card: MessageCard, width: int) -> FormattedText:
+        result = FormattedText()
+        content = terminal_text(card.content)
+        if width < 12:
+            for line in content.splitlines():
+                result.append(("class:card-content", _clip_terminal_width(line, width) + "\n"))
+            return result
+        if card.kind == "tool":
+            status = {"running": "… running", "done": "✓ done", "failed": "✗ failed"}[card.status]
+            heading = _clip_terminal_width(f"╭─ tool · {card.name}", width)
+            result.append(("class:prompt-label", heading + "\n"))
+            lines = [wrapped for line in content.splitlines() or [""]
+                     for wrapped in _wrap_terminal_width(line, width - 2)]
+            visible = lines[:MAX_TOOL_CARD_LINES]
+            if len(lines) > len(visible):
+                visible[-1] = _clip_terminal_width(visible[-1], width - 3) + "…"
+            for line in visible:
+                result.extend((("class:prompt-label", "│ "), ("class:card-content", line + "\n")))
+            color = {"running": "#94a3b8", "done": "#22c55e", "failed": "#f87171"}[card.status]
+            result.append((f"fg:{color}", f"╰─ {status}\n\n"))
+            return result
+        if card.kind == "planning":
+            for line in content.splitlines():
+                style = "bold class:card-content" if line.startswith("#") else "class:card-content"
+                result.append((style, line.lstrip("# ") if line.startswith("#") else line))
+                result.append(("", "\n"))
+            result.append(("", "\n"))
+            return result
+        if card.kind == "startup":
+            lines = content.splitlines()
+            for index, line in enumerate(lines[:3]):
+                result.append(("fg:#22d3ee bold" if index != 1 else "fg:#3b82f6 bold", line + "\n"))
+            result.append(("class:heading", "\n".join(lines[3:]) + "\n\n"))
+            return result
+        style = f"fg:{card.color} bold"
+        # Validate before handing fragments to prompt_toolkit's renderer, where
+        # a bad style would otherwise escape the per-card exception boundary.
+        Style.from_dict({"card": style})
+        prefix, border, usage, suffix = _card_header_parts(card, width)
+        result.extend(((style, prefix + border), ("class:prompt-label", usage), (style, suffix + "\n")))
+        for line in content.splitlines() or [""]:
+            for wrapped_line in _wrap_terminal_width(line, width - 4):
+                body = _fit_terminal_width(wrapped_line, width - 4)
+                result.extend(((style, "│ "), ("class:card-content", body), (style, " │\n")))
+        result.append((style, "╰" + "─" * (width - 2) + "╯\n\n"))
+        return result
+
+
+def _diagnostic_card(width: int) -> FormattedText:
+    return FormattedText([
+        ("class:prompt-label", _clip_terminal_width(line, width) + "\n")
+        for line in ("╭─ diagnostic", "│ Rendering unavailable", "╰─ failed", "")
+    ])
 
 
 @dataclass
@@ -279,7 +314,9 @@ class SelectionSurface:
 
     def matching_options(self, query: str) -> list[tuple[str, str]]:
         normalized = "" if self.inline else query.casefold()
-        return [option for option in self.options if not normalized or normalized in option[0].casefold() or normalized in option[1].casefold()]
+        options = [option for option in self.options if not normalized or normalized in option[0].casefold() or normalized in option[1].casefold()]
+        self.selected = max(0, min(self.selected, len(options) - 1))
+        return options
 
 
 def configure_status(context=None, queue=None) -> None:
@@ -287,9 +324,10 @@ def configure_status(context=None, queue=None) -> None:
     status_context, status_queue = context, queue
 
 
-def _status_line() -> str:
+def _status_line(width: int | None = None) -> str:
+    width = max(0, get_terminal_size((100, 24)).columns - 4 if width is None else width)
     if status_context is None:
-        return cli_status_line()
+        return _clip_terminal_width(cli_status_line(), width)
     from penhin.agent.compaction import estimate_api_tokens
     used = estimate_api_tokens(status_context.messages)
     from penhin.infrastructure.config import get_permission_mode
@@ -297,21 +335,39 @@ def _status_line() -> str:
     provider = runtime_manager.configured_provider() or "not configured"
     model = runtime_manager.status().model or "not configured"
     try:
-        context_window = runtime_manager.current().context_window
+        runtime = runtime_manager.current()
+        context_window = runtime.context_window
+        provider = getattr(runtime, "provider_id", None) or provider
+        model = getattr(runtime, "model", None) or model
     except AuthenticationRequired:
         context_window = 128_000
+    policy = getattr(status_context, "policy", None)
+    mode = getattr(policy, "mode", None) or get_permission_mode()
+    envelope = getattr(status_context, "runtime_envelope", None)
+    # Root settings can change interactively after the initial receipt. Child
+    # runs instead report their inherited, narrowed runtime identity and mode.
+    if envelope is not None and envelope.lifecycle != "root-session":
+        provider, model, mode = envelope.provider, envelope.model, envelope.permission_mode
     left = f"{used / context_window:.1%} · {used / 1000:.1f}k / {context_window / 1000:.0f}k"
     # Penhin does not yet have an OS-enforced command sandbox. Keep the status
     # honest until that execution boundary exists instead of exposing a UI-only toggle.
-    middle = f"permissions:{get_permission_mode()}  sandbox:off"
-    right = _runtime_identity(provider, model)
-    width = max(40, get_terminal_size((100, 24)).columns - 4)
-    available_right = max(8, width - len(left) - len(middle) - 4)
-    if _terminal_width(right) > available_right:
-        right = _fit_terminal_width(right, max(1, available_right - 1)).rstrip() + "…"
-    middle_start = max(len(left) + 2, (width - len(middle)) // 2)
-    right_start = max(middle_start + len(middle) + 2, width - len(right))
-    return left + " " * (middle_start - len(left)) + middle + " " * (right_start - middle_start - len(middle)) + right
+    middle = f"permissions:{mode}"
+    right = terminal_text(_runtime_identity(provider, model), multiline=False)
+    if _terminal_width(left + middle + right + "  sandbox:off") + 4 <= width:
+        middle += "  sandbox:off"
+    # Drop the optional isolation label, then shorten identity. At widths too
+    # small for context + permissions, preserve the permission field first.
+    left = _clip_terminal_width(left, max(0, width - _terminal_width(middle) - 1))
+    if not left:
+        return _clip_terminal_width(middle, width)
+    right = _clip_terminal_width(right, width - _terminal_width(left + middle) - 2)
+    gap = 1 if right else 0
+    right_start = width - _terminal_width(right)
+    middle_start = min(
+        max(_terminal_width(left) + 1, (width - _terminal_width(middle)) // 2),
+        right_start - _terminal_width(middle) - gap,
+    )
+    return left + " " * (middle_start - _terminal_width(left)) + middle + " " * (right_start - middle_start - _terminal_width(middle)) + right
 
 
 def _runtime_identity(provider: str, model: str) -> str:
@@ -455,6 +511,20 @@ class CommandMenuControl(CompletionsMenuControl):
         return UIContent(get_line=line, line_count=len(state.completions), cursor_position=Point(0, state.complete_index or 0))
 
 
+class TranscriptControl(FormattedTextControl):
+    """Pass the actual content width (excluding margins) into card layout."""
+
+    def __init__(self, render, **kwargs) -> None:
+        self.width = 60
+        super().__init__(lambda: render(self.width), **kwargs)
+
+    def create_content(self, width: int, height: int | None) -> UIContent:
+        if self.width != width:
+            self._fragment_cache.clear()
+        self.width = width
+        return super().create_content(width, height)
+
+
 class TerminalInterface:
     """A full-screen terminal with a scrollable transcript and pinned composer."""
 
@@ -465,15 +535,16 @@ class TerminalInterface:
         self._input_request_lock = Lock()
         self._quiet_input = False
         self._startup_hint_visible = True
-        self._output_lock = Lock()
+        self._transcript_changed = Event()
+        self._closed = False
         self._selection: SelectionSurface | None = None
         self._waiting: str | None = None
         self._waiting_cancelled = False
         self._output_cursor_line = 0
         self._follow_latest = False
-        self.transcript = Transcript()
+        self.transcript = Transcript(on_change=self._refresh_transcript)
         self.output = TranscriptWindow(
-            FormattedTextControl(self._main_panel, get_cursor_position=self._latest_output_cursor, focusable=True),
+            TranscriptControl(self._main_panel, get_cursor_position=self._latest_output_cursor, focusable=True),
             wrap_lines=True,
             always_hide_cursor=True,
         )
@@ -596,6 +667,7 @@ class TerminalInterface:
         @bindings.add("up")
         def recall_previous(event) -> None:
             if self._selection is not None:
+                selection_options()
                 self._selection.selected = max(0, self._selection.selected - 1)
                 self.app.invalidate()
                 return
@@ -663,6 +735,8 @@ class TerminalInterface:
         def composer_changed(buffer) -> None:
             if buffer.text:
                 self._startup_hint_visible = False
+            if self._selection is not None and not self._selection.inline:
+                self._selection.selected = 0
             self.app.invalidate()
 
         self.composer.buffer.on_text_changed += composer_changed
@@ -712,6 +786,7 @@ class TerminalInterface:
             full_screen=True,
             refresh_interval=0.25,
             mouse_support=True,
+            before_render=lambda _app: self._apply_transcript_refresh(),
         )
 
     def _configure_composer(self, prompt: str = "❯ ", *, placeholder: bool = True, secret: bool = False) -> None:
@@ -728,7 +803,12 @@ class TerminalInterface:
         try:
             self.app.run()
         finally:
+            self.close()
             self._cancel_requests()
+
+    def close(self) -> None:
+        self._closed = True
+        self.transcript.on_change = None
 
     def append(self, text: str) -> None:
         self.add_message("system", "System", text.rstrip())
@@ -741,31 +821,34 @@ class TerminalInterface:
         return self.transcript.message_color(name)
 
     def add_message(self, kind: str, name: str, content: str, *, tokens: int | None = None) -> MessageCard:
-        with self._output_lock:
-            card = self.transcript.add_message(kind, name, content, tokens=tokens)
-        self._refresh_transcript()
-        return card
+        return self.transcript.add_message(kind, name, content, tokens=tokens)
 
     def start_stream(self, name: str) -> CardStream:
-        stream = self.transcript.start_stream(name)
-        self._refresh_transcript()
-        return stream
+        return self.transcript.start_stream(name)
 
-    def add_tool_call(self, name: str, tool_input: dict[str, object]) -> MessageCard:
-        with self._output_lock:
-            card = self.transcript.add_tool_call(name, tool_input)
-        self._refresh_transcript()
-        return card
+    def add_tool_call(self, name: str, tool_input: object) -> MessageCard:
+        return self.transcript.add_tool_call(name, tool_input)
 
     def finish_tool_call(self, card: MessageCard, *, ok: bool) -> None:
-        with self._output_lock:
-            self.transcript.finish_tool_call(card, ok=ok)
-        self._refresh_transcript()
+        self.transcript.finish_tool_call(card, ok=ok)
 
     def _refresh_transcript(self) -> None:
+        if self._closed:
+            return
+        self._transcript_changed.set()
+        if not self.app.is_running:
+            self._apply_transcript_refresh()
+        # invalidate is prompt_toolkit's thread-safe, coalesced repaint API.
+        self.app.invalidate()
+
+    def _apply_transcript_refresh(self) -> None:
+        if not self._transcript_changed.is_set():
+            return
+        self._transcript_changed.clear()
+        if self._selection is not None or self._waiting is not None:
+            return
         self._follow_latest = True
         self.output.vertical_scroll = LATEST_SCROLL
-        self.app.invalidate()
 
     def _latest_output_cursor(self) -> Point:
         """Anchor the transcript viewport to its final rendered line."""
@@ -776,12 +859,15 @@ class TerminalInterface:
             return Point(x=0, y=self._output_cursor_line)
         return Point(x=0, y=min(self._output_cursor_line, self.output.vertical_scroll))
 
-    def _main_panel(self) -> FormattedText:
+    def _main_panel(self, width: int = 60) -> FormattedText:
         selected_cursor_line: int | None = None
         if self._waiting is not None:
             rows = FormattedText([("class:heading", self._waiting + "\n")])
         elif self._selection is None or self._selection.inline:
-            rows = self.transcript.formatted()
+            try:
+                rows = self.transcript.formatted(width)
+            except Exception:
+                rows = _diagnostic_card(width)
         else:
             options = self._selection.matching_options(self.composer.text)
             rows = FormattedText([("class:heading", self._selection.title + "\n\n")])
@@ -816,11 +902,17 @@ class TerminalInterface:
                 for i, (_value, label) in enumerate(self._selection.options)])
 
     def _bottom_toolbar(self) -> FormattedText:
+        width = self.app.output.get_size().columns
+        padding = "  " if width >= 60 else ""
         if self._inline_selection() or self._quiet_input:
             return FormattedText()
         if self._selection is not None:
-            return FormattedText([("class:bottom-toolbar", "  ↑/↓ move · Enter confirm · Esc cancel · type to filter  ")])
-        return FormattedText([("class:bottom-toolbar", f"  {_status_line()}  ")])
+            return FormattedText([("class:bottom-toolbar", _clip_terminal_width("  ↑/↓ move · Enter confirm · Esc cancel · type to filter  ", width))])
+        try:
+            text = _status_line(max(0, width - len(padding) * 2))
+        except Exception:
+            text = _clip_terminal_width("Runtime status unavailable", width - len(padding) * 2)
+        return FormattedText([("class:bottom-toolbar", padding + text + padding)])
 
     def request_select(
         self,
@@ -836,6 +928,7 @@ class TerminalInterface:
             raise ValueError("selection requires at least one option")
         reply: Queue[str | None] = Queue(maxsize=1)
         selected = next((index for index, (value, _label) in enumerate(options) if value == initial_value), 0)
+        self.composer.buffer.reset()
         self._selection = SelectionSurface(
             message,
             options,
@@ -845,7 +938,6 @@ class TerminalInterface:
             group_by_prefix=group_by_prefix,
             inline=inline,
         )
-        self.composer.buffer.reset()
         if inline:
             self.add_message("planning", "Penhin", message)
             self.app.layout.focus(self.output)
@@ -894,6 +986,8 @@ def activate_terminal(terminal: TerminalInterface, context, queue) -> None:
 
 def deactivate_terminal() -> None:
     global active_terminal
+    if active_terminal is not None:
+        active_terminal.close()
     active_terminal = None
     configure_status()
 
@@ -918,7 +1012,7 @@ def _add_terminal(kind: str, name: str, text: str, *, tokens: int | None = None)
     return True
 
 
-def start_tool_call(name: str, tool_input: dict[str, object]) -> MessageCard | None:
+def start_tool_call(name: str, tool_input: object) -> MessageCard | None:
     terminal = active_terminal
     if terminal is None:
         console.print(Text(f"tool · {name}", style="bold cyan"))
@@ -934,10 +1028,9 @@ def start_tool_call(name: str, tool_input: dict[str, object]) -> MessageCard | N
 
 
 def finish_tool_call(card: MessageCard | None, *, ok: bool) -> None:
-    terminal = active_terminal
-    if card is not None and terminal is not None:
+    if card is not None and card._owner is not None:
         try:
-            terminal.finish_tool_call(card, ok=ok)
+            card._owner.finish_tool_call(card, ok=ok)
         except Exception:
             # A late background completion can race terminal teardown.
             return
@@ -1162,8 +1255,6 @@ class AssistantStream:
         self.chunks.append(text)
         if self.terminal_stream is not None:
             self.terminal_stream.write(text)
-            if active_terminal is not None:
-                active_terminal._refresh_transcript()
             return
         if self.live is not None:
             self.live.update(_message_panel("Penhin", "".join(self.chunks), "green"))
@@ -1171,8 +1262,6 @@ class AssistantStream:
     def finish(self, *, tokens: int | None = None) -> None:
         if self.terminal_stream is not None:
             self.terminal_stream.finish(tokens=tokens)
-            if active_terminal is not None:
-                active_terminal._refresh_transcript()
             return
         if self.live is not None:
             self.live.stop()

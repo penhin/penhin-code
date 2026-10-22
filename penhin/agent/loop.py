@@ -197,14 +197,15 @@ def execute_tool_uses(
                 catalog=catalog,
             ),
         )
-    except Exception:
+    except BaseException:
         for card in cards:
             ui.finish_tool_call(card, ok=False)
         raise
-    for card, block in zip(cards, tool_results):
+    for index, card in enumerate(cards):
         try:
-            ok = bool(json.loads(str(block.get("content", "{}"))).get("ok"))
-        except (TypeError, ValueError, json.JSONDecodeError):
+            result = json.loads(tool_results[index]["content"])
+            ok = isinstance(result, dict) and result.get("ok") is True
+        except (IndexError, KeyError, TypeError, ValueError):
             ok = False
         ui.finish_tool_call(card, ok=ok)
     return tool_results

@@ -422,6 +422,51 @@ def test_execute_tool_uses_caches_large_tool_result() -> None:
     assert tool_results[0]["cache_control"] == {"type": "ephemeral"}
 
 
+@pytest.mark.parametrize("content", ["[]", "null", "true", "not json", '{"ok": false}', '{"ok": "true"}', None])
+def test_tool_card_completion_handles_malformed_results(monkeypatch, content) -> None:
+    context = RunContext(messages=[], policy=empty_policy(), approval=ApprovalFlow.require_confirmation(set()))
+    response = FakeResponse([FakeToolBlock(name="read", block_id="tool-1")], stop_reason="tool_use")
+    terminal = ui.TerminalInterface(lambda _: None)
+    monkeypatch.setattr(ui, "active_terminal", terminal)
+    results = [{"content": content}]
+    monkeypatch.setattr(agent, "execute_tool_blocks", lambda *args, **kwargs: results)
+
+    assert agent.execute_tool_uses(context, response) is results
+    assert terminal.cards[0].status == "failed"
+
+
+def test_tool_cards_finish_when_results_are_missing_without_duplicating_output(monkeypatch) -> None:
+    context = RunContext(messages=[], policy=empty_policy(), approval=ApprovalFlow.require_confirmation(set()))
+    response = FakeResponse([
+        FakeToolBlock(name="read", block_id="tool-1"),
+        FakeToolBlock(name="read", block_id="tool-2"),
+    ], stop_reason="tool_use")
+    terminal = ui.TerminalInterface(lambda _: None)
+    monkeypatch.setattr(ui, "active_terminal", terminal)
+    results = [{"content": '{"ok": true, "message": "full result is model-only"}'}]
+    monkeypatch.setattr(agent, "execute_tool_blocks", lambda *args, **kwargs: results)
+
+    assert agent.execute_tool_uses(context, response) is results
+    assert [card.status for card in terminal.cards] == ["done", "failed"]
+    assert "full result is model-only" not in terminal.transcript.render()
+
+
+@pytest.mark.parametrize("error", [RuntimeError("failed execution"), KeyboardInterrupt()])
+def test_tool_cards_finish_on_execution_failure_or_cancellation(monkeypatch, error) -> None:
+    context = RunContext(messages=[], policy=empty_policy(), approval=ApprovalFlow.require_confirmation(set()))
+    response = FakeResponse([FakeToolBlock(name="read", block_id="tool-1")], stop_reason="tool_use")
+    terminal = ui.TerminalInterface(lambda _: None)
+    monkeypatch.setattr(ui, "active_terminal", terminal)
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(agent, "execute_tool_blocks", fail)
+    with pytest.raises(type(error)):
+        agent.execute_tool_uses(context, response)
+    assert terminal.cards[0].status == "failed"
+
+
 def test_record_tool_results_updates_context_without_forcing_compaction() -> None:
     context = RunContext(
         messages=[],
