@@ -1,8 +1,8 @@
-from penhin.tools.workspace import current_workspace
+from penhin_code.tools.workspace import current_workspace
 import json
 
 from tests.test_minimal_planning import run_interactive
-from penhin.agent.runner import AgentRunner
+from penhin_code.agent.runner import AgentRunner
 from tests.test_minimal_planning import ScriptedProvider, call, context_for
 
 
@@ -23,8 +23,8 @@ def test_startup_skill_metadata_delivers_content_through_model_read(tmp_path, mo
 
 
 def test_model_edit_validates_all_snapshots_before_writing(tmp_path, monkeypatch):
-    from penhin.tools.execution import run_tool
-    from penhin.tools.registry import DEFAULT_TOOL_CATALOG
+    from penhin_code.tools.execution import run_tool
+    from penhin_code.tools.registry import DEFAULT_TOOL_CATALOG
     monkeypatch.setattr(current_workspace(), "root", tmp_path)
     context = context_for(tmp_path, planning=False)
 
@@ -45,7 +45,7 @@ def test_model_edit_validates_all_snapshots_before_writing(tmp_path, monkeypatch
 
 
 def test_progress_management_is_removed_from_execution(tmp_path):
-    from penhin.tools.execution import run_tool
+    from penhin_code.tools.execution import run_tool
     context = context_for(tmp_path, planning=False)
     for name in ('task_start', 'task_show', 'task_complete', 'todo_set', 'todo_show', 'todo_done', 'todo_clear', 'load_skill'):
         result = run_tool(name, {}, context.policy, context.approval, context).result
@@ -53,11 +53,11 @@ def test_progress_management_is_removed_from_execution(tmp_path):
 
 
 def test_clarification_pauses_persists_and_resumes_without_approval(tmp_path, monkeypatch):
-    from penhin.agent.session import Session
-    from penhin.agent.session_manager import SessionManager
-    from penhin.agent.runner import TerminalReason
+    from penhin_code.agent.session import Session
+    from penhin_code.agent.session_manager import SessionManager
+    from penhin_code.agent.runner import TerminalReason
     from tests.test_minimal_planning import QUESTIONS
-    monkeypatch.setattr('penhin.cli.ui.prompt_plan_choice', lambda *args: (_ for _ in ()).throw(EOFError()))
+    monkeypatch.setattr('penhin_code.cli.ui.prompt_plan_choice', lambda *args: (_ for _ in ()).throw(EOFError()))
     context = context_for(tmp_path, planning=False)
     provider = ScriptedProvider([call('ask_user', questions=QUESTIONS[:1]), call('bash', command='touch forbidden')])
     monkeypatch.setattr(current_workspace(), "root", tmp_path)
@@ -81,8 +81,8 @@ def test_clarification_pauses_persists_and_resumes_without_approval(tmp_path, mo
 def test_clarification_choices_and_free_text_preserve_plan_gate(tmp_path, monkeypatch):
     from tests.test_minimal_planning import QUESTIONS, PLAN, proposal
     choices = iter(['4', '2'])
-    monkeypatch.setattr('penhin.cli.ui.prompt_plan_choice', lambda *args: next(choices))
-    monkeypatch.setattr('penhin.cli.ui.prompt_text', lambda _: '1')
+    monkeypatch.setattr('penhin_code.cli.ui.prompt_plan_choice', lambda *args: next(choices))
+    monkeypatch.setattr('penhin_code.cli.ui.prompt_text', lambda _: '1')
     monkeypatch.setattr(current_workspace(), "root", tmp_path)
     context = context_for(tmp_path)
 
@@ -94,7 +94,7 @@ def test_clarification_choices_and_free_text_preserve_plan_gate(tmp_path, monkey
                     {'question': QUESTIONS[0]['question'], 'answer': '1'},
                     {'question': QUESTIONS[1]['question'], 'answer': 'Python 3.12'},
                 ]
-                monkeypatch.setattr('penhin.cli.ui.prompt_plan_choice', lambda *args: (_ for _ in ()).throw(KeyboardInterrupt()))
+                monkeypatch.setattr('penhin_code.cli.ui.prompt_plan_choice', lambda *args: (_ for _ in ()).throw(KeyboardInterrupt()))
             return super().call_with_retry(**kwargs)
 
     provider = Provider([call('ask_user', questions=QUESTIONS)], [call('bash', command='touch premature')], [proposal(content=PLAN)])
@@ -104,9 +104,9 @@ def test_clarification_choices_and_free_text_preserve_plan_gate(tmp_path, monkey
 
 
 def test_clarification_pending_question_survives_fork(tmp_path, monkeypatch):
-    from penhin.agent.session import Session
+    from penhin_code.agent.session import Session
     from tests.test_minimal_planning import QUESTIONS
-    monkeypatch.setattr('penhin.cli.ui.prompt_plan_choice', lambda *args: (_ for _ in ()).throw(KeyboardInterrupt()))
+    monkeypatch.setattr('penhin_code.cli.ui.prompt_plan_choice', lambda *args: (_ for _ in ()).throw(KeyboardInterrupt()))
     context = context_for(tmp_path, planning=False)
     run_interactive(context, ScriptedProvider([call('ask_user', questions=QUESTIONS)]))
     fork = context.session_manager.fork(tmp_path / 'forks')
@@ -144,8 +144,8 @@ def test_model_creates_explores_edits_and_runs_checks(tmp_path, monkeypatch):
 
 
 def test_edit_rejects_newline_only_snapshot_change(tmp_path, monkeypatch):
-    from penhin.tools.execution import run_tool
-    from penhin.tools.registry import DEFAULT_TOOL_CATALOG
+    from penhin_code.tools.execution import run_tool
+    from penhin_code.tools.registry import DEFAULT_TOOL_CATALOG
     monkeypatch.setattr(current_workspace(), "root", tmp_path)
     context = context_for(tmp_path, planning=False)
     target = tmp_path / 'line.txt'

@@ -1,4 +1,4 @@
-from penhin.tools.workspace import current_workspace
+from penhin_code.tools.workspace import current_workspace
 import io
 import logging
 import sys
@@ -7,11 +7,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.tools.execution.observability import input_summary
-from penhin.approval_rules import bash_command_operations, bash_prefix_matches, suggest_bash_prefix
-from penhin.agent.session import Session
-from penhin.result import Result
-from penhin.tools.execution import (
+from penhin_code.tools.execution.observability import input_summary
+from penhin_code.approval_rules import bash_command_operations, bash_prefix_matches, suggest_bash_prefix
+from penhin_code.agent.session import Session
+from penhin_code.result import Result
+from penhin_code.tools.execution import (
     ApprovalFlow,
     PermissionPolicy,
     run_tool,
@@ -100,14 +100,14 @@ def test_bash_prefix_rules_refuse_compound_or_ambiguous_shell_syntax() -> None:
 def test_tool_runtime_input_summary_hides_sensitive_values() -> None:
     summary = input_summary(
         {
-            "path": "penhin.agent.loop.py",
+            "path": "penhin_code.agent.loop.py",
             "content": "secret content",
             "command": "echo secret",
             "unknown": {"hidden": True},
         }
     )
 
-    assert 'path="penhin.agent.loop.py"' in summary
+    assert 'path="penhin_code.agent.loop.py"' in summary
     assert 'content_sha="' in summary
     assert "content_chars=14" in summary
     assert 'command_sha="' in summary
@@ -121,7 +121,7 @@ def test_tool_runtime_input_summary_hides_sensitive_values() -> None:
 def capture_tool_logs():
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
-    logger = logging.getLogger("penhin.tool_runtime")
+    logger = logging.getLogger("penhin_code.tool_runtime")
     original_level = logger.level
     original_propagate = logger.propagate
     logger.setLevel(logging.INFO)
@@ -140,7 +140,7 @@ def test_tool_runtime_logs_result_status() -> None:
     stream, handler, logger, original_level, original_propagate = capture_tool_logs()
     try:
         with patch(
-            "penhin.tools.registry.run_read",
+            "penhin_code.tools.registry.run_read",
             return_value=Result.failure("broken", code="tool_error"),
         ):
             result = run_tool("read", {"path": "."}, PermissionPolicy(allow={"read"}, deny=set()))
@@ -165,12 +165,12 @@ def test_tool_runtime_logs_input_summary(tmp_path: Path, monkeypatch) -> None:
 
     monkeypatch.setattr(current_workspace(), "root", tmp_path)
     monkeypatch.setattr(current_workspace(), "root", tmp_path)
-    (tmp_path / "penhin.agent.loop.py").write_text("before")
+    (tmp_path / "penhin_code.agent.loop.py").write_text("before")
     stream, handler, logger, original_level, original_propagate = capture_tool_logs()
     try:
         result = run_tool(
             "edit",
-            {"path": "penhin.agent.loop.py", "old": "before", "new": "secret content"},
+            {"path": "penhin_code.agent.loop.py", "old": "before", "new": "secret content"},
             PermissionPolicy(allow={"edit"}, deny=set()),
             ApprovalFlow.preapproved({"edit"}),
         )
@@ -179,13 +179,13 @@ def test_tool_runtime_logs_input_summary(tmp_path: Path, monkeypatch) -> None:
 
     output = stream.getvalue()
     assert result.result.ok is True
-    assert (tmp_path / "penhin.agent.loop.py").read_text() == "secret content"
+    assert (tmp_path / "penhin_code.agent.loop.py").read_text() == "secret content"
     assert "[tool] start call_id=tool-" in output
     assert "status=ok" in output
     assert "approval_required=false" in output
     assert 'input=new_sha="' in output
     assert "new_chars=14" in output
-    assert 'path="penhin.agent.loop.py"' in output
+    assert 'path="penhin_code.agent.loop.py"' in output
     assert "secret content" not in output
 
 
@@ -194,7 +194,7 @@ def test_tool_runtime_logs_blocked_access() -> None:
     try:
         result = run_tool(
             "edit",
-            {"path": "penhin.agent.loop.py", "old": "before", "new": "secret content"},
+            {"path": "penhin_code.agent.loop.py", "old": "before", "new": "secret content"},
             PermissionPolicy(allow={"edit"}, deny=set()),
             ApprovalFlow.require_confirmation({"edit"}),
         )
@@ -209,7 +209,7 @@ def test_tool_runtime_logs_blocked_access() -> None:
     assert "status=approval_required" in output
     assert "duration_ms=" in output
     assert "code=tool_approval_required" in output
-    assert 'path="penhin.agent.loop.py"' in output
+    assert 'path="penhin_code.agent.loop.py"' in output
     assert 'new_sha="' in output
     assert "new_chars=14" in output
     assert "secret content" not in output
@@ -257,8 +257,8 @@ def test_tool_runtime_reports_invalid_input_type() -> None:
 
 
 def test_tool_runtime_reports_invalid_enum_value() -> None:
-    from penhin.tools.catalog import ToolCatalog
-    from penhin.tools.catalog import ToolSpec, ToolCategory
+    from penhin_code.tools.catalog import ToolCatalog
+    from penhin_code.tools.catalog import ToolSpec, ToolCategory
     catalog = ToolCatalog([ToolSpec(
         name="choose", description="Choose a mode", category=ToolCategory.readonly,
         input_schema={"type": "object", "properties": {"mode": {"type": "string", "enum": ["fast", "thorough"]}}},
@@ -279,7 +279,7 @@ def test_tool_runtime_logs_unknown_input_fields_without_blocking() -> None:
     stream, handler, logger, original_level, original_propagate = capture_tool_logs()
     try:
         with patch(
-            "penhin.tools.registry.run_read",
+            "penhin_code.tools.registry.run_read",
             return_value=Result.success("ok"),
         ):
             result = run_tool(
@@ -308,7 +308,7 @@ def test_ask_user_requires_session_and_pauses_without_granting_approval():
     result = run_tool("ask_user", {"questions": questions}, policy, approval, session).result
     assert result.ok and result.meta["awaiting_input"]
     assert run_tool("read", {"path": "."}, policy, approval, session).result.meta["code"] == "user_input_required"
-    from penhin.agent.clarification import accept_reply
+    from penhin_code.agent.clarification import accept_reply
     accept_reply(session, "2")
     assert session.clarification.answers == [{"question": "Target?", "answer": "B"}]
     assert not session.planning.approved and not approval.approved

@@ -1,14 +1,14 @@
 import json
 from pathlib import Path
 
-from penhin.plugins import authoring
-from penhin.plugins.installation import resolve_plugin_source, update_project_lock
-from penhin.plugins.routing import PluginCapability, PluginRouter
-from penhin.plugins.service import load_local_plugin
-from penhin.agent.runner import AgentRunner, TerminalReason
-from penhin.agent.session import Session
-from penhin.tools.execution import PermissionPolicy, ApprovalFlow
-from penhin.tools.workspace import Workspace
+from penhin_code.plugins import authoring
+from penhin_code.plugins.installation import resolve_plugin_source, update_project_lock
+from penhin_code.plugins.routing import PluginCapability, PluginRouter
+from penhin_code.plugins.service import load_local_plugin
+from penhin_code.agent.runner import AgentRunner, TerminalReason
+from penhin_code.agent.session import Session
+from penhin_code.tools.execution import PermissionPolicy, ApprovalFlow
+from penhin_code.tools.workspace import Workspace
 from tests.test_minimal_planning import ScriptedProvider, call
 
 

@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from penhin.agent import session_store
+from penhin_code.agent import session_store
 
 from tests.helpers import ToolUseBlock
 
@@ -35,7 +35,7 @@ def test_new_session_writes_header_and_message_entries(tmp_path: Path) -> None:
 
 
 def test_session_store_redacts_registered_secrets(tmp_path: Path) -> None:
-    from penhin.auth.secrets import register_secret
+    from penhin_code.auth.secrets import register_secret
 
     register_secret("session-secret-sentinel")
     manager = session_store.SessionStore(tmp_path).new([

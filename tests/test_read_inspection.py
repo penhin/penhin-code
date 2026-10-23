@@ -1,9 +1,9 @@
-from penhin.tools.workspace import current_workspace
+from penhin_code.tools.workspace import current_workspace
 """Workspace inspection through the model's public read invocation."""
 import pytest
 
-from penhin.tools.execution import run_tool, runtime_permission_setup
-from penhin.tools.registry import DEFAULT_TOOL_CATALOG
+from penhin_code.tools.execution import run_tool, runtime_permission_setup
+from penhin_code.tools.registry import DEFAULT_TOOL_CATALOG
 
 
 @pytest.fixture
@@ -98,7 +98,7 @@ def test_large_directory_continuation_never_returns_cache_placeholders(tmp_path,
 
 
 def test_directory_byte_limit_keeps_complete_paths_and_continuation(tmp_path, inspect):
-    from penhin.tools.output_budget import MAX_TOOL_OUTPUT_BYTES
+    from penhin_code.tools.output_budget import MAX_TOOL_OUTPUT_BYTES
 
     names = ["文" * 70 + f"_{index:03}.py" for index in range(250)]
     for name in names:

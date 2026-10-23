@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
-from penhin.providers.deepseek import DeepSeekProvider, chat_messages, normalize_response, request_kwargs
-from penhin.providers.protocols import LLMRequest
+from penhin_code.providers.deepseek import DeepSeekProvider, chat_messages, normalize_response, request_kwargs
+from penhin_code.providers.protocols import LLMRequest
 
 
 def request(messages=None, tools=None):

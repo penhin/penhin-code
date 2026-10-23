@@ -1,9 +1,9 @@
 import pytest
 
-from penhin.plugins.contributions import HookOutcome, PluginCommand, PluginContributions, PluginSkill
-from penhin.result import Result
-from penhin.cli.commands.types import CommandSpec
-from penhin.cli.commands.router import CommandRouter
+from penhin_code.plugins.contributions import HookOutcome, PluginCommand, PluginContributions, PluginSkill
+from penhin_code.result import Result
+from penhin_code.cli.commands.types import CommandSpec
+from penhin_code.cli.commands.router import CommandRouter
 
 
 def test_plugin_skills_commands_and_observer_hooks_are_additive() -> None:

@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from penhin.plugins import Attachment, InputEvent
+from penhin_code.plugins import Attachment, InputEvent
 import pytest
 
-from penhin.plugins.host import HostDiagnostic, HostProgress, HostResult, HostedInputEnricher, Invocation, MAX_HOST_JSON_CHARS, PROTOCOL_VERSION
-from penhin.plugins.runtime import PluginRegistration, PluginRuntime
-from penhin.plugins.sdk import PythonSdkHost, input_enricher
-from penhin.result import Result
-from penhin.tools.catalog import ToolCatalog
+from penhin_code.plugins.host import HostDiagnostic, HostProgress, HostResult, HostedInputEnricher, Invocation, MAX_HOST_JSON_CHARS, PROTOCOL_VERSION
+from penhin_code.plugins.runtime import PluginRegistration, PluginRuntime
+from penhin_code.plugins.sdk import PythonSdkHost, input_enricher
+from penhin_code.result import Result
+from penhin_code.tools.catalog import ToolCatalog
 
 
 @dataclass

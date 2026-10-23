@@ -1,5 +1,5 @@
-from penhin.plugins.capabilities import PluginCapabilityBroker
-from penhin.tools.execution import PermissionPolicy
+from penhin_code.plugins.capabilities import PluginCapabilityBroker
+from penhin_code.tools.execution import PermissionPolicy
 
 
 def broker(declared, allowed):
@@ -32,7 +32,7 @@ def test_credentials_are_handles_and_never_raw_values() -> None:
 def test_capability_audit_and_logs_include_allowed_and_blocked_calls(caplog) -> None:
     import logging
     instance = broker({"state"}, {"state"})
-    with caplog.at_level(logging.INFO, logger="penhin.plugins"):
+    with caplog.at_level(logging.INFO, logger="penhin_code.plugins"):
         instance.request("state", "get", {"key": "a"})
         instance.request("network.fetch", "get", {"url": "https://example.test"})
     assert [entry["capability"] for entry in instance.audit] == ["state", "network.fetch"]

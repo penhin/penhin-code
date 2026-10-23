@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from penhin.plugins import PluginError, load_local_plugin
-from penhin.tools.execution import PermissionPolicy, run_tool
+from penhin_code.plugins import PluginError, load_local_plugin
+from penhin_code.tools.execution import PermissionPolicy, run_tool
 
 
 def write_fixture(root: Path, body: str = "return {'echo': value}") -> None:
@@ -23,7 +23,7 @@ tools:
         encoding="utf-8",
     )
     (root / "plugin.py").write_text(
-        "from penhin.plugins.sdk import tool\nfrom penhin_plugin_sdk import capability\n\n"
+        "from penhin_code.plugins.sdk import tool\nfrom penhin_plugin_sdk import capability\n\n"
         "@tool('Echo a supplied value from the fixture plugin.', {'type': 'object'})\n"
         f"def echo(value):\n    {body}\n",
         encoding="utf-8",

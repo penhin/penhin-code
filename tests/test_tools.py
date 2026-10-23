@@ -6,12 +6,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.tools import TOOLS, TOOL_SPECS, ToolCategory
-from penhin.tools.workspace import current_workspace
-from penhin.tools.builtin.files import run_edit, run_read
-from penhin.tools.builtin.shell import command_escapes_workspace, command_is_dangerous, command_references_ignored_path, run_bash
+from penhin_code.tools import TOOLS, TOOL_SPECS, ToolCategory
+from penhin_code.tools.workspace import current_workspace
+from penhin_code.tools.builtin.files import run_edit, run_read
+from penhin_code.tools.builtin.shell import command_escapes_workspace, command_is_dangerous, command_references_ignored_path, run_bash
 
-from penhin.tools.builtin.workspace import workspace_info
+from penhin_code.tools.builtin.workspace import workspace_info
 
 
 def test_list_ignores_internal_files() -> None:
@@ -35,10 +35,10 @@ def test_environment_files_are_blocked_from_file_and_shell_tools() -> None:
 
 
 def test_shell_redacts_registered_secret_from_all_result_fields() -> None:
-    from penhin.auth.secrets import register_secret
+    from penhin_code.auth.secrets import register_secret
     register_secret("tool-secret-sentinel")
     completed = subprocess.CompletedProcess("echo", 0, "tool-secret-sentinel\n", "tool-secret-sentinel\n")
-    with patch("penhin.tools.builtin.shell.subprocess.run", return_value=completed):
+    with patch("penhin_code.tools.builtin.shell.subprocess.run", return_value=completed):
         result = run_bash("echo tool-secret-sentinel")
     assert result.message == "<redacted>\n"
     assert result.error == "<redacted>\n"
@@ -132,7 +132,7 @@ def test_edit_batch_rejects_a_stale_snapshot_without_changing_any_target() -> No
 def test_bash_preserves_tail_without_duplicating_output_in_data() -> None:
     completed = subprocess.CompletedProcess("command", 0, "x\n" * 30000, "")
     with patch(
-        "penhin.tools.builtin.shell.subprocess.run", return_value=completed
+        "penhin_code.tools.builtin.shell.subprocess.run", return_value=completed
     ):
         result = run_bash("command")
 

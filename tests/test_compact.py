@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from penhin.agent.compaction import (
+from penhin_code.agent.compaction import (
     CompactionCommitter,
     CompactionDecision,
     CompactionError,
@@ -14,9 +14,9 @@ from penhin.agent.compaction import (
     prepare_compaction,
     select_compaction_context,
 )
-from penhin.agent.session import Session
-from penhin.agent.context import compact_session
-from penhin.tools.execution import ApprovalFlow, PermissionPolicy
+from penhin_code.agent.session import Session
+from penhin_code.agent.context import compact_session
+from penhin_code.tools.execution import ApprovalFlow, PermissionPolicy
 from tests.helpers import ToolUseBlock
 
 
@@ -418,7 +418,7 @@ def test_committer_persists_before_mutating_live_context() -> None:
 
 
 def test_auto_compact_failure_does_not_append_session_event(monkeypatch, tmp_path) -> None:
-    from penhin.agent.session_manager import SessionManager
+    from penhin_code.agent.session_manager import SessionManager
 
     session = SessionManager.create(tmp_path)
 
@@ -431,7 +431,7 @@ def test_auto_compact_failure_does_not_append_session_event(monkeypatch, tmp_pat
         approval=ApprovalFlow.require_confirmation(set()),
         session_manager=session,
     )
-    monkeypatch.setattr("penhin.agent.compaction.prepare_compaction", fail_compaction)
+    monkeypatch.setattr("penhin_code.agent.compaction.prepare_compaction", fail_compaction)
 
     assert compact_session(run_context, type("Model", (), {"context_window": 1_000, "compaction_reserve_tokens": 200})()) is False
     assert run_context.messages == [{"role": "user", "content": "x" * 5_000}]

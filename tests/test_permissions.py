@@ -3,14 +3,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.agent.session import Session
-from penhin.permissions import (
+from penhin_code.agent.session import Session
+from penhin_code.permissions import (
     InvalidTransitionError,
     PermissionMode,
     normalize_permission_mode,
     transition_mode,
 )
-from penhin.tools.execution import PermissionPolicy
+from penhin_code.tools.execution import PermissionPolicy
 
 
 def test_permission_modes_are_runtime_parent_modes_only() -> None:

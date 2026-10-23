@@ -3,7 +3,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGE = ROOT / "penhin"
+PACKAGE = ROOT / "penhin_code"
 
 
 def test_legacy_top_level_python_modules_are_removed() -> None:
@@ -44,18 +44,18 @@ def test_low_level_packages_do_not_depend_on_cli_or_orchestration() -> None:
         for path in (PACKAGE / area).rglob("*.py"):
             forbidden = {
                 name for name in _imports(path)
-                if name.startswith(("penhin.cli", "penhin.orchestration", "penhin.evaluation"))
+                if name.startswith(("penhin_code.cli", "penhin_code.orchestration", "penhin_code.evaluation"))
             }
             assert not forbidden, f"{path.relative_to(ROOT)} imports {sorted(forbidden)}"
 
 
 def test_public_packages_export_explicit_facades() -> None:
-    from penhin.agent import Session, SessionManager, SessionStore
-    from penhin.agent.runner import AgentRunner
-    from penhin.auth import AuthService
-    from penhin.cli.commands import CommandRouter
-    from penhin.runtime import RuntimeManager
-    from penhin.tools.execution import run_tool
+    from penhin_code.agent import Session, SessionManager, SessionStore
+    from penhin_code.agent.runner import AgentRunner
+    from penhin_code.auth import AuthService
+    from penhin_code.cli.commands import CommandRouter
+    from penhin_code.runtime import RuntimeManager
+    from penhin_code.tools.execution import run_tool
 
     assert all((AgentRunner, Session, SessionManager, SessionStore, AuthService, CommandRouter, RuntimeManager, run_tool))
 
@@ -65,18 +65,18 @@ def test_importing_runner_does_not_load_optional_hosts():
     import sys
     result = subprocess.run([sys.executable, '-c', '''
 import sys
-from penhin.agent.runner import AgentRunner
+from penhin_code.agent.runner import AgentRunner
 assert not [name for name in sys.modules if name.startswith((
-    'penhin.cli', 'penhin.evaluation', 'penhin.orchestration', 'penhin.plugins'))]
+    'penhin_code.cli', 'penhin_code.evaluation', 'penhin_code.orchestration', 'penhin_code.plugins'))]
 '''], cwd=ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 
 
 def test_retired_framework_modules_have_no_imports():
-    retired = ("penhin.orchestration", "penhin.evaluation", "penhin.sandbox",
-               "penhin.agent.subagents", "penhin.agent.loop", "penhin.agent.state",
-               "penhin.tools.execution.invocation", "penhin.infrastructure.events",
-               "penhin.runtime.envelope")
+    retired = ("penhin_code.orchestration", "penhin_code.evaluation", "penhin_code.sandbox",
+               "penhin_code.agent.subagents", "penhin_code.agent.loop", "penhin_code.agent.state",
+               "penhin_code.tools.execution.invocation", "penhin_code.infrastructure.events",
+               "penhin_code.runtime.envelope")
     for path in PACKAGE.rglob("*.py"):
         assert not {name for name in _imports(path) if name.startswith(retired)}, path
     for name in retired:

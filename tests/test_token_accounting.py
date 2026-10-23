@@ -1,4 +1,4 @@
-from penhin.agent.token_accounting import estimate_context_tokens, estimate_text_tokens
+from penhin_code.agent.token_accounting import estimate_context_tokens, estimate_text_tokens
 
 
 def test_multilingual_estimate_does_not_treat_cjk_like_ascii() -> None:

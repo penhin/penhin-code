@@ -3,7 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.skills import SkillLoader
+from penhin_code.skills import SkillLoader
 
 
 def test_skill_loader_discovers_user_skill_created_after_initialization(tmp_path: Path) -> None:

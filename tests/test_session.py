@@ -10,8 +10,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.cli import main as main_module
-from penhin.agent import session_store
+from penhin_code.cli import main as main_module
+from penhin_code.agent import session_store
 
 
 def test_parse_session_args() -> None:
@@ -30,9 +30,9 @@ def test_parse_session_args() -> None:
 def test_interactive_skill_submission_loads_content_on_the_agent_queue(tmp_path, monkeypatch):
     from threading import Event
     from types import SimpleNamespace
-    from penhin.skills import SkillLoader
-    from penhin.agent.session_manager import SessionManager
-    from penhin.tools.registry import DEFAULT_TOOL_CATALOG
+    from penhin_code.skills import SkillLoader
+    from penhin_code.agent.session_manager import SessionManager
+    from penhin_code.tools.registry import DEFAULT_TOOL_CATALOG
 
     skill = tmp_path / "skills" / "review" / "SKILL.md"
     skill.parent.mkdir(parents=True)
@@ -56,7 +56,7 @@ def test_interactive_skill_submission_loads_content_on_the_agent_queue(tmp_path,
             self.submit("/skill:review inspect this project")
             assert completed.wait(2)
 
-    monkeypatch.setattr("penhin.cli.commands.router.load_skill", SkillLoader(tmp_path / "skills"))
+    monkeypatch.setattr("penhin_code.cli.commands.router.load_skill", SkillLoader(tmp_path / "skills"))
     args = main_module.parse_args([])
     monkeypatch.setattr(main_module, "parse_args", lambda: args)
     monkeypatch.setattr(main_module, "_session_for_args", lambda _: manager)
@@ -189,11 +189,11 @@ def test_once_appends_to_the_selected_session(monkeypatch) -> None:
         manager = session_store.SessionStore(Path(tmpdir)).new([
             {"role": "user", "content": "earlier"},
         ])
-        from penhin.agent.runner import AgentRunner
-        from penhin.agent.session import Session
-        from penhin.tools.execution import runtime_permission_setup
+        from penhin_code.agent.runner import AgentRunner
+        from penhin_code.agent.session import Session
+        from penhin_code.tools.execution import runtime_permission_setup
         from tests.test_minimal_planning import ScriptedProvider
-        monkeypatch.setattr('penhin.agent.prompts.USER_PROMPT_PATH', Path(tmpdir) / 'AGENTS.md')
+        monkeypatch.setattr('penhin_code.agent.prompts.USER_PROMPT_PATH', Path(tmpdir) / 'AGENTS.md')
         policy, approval = runtime_permission_setup('default')
         session = Session(manager.build_context(), policy, approval, session_manager=manager)
         runner = AgentRunner(session, ScriptedProvider([{'type': 'text', 'text': 'done'}]))

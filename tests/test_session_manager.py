@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from penhin.agent.session_manager import SessionManager
-from penhin.cli.commands.session import render_tree
-from penhin.agent.session_manager import SessionFormatError
-from penhin.agent.session import Session
-from penhin.agent.context import compact_session
-from penhin.tools.execution import ApprovalFlow, PermissionPolicy
+from penhin_code.agent.session_manager import SessionManager
+from penhin_code.cli.commands.session import render_tree
+from penhin_code.agent.session_manager import SessionFormatError
+from penhin_code.agent.session import Session
+from penhin_code.agent.context import compact_session
+from penhin_code.tools.execution import ApprovalFlow, PermissionPolicy
 
 
 def message(role: str, content: str) -> dict:
@@ -168,7 +168,7 @@ def test_run_context_compaction_round_trips_structured_artifact(tmp_path: Path, 
         session_path=manager.path,
         session_manager=manager,
     )
-    monkeypatch.setattr("penhin.runtime.runtime_manager.current", lambda: Runtime())
+    monkeypatch.setattr("penhin_code.runtime.runtime_manager.current", lambda: Runtime())
 
     compact_session(context, Runtime(), force=True, hint="keep the recent detail")
 
@@ -304,7 +304,7 @@ def test_consecutive_compactions_follow_current_model_and_remain_reopenable(tmp_
         approval=ApprovalFlow.require_confirmation(set()),
         session_manager=manager,
     )
-    monkeypatch.setattr("penhin.runtime.runtime_manager.current", lambda: runtime)
+    monkeypatch.setattr("penhin_code.runtime.runtime_manager.current", lambda: runtime)
 
     compact_session(context, runtime, force=True)
     first_checkpoint = manager.entries[-1]["id"]

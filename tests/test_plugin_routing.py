@@ -1,7 +1,7 @@
-from penhin.plugins.routing import PluginCapability, PluginRouter
-from penhin.tools.catalog import ToolCatalog
-from penhin.tools.catalog import ToolCategory, ToolSpec
-from penhin.result import Result
+from penhin_code.plugins.routing import PluginCapability, PluginRouter
+from penhin_code.tools.catalog import ToolCatalog
+from penhin_code.tools.catalog import ToolCategory, ToolSpec
+from penhin_code.result import Result
 
 
 def catalog(name):

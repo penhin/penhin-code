@@ -18,7 +18,7 @@ This is a single-context repository:
 /
 ├── CONTEXT.md
 ├── docs/adr/
-└── penhin/
+└── penhin_code/
 ```
 
 ## Use the glossary's vocabulary

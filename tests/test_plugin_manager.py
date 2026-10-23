@@ -1,5 +1,5 @@
 from pathlib import Path
-from penhin.plugins.manager import PluginManager
+from penhin_code.plugins.manager import PluginManager
 
 
 def test_install_auto_enables_and_project_takes_precedence(tmp_path: Path) -> None:

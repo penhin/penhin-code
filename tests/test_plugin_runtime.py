@@ -4,15 +4,15 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import pytest
 
-from penhin.agent.session import Session
-from penhin.cli.commands.plugins import handle_plugin_command
-from penhin.plugins.manager import PluginManager
-from penhin.plugins.runtime import PluginRegistration, PluginRuntime
-from penhin.plugins.service import LocalPluginLoader
-from penhin.result import Result
-from penhin.tools.catalog import ToolCatalog
-from penhin.tools.execution import ApprovalFlow, PermissionPolicy
-from penhin.tools.catalog import ToolCategory, ToolSpec
+from penhin_code.agent.session import Session
+from penhin_code.cli.commands.plugins import handle_plugin_command
+from penhin_code.plugins.manager import PluginManager
+from penhin_code.plugins.runtime import PluginRegistration, PluginRuntime
+from penhin_code.plugins.service import LocalPluginLoader
+from penhin_code.result import Result
+from penhin_code.tools.catalog import ToolCatalog
+from penhin_code.tools.execution import ApprovalFlow, PermissionPolicy
+from penhin_code.tools.catalog import ToolCategory, ToolSpec
 
 
 def tool(name: str) -> ToolSpec:
@@ -167,7 +167,7 @@ def test_session_commands_change_the_runtime_catalog_without_changing_config() -
     runtime.discover()
     context = Session([], PermissionPolicy(set()), ApprovalFlow.require_confirmation(set()))
 
-    with patch("penhin.cli.commands.plugins.ui.print_info"):
+    with patch("penhin_code.cli.commands.plugins.ui.print_info"):
         handle_plugin_command(["activate", "weather"], context, runtime=runtime)
         assert runtime.catalog().names() == {"read", "weather__lookup"}
         assert "weather__lookup" in context.policy.allow
@@ -279,7 +279,7 @@ def test_reload_publishes_a_new_complete_generation_only_after_replacement() -> 
 def test_reload_command_delegates_to_runtime() -> None:
     runtime = PluginRuntime.from_manager(ToolCatalog([]), MemoryManager({}), ReloadLoader())
     context = Session([], PermissionPolicy(set()), ApprovalFlow.require_confirmation(set()))
-    with patch("penhin.cli.commands.plugins.ui.print_json") as printed:
+    with patch("penhin_code.cli.commands.plugins.ui.print_json") as printed:
         handle_plugin_command(["reload"], context, runtime=runtime)
     assert printed.called
 
@@ -291,11 +291,11 @@ def test_install_command_materializes_then_registers_a_project_plugin(tmp_path: 
         artifact=SimpleNamespace(source="https://example/weather", resolved="revision", digest="digest"),
     )
     with (
-        patch("penhin.cli.commands.plugins.manager", return_value=service),
-        patch("penhin.cli.commands.plugins.install_plugin_artifact", return_value=receipt) as install,
-        patch("penhin.cli.commands.plugins.read_local_plugin_manifest"),
-        patch("penhin.cli.commands.plugins.update_project_lock") as lock,
-        patch("penhin.cli.commands.plugins.ui.print_info") as printed,
+        patch("penhin_code.cli.commands.plugins.manager", return_value=service),
+        patch("penhin_code.cli.commands.plugins.install_plugin_artifact", return_value=receipt) as install,
+        patch("penhin_code.cli.commands.plugins.read_local_plugin_manifest"),
+        patch("penhin_code.cli.commands.plugins.update_project_lock") as lock,
+        patch("penhin_code.cli.commands.plugins.ui.print_info") as printed,
     ):
         handle_plugin_command(["install", "weather", "https://example/weather"])
 
@@ -312,10 +312,10 @@ def test_short_authorize_command_uses_the_verified_installed_artifact(tmp_path: 
     artifact = SimpleNamespace(resolved=str(installed), digest="digest")
     manifest = SimpleNamespace(capabilities={"network", "weather"})
     with (
-        patch("penhin.cli.commands.plugins.manager", return_value=service),
-        patch("penhin.cli.commands.plugins.verify_plugin_artifact", return_value=artifact),
-        patch("penhin.cli.commands.plugins.read_local_plugin_manifest", return_value=manifest),
-        patch("penhin.cli.commands.plugins.ui.print_info"),
+        patch("penhin_code.cli.commands.plugins.manager", return_value=service),
+        patch("penhin_code.cli.commands.plugins.verify_plugin_artifact", return_value=artifact),
+        patch("penhin_code.cli.commands.plugins.read_local_plugin_manifest", return_value=manifest),
+        patch("penhin_code.cli.commands.plugins.ui.print_info"),
     ):
         handle_plugin_command(["authorize", "weather"])
 
@@ -334,12 +334,12 @@ def test_add_command_installs_authorizes_reloads_and_activates(tmp_path: Path) -
     runtime.catalog.return_value = ToolCatalog([])
     context = Session([], PermissionPolicy(set()), ApprovalFlow.require_confirmation(set()))
     with (
-        patch("penhin.cli.commands.plugins.manager", return_value=service),
-        patch("penhin.cli.commands.plugins.install_plugin_artifact", return_value=receipt),
-        patch("penhin.cli.commands.plugins.read_local_plugin_manifest", return_value=manifest),
-        patch("penhin.cli.commands.plugins.verify_plugin_artifact", return_value=artifact),
-        patch("penhin.cli.commands.plugins.update_project_lock"),
-        patch("penhin.cli.commands.plugins.ui.print_info"),
+        patch("penhin_code.cli.commands.plugins.manager", return_value=service),
+        patch("penhin_code.cli.commands.plugins.install_plugin_artifact", return_value=receipt),
+        patch("penhin_code.cli.commands.plugins.read_local_plugin_manifest", return_value=manifest),
+        patch("penhin_code.cli.commands.plugins.verify_plugin_artifact", return_value=artifact),
+        patch("penhin_code.cli.commands.plugins.update_project_lock"),
+        patch("penhin_code.cli.commands.plugins.ui.print_info"),
     ):
         handle_plugin_command(["add", "weather", "https://example/weather"], context, runtime=runtime)
 
@@ -378,11 +378,11 @@ def test_runtime_never_activates_an_artifact_without_project_authorization(tmp_p
 def test_require_command_writes_one_eligible_project_contribution_or_shows_selector() -> None:
     service = MagicMock()
     service.eligible_contributions.return_value = [{"plugin": "speech", "id": "transcribe"}]
-    with patch("penhin.cli.commands.plugins.manager", return_value=service), patch("penhin.cli.commands.plugins.ui.print_info"):
+    with patch("penhin_code.cli.commands.plugins.manager", return_value=service), patch("penhin_code.cli.commands.plugins.ui.print_info"):
         handle_plugin_command(["require", "transcribe"])
     service.require_contribution.assert_called_once_with({"plugin": "speech", "id": "transcribe"})
 
     service.eligible_contributions.return_value = [{"plugin": "a", "id": "transcribe"}, {"plugin": "b", "id": "transcribe"}]
-    with patch("penhin.cli.commands.plugins.manager", return_value=service), patch("penhin.cli.commands.plugins.ui.print_json") as shown:
+    with patch("penhin_code.cli.commands.plugins.manager", return_value=service), patch("penhin_code.cli.commands.plugins.ui.print_json") as shown:
         handle_plugin_command(["require", "transcribe"])
     assert shown.call_args.args[0]["eligible"] == service.eligible_contributions.return_value

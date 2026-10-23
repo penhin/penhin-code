@@ -18,3 +18,16 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: python -m pip install ".[dev]"
       - run: python -m pytest -q
+  core-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: penhin/penhin
+          path: .core
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e .core -e ".[dev,core]"
+      - run: python -m pytest -q tests/test_core_host.py

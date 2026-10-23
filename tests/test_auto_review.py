@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from penhin.tools.auto_review import ALLOW, ASK_USER, review_bash
+from penhin_code.tools.auto_review import ALLOW, ASK_USER, review_bash
 
 
 class Runtime:

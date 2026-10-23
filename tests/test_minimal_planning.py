@@ -1,15 +1,15 @@
-from penhin.tools.workspace import current_workspace
+from penhin_code.tools.workspace import current_workspace
 import json
 import pytest
 
-from penhin.agent.session import Session
-from penhin.agent.runner import AgentRunner
-from penhin.cli.agent_adapter import drive_runner
-from penhin.agent.planning import accept_reply as answer_plan
-from penhin.agent.session_manager import SessionManager
-from penhin.agent.runner import TerminalReason
-from penhin.providers.protocols import LLMUsage
-from penhin.tools.execution import runtime_permission_setup
+from penhin_code.agent.session import Session
+from penhin_code.agent.runner import AgentRunner
+from penhin_code.cli.agent_adapter import drive_runner
+from penhin_code.agent.planning import accept_reply as answer_plan
+from penhin_code.agent.session_manager import SessionManager
+from penhin_code.agent.runner import TerminalReason
+from penhin_code.providers.protocols import LLMUsage
+from penhin_code.tools.execution import runtime_permission_setup
 
 
 QUESTIONS = [
@@ -46,7 +46,7 @@ def context_for(tmp_path, *, planning=True):
     context = Session(messages=[], policy=policy, approval=approval,
                          session_manager=SessionManager.create(tmp_path / "sessions"))
     if planning:
-        from penhin.cli.commands import handle_local_command
+        from penhin_code.cli.commands import handle_local_command
         handle_local_command("/plan", context)
     return context
 
@@ -68,8 +68,8 @@ def test_questions_collect_answers_but_only_final_approval_allows_writes(tmp_pat
         menus.append(options)
         return next(choices)
 
-    monkeypatch.setattr("penhin.cli.ui.prompt_plan_choice", select, raising=False)
-    monkeypatch.setattr("penhin.cli.ui.prompt_text", lambda message: "保留公共 API" if message == "" else pytest.fail(message))
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_plan_choice", select, raising=False)
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_text", lambda message: "保留公共 API" if message == "" else pytest.fail(message))
     context = context_for(tmp_path)
     provider = ScriptedProvider(
         [proposal(questions=QUESTIONS)],
@@ -99,8 +99,8 @@ def test_questions_collect_answers_but_only_final_approval_allows_writes(tmp_pat
 def test_feedback_requires_revised_plan_and_fresh_approval(tmp_path, monkeypatch):
     monkeypatch.setattr(current_workspace(), "root", tmp_path)
     choices = iter(["2", "1"])
-    monkeypatch.setattr("penhin.cli.ui.prompt_plan_choice", lambda *args: next(choices), raising=False)
-    monkeypatch.setattr("penhin.cli.ui.prompt_text", lambda message: "增加兼容性验证")
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_plan_choice", lambda *args: next(choices), raising=False)
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_text", lambda message: "增加兼容性验证")
     context = context_for(tmp_path)
     provider = ScriptedProvider(
         [proposal(content=PLAN)],
@@ -116,22 +116,22 @@ def test_feedback_requires_revised_plan_and_fresh_approval(tmp_path, monkeypatch
 
 
 def test_cancelled_other_input_recovers_as_text_and_continues_remaining_questions(tmp_path, monkeypatch):
-    monkeypatch.setattr("penhin.cli.ui.prompt_plan_choice", lambda *args: "4", raising=False)
-    monkeypatch.setattr("penhin.cli.ui.prompt_text", lambda *args: (_ for _ in ()).throw(EOFError()))
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_plan_choice", lambda *args: "4", raising=False)
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_text", lambda *args: (_ for _ in ()).throw(EOFError()))
     context = context_for(tmp_path)
     provider = ScriptedProvider([proposal(questions=QUESTIONS)])
     state = run_interactive(context, provider)
     assert state.terminal_reason == TerminalReason.PLAN_SELECTION_REQUIRED
     session = SessionManager.open(context.session_manager.path)
     restored = Session(messages=session.build_context(), policy=context.policy, approval=context.approval, session_manager=session)
-    monkeypatch.setattr("penhin.cli.ui.prompt_plan_choice", lambda *args: "3", raising=False)
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_plan_choice", lambda *args: "3", raising=False)
     answer_plan(restored, "1")
     assert restored.planning.active
     assert not restored.planning.approved
     assert restored.planning.answers[0]["answer"] == "1"
     answer_plan(restored, "3")
     assert restored.planning.answers[1]["answer"] == "Python 3.13"
-    monkeypatch.setattr("penhin.cli.ui.prompt_plan_choice", lambda *args: "1")
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_plan_choice", lambda *args: "1")
     followup = ScriptedProvider([proposal(content=PLAN)], [{"type": "text", "text": "Starting"}])
     run_interactive(restored, followup)
     assert restored.planning.approved
@@ -147,7 +147,7 @@ def test_cancelled_other_input_recovers_as_text_and_continues_remaining_question
     {"content": PLAN, "questions": QUESTIONS},
 ])
 def test_invalid_planning_input_never_reaches_user(tmp_path, monkeypatch, arguments):
-    monkeypatch.setattr("penhin.cli.ui.prompt_plan_choice", lambda *args: pytest.fail("invalid menu"))
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_plan_choice", lambda *args: pytest.fail("invalid menu"))
     context = context_for(tmp_path)
     state = run_interactive(context, ScriptedProvider([proposal(**arguments)]))
     assert state.terminal_reason == TerminalReason.ERROR
@@ -162,8 +162,8 @@ def test_cancelled_final_review_preserves_approval_boundary(tmp_path, monkeypatc
             raise KeyboardInterrupt
         return choice
 
-    monkeypatch.setattr("penhin.cli.ui.prompt_plan_choice", select)
-    monkeypatch.setattr("penhin.cli.ui.prompt_text", lambda *args: (_ for _ in ()).throw(EOFError()))
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_plan_choice", select)
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_text", lambda *args: (_ for _ in ()).throw(EOFError()))
     context = context_for(tmp_path)
     state = run_interactive(context, ScriptedProvider([proposal(content=PLAN)]))
     assert state.terminal_reason == TerminalReason.PLAN_SELECTION_REQUIRED
@@ -178,7 +178,7 @@ def test_cancelled_final_review_preserves_approval_boundary(tmp_path, monkeypatc
 
 
 def test_approval_persistence_failure_keeps_writes_blocked(tmp_path, monkeypatch):
-    monkeypatch.setattr("penhin.cli.ui.prompt_plan_choice", lambda *args: (_ for _ in ()).throw(EOFError()))
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_plan_choice", lambda *args: (_ for _ in ()).throw(EOFError()))
     context = context_for(tmp_path)
     run_interactive(context, ScriptedProvider([proposal(content=PLAN)]))
     context.session_manager.path.chmod(0o400)
@@ -192,8 +192,8 @@ def test_approval_persistence_failure_keeps_writes_blocked(tmp_path, monkeypatch
 
 
 def test_branch_and_fork_restore_pending_questions_and_answers(tmp_path, monkeypatch):
-    from penhin.cli.commands import handle_local_command
-    from penhin.agent.session_store import sessions
+    from penhin_code.cli.commands import handle_local_command
+    from penhin_code.agent.session_store import sessions
 
     monkeypatch.setattr(sessions, "session_dir", tmp_path / "forks")
     choices = iter(["2", None])
@@ -204,7 +204,7 @@ def test_branch_and_fork_restore_pending_questions_and_answers(tmp_path, monkeyp
             raise EOFError
         return value
 
-    monkeypatch.setattr("penhin.cli.ui.prompt_plan_choice", select)
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_plan_choice", select)
     context = context_for(tmp_path, planning=False)
     context.add_user_message("Plan a parser change")
     before_plan = context.session_manager.leaf_id
@@ -225,7 +225,7 @@ def test_branch_and_fork_restore_pending_questions_and_answers(tmp_path, monkeyp
 
 def test_simple_task_uses_bash_without_planning(tmp_path, monkeypatch):
     monkeypatch.setattr(current_workspace(), "root", tmp_path)
-    monkeypatch.setattr("penhin.cli.ui.prompt_plan_choice", lambda *args: pytest.fail("simple task prompted"))
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_plan_choice", lambda *args: pytest.fail("simple task prompted"))
     context = context_for(tmp_path, planning=False)
     provider = ScriptedProvider([call("bash", command="echo hello > greeting.txt")], [{"type": "text", "text": "Done"}])
     run_interactive(context, provider)
@@ -234,8 +234,8 @@ def test_simple_task_uses_bash_without_planning(tmp_path, monkeypatch):
 
 
 def test_begin_planning_blocks_writes_before_questions(tmp_path, monkeypatch):
-    from penhin.tools.execution import run_tool
-    from penhin.tools.registry import DEFAULT_TOOL_CATALOG
+    from penhin_code.tools.execution import run_tool
+    from penhin_code.tools.registry import DEFAULT_TOOL_CATALOG
 
     monkeypatch.setattr(current_workspace(), "root", tmp_path)
     context = context_for(tmp_path)
@@ -253,7 +253,7 @@ def test_legacy_planning_checkpoint_requires_fresh_approval(tmp_path):
 
 
 def test_model_cannot_enter_planning_through_tools_or_structured_text(tmp_path, monkeypatch):
-    monkeypatch.setattr("penhin.cli.ui.prompt_plan_choice", lambda *args: pytest.fail("model opened planning"))
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_plan_choice", lambda *args: pytest.fail("model opened planning"))
     context = context_for(tmp_path, planning=False)
     provider = ScriptedProvider(
         [call("plan", content=PLAN)],
@@ -269,8 +269,8 @@ def test_model_cannot_enter_planning_through_tools_or_structured_text(tmp_path, 
 
 
 def test_planning_protocol_does_not_stream_raw_json_into_transcript(tmp_path, monkeypatch):
-    monkeypatch.setattr("penhin.cli.ui.start_assistant_message", lambda: pytest.fail("raw planning JSON streamed"))
-    monkeypatch.setattr("penhin.cli.ui.prompt_plan_choice", lambda *args: (_ for _ in ()).throw(EOFError()))
+    monkeypatch.setattr("penhin_code.cli.ui.start_assistant_message", lambda: pytest.fail("raw planning JSON streamed"))
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_plan_choice", lambda *args: (_ for _ in ()).throw(EOFError()))
     context = context_for(tmp_path)
 
     class StreamingProvider(ScriptedProvider):
@@ -290,7 +290,7 @@ def test_planning_discovers_searches_and_reads_code_without_shell_or_writes(tmp_
     source.mkdir()
     (source / "parser.py").write_text("def parse_config():\n    return {}\n")
     (tmp_path / ".env").write_text("private_config=hidden\n")
-    monkeypatch.setattr("penhin.cli.ui.prompt_plan_choice", lambda *args: (_ for _ in ()).throw(EOFError()))
+    monkeypatch.setattr("penhin_code.cli.ui.prompt_plan_choice", lambda *args: (_ for _ in ()).throw(EOFError()))
     context = context_for(tmp_path / ".penhin")
     provider = ScriptedProvider(
         [call("read", path=".")],

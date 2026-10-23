@@ -3,16 +3,16 @@ from unittest.mock import patch
 
 import pytest
 
-from penhin.agent.runner import AgentRunner
-from penhin.agent.session import Session
-from penhin.agent.session_manager import SessionManager
-from penhin.agent.runner import TerminalReason
-from penhin.cli.agent_adapter import TerminalAgentAdapter, drive_runner
-from penhin.result import Result
-from penhin.tools.catalog import ToolCatalog
-from penhin.tools.execution import ApprovalFlow, PermissionPolicy
-from penhin.tools.catalog import ToolApproval, ToolCategory, ToolSpec
-from penhin.tools.workspace import Workspace
+from penhin_code.agent.runner import AgentRunner
+from penhin_code.agent.session import Session
+from penhin_code.agent.session_manager import SessionManager
+from penhin_code.agent.runner import TerminalReason
+from penhin_code.cli.agent_adapter import TerminalAgentAdapter, drive_runner
+from penhin_code.result import Result
+from penhin_code.tools.catalog import ToolCatalog
+from penhin_code.tools.execution import ApprovalFlow, PermissionPolicy
+from penhin_code.tools.catalog import ToolApproval, ToolCategory, ToolSpec
+from penhin_code.tools.workspace import Workspace
 from tests.test_minimal_planning import ScriptedProvider, call
 
 
@@ -53,7 +53,7 @@ def test_eof_preserves_tool_request_and_prevents_execution(tmp_path):
     executed = []
     runner = make_runner(tmp_path, [call('bash', command='touch a')], DONE,
         handler=lambda command: executed.append(command) or Result.success())
-    with patch('penhin.cli.ui.prompt_select', side_effect=EOFError):
+    with patch('penhin_code.cli.ui.prompt_select', side_effect=EOFError):
         state = drive_runner(runner, 'go')
     assert state.terminal_reason == TerminalReason.USER_INPUT_REQUIRED
     assert runner.input_request is not None and not executed
@@ -118,7 +118,7 @@ def test_workspaces_and_snapshots_are_isolated_between_runners(tmp_path):
 
 @pytest.mark.parametrize('error', [RuntimeError('execution failed'), KeyboardInterrupt()])
 def test_terminal_tool_card_finishes_on_failure(tmp_path, monkeypatch, error):
-    from penhin.cli import ui
+    from penhin_code.cli import ui
     terminal = ui.TerminalInterface(lambda _: None)
     monkeypatch.setattr(ui, 'active_terminal', terminal)
     def fail(command):

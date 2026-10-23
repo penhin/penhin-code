@@ -5,21 +5,21 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.agent import runner as agent
-from penhin.agent.runner import AgentRunner
-from penhin.agent.runner import TerminalReason
-from penhin.runtime.retry import CircuitBreakerOpen
-from penhin.agent.session import Session
-from penhin.agent.session_manager import SessionManager
-from penhin.providers.protocols import LLMUsage
-from penhin.tools.execution import ApprovalFlow, PermissionPolicy
-from penhin.tools.catalog import ToolCatalog
-from penhin.tools.registry import DEFAULT_TOOL_CATALOG
+from penhin_code.agent import runner as agent
+from penhin_code.agent.runner import AgentRunner
+from penhin_code.agent.runner import TerminalReason
+from penhin_code.runtime.retry import CircuitBreakerOpen
+from penhin_code.agent.session import Session
+from penhin_code.agent.session_manager import SessionManager
+from penhin_code.providers.protocols import LLMUsage
+from penhin_code.tools.execution import ApprovalFlow, PermissionPolicy
+from penhin_code.tools.catalog import ToolCatalog
+from penhin_code.tools.registry import DEFAULT_TOOL_CATALOG
 
 
 @pytest.fixture(autouse=True)
 def isolated_project_instructions(tmp_path, monkeypatch):
-    monkeypatch.setattr("penhin.agent.prompts.USER_PROMPT_PATH", tmp_path / "AGENTS.md")
+    monkeypatch.setattr("penhin_code.agent.prompts.USER_PROMPT_PATH", tmp_path / "AGENTS.md")
 
 
 def empty_policy() -> PermissionPolicy:
@@ -74,8 +74,8 @@ def test_runner_updates_session_messages(tmp_path: Path) -> None:
     )
 
     with (
-        patch("penhin.agent.runner.log_usage"),
-        patch("penhin.agent.prompts.USER_PROMPT_PATH", tmp_path / "missing-AGENTS.md"),
+        patch("penhin_code.agent.runner.log_usage"),
+        patch("penhin_code.agent.prompts.USER_PROMPT_PATH", tmp_path / "missing-AGENTS.md"),
     ):
         AgentRunner(context, FakeRuntime()).run()
 
@@ -89,7 +89,7 @@ def test_runner_sends_project_instructions_once(tmp_path) -> None:
     (tmp_path / "AGENTS.md").write_text("Run smoke tests.", encoding="utf-8")
     context = Session([{"role": "user", "content": "hello"}], empty_policy(), ApprovalFlow())
     runtime = RecordingRuntime()
-    with patch("penhin.agent.runner.log_usage"):
+    with patch("penhin_code.agent.runner.log_usage"):
         AgentRunner(context, runtime).run()
         AgentRunner(context, runtime).run()
     expected = {"role": "user", "content": "<project_instructions>\nRun smoke tests.\n</project_instructions>"}
@@ -105,8 +105,8 @@ def test_runner_prepares_context_before_llm_call() -> None:
     )
 
     with (
-        patch("penhin.agent.runner.log_usage"),
-        patch("penhin.agent.runner.compact_session") as mocked_compact,
+        patch("penhin_code.agent.runner.log_usage"),
+        patch("penhin_code.agent.runner.compact_session") as mocked_compact,
     ):
         AgentRunner(context, FakeRuntime()).run()
 
@@ -137,7 +137,7 @@ def test_runner_returns_terminal_state() -> None:
         approval=ApprovalFlow.require_confirmation(set()),
     )
 
-    with patch("penhin.agent.runner.log_usage"):
+    with patch("penhin_code.agent.runner.log_usage"):
         state = AgentRunner(context, FakeRuntime()).run()
 
     assert state.terminal_reason == TerminalReason.END_TURN
@@ -191,7 +191,7 @@ def test_record_llm_response_updates_context_and_logs_usage() -> None:
     )
     response = FakeResponse([{"type": "text", "text": "done"}])
 
-    with patch("penhin.agent.runner.log_usage") as mocked_log_usage:
+    with patch("penhin_code.agent.runner.log_usage") as mocked_log_usage:
         runtime = FakeRuntime()
         runtime.call_with_retry = lambda **_kwargs: response
         AgentRunner(context, runtime).run()
@@ -214,7 +214,7 @@ def test_record_llm_response_persists_normalized_context_usage() -> None:
         usage=LLMUsage(input_tokens=10, output_tokens=4, context_tokens=14),
     )
 
-    with patch("penhin.agent.runner.log_usage"):
+    with patch("penhin_code.agent.runner.log_usage"):
         runtime = FakeRuntime()
         runtime.call_with_retry = lambda **_kwargs: response
         AgentRunner(context, runtime).run()
@@ -235,7 +235,7 @@ def test_normalized_context_usage_survives_session_reopen(tmp_path: Path) -> Non
         usage=LLMUsage(input_tokens=10, output_tokens=4, context_tokens=14),
     )
 
-    with patch("penhin.agent.runner.log_usage"):
+    with patch("penhin_code.agent.runner.log_usage"):
         runtime = FakeRuntime()
         runtime.call_with_retry = lambda **_kwargs: response
         AgentRunner(context, runtime).run()
@@ -246,8 +246,8 @@ def test_normalized_context_usage_survives_session_reopen(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize("size", [2, 3000])
 def test_runner_records_ordered_tool_results_and_caches_large_result(size):
-    from penhin.result import Result
-    from penhin.tools.catalog import ToolSpec, ToolCategory
+    from penhin_code.result import Result
+    from penhin_code.tools.catalog import ToolSpec, ToolCategory
     from tests.test_minimal_planning import ScriptedProvider, call
 
     catalog = ToolCatalog([ToolSpec("echo", "echo", {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]},

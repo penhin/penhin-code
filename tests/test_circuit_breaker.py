@@ -4,10 +4,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.runtime import client as runtime
-from penhin.runtime import settings as runtime_settings
-from penhin.runtime.retry import CircuitBreaker, CircuitBreakerOpen
-from penhin.providers.protocols import LLMResponse, LLMUsage
+from penhin_code.runtime import client as runtime
+from penhin_code.runtime import settings as runtime_settings
+from penhin_code.runtime.retry import CircuitBreaker, CircuitBreakerOpen
+from penhin_code.providers.protocols import LLMResponse, LLMUsage
 
 
 class ManualClock:

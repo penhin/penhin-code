@@ -1,16 +1,16 @@
-from penhin.agent.session import Session
-from penhin.agent.runner import AgentRunner
+from penhin_code.agent.session import Session
+from penhin_code.agent.runner import AgentRunner
 from tests.test_minimal_planning import ScriptedProvider, call
-from penhin.result import Result
-from penhin.tools.catalog import ToolCatalog
-from penhin.tools.execution import ApprovalFlow, PermissionPolicy, run_tool
-from penhin.tools.catalog import ToolCategory, ToolSpec
+from penhin_code.result import Result
+from penhin_code.tools.catalog import ToolCatalog
+from penhin_code.tools.execution import ApprovalFlow, PermissionPolicy, run_tool
+from penhin_code.tools.catalog import ToolCategory, ToolSpec
 
 
 def test_default_session_catalog_hides_and_rejects_retired_model_tools(tmp_path, monkeypatch):
     import json
-    from penhin.plugins.bootstrap import plugin_runtime_for_session
-    from penhin.tools.execution import runtime_permission_setup
+    from penhin_code.plugins.bootstrap import plugin_runtime_for_session
+    from penhin_code.tools.execution import runtime_permission_setup
 
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
     runtime = plugin_runtime_for_session(cwd=tmp_path)
@@ -81,7 +81,7 @@ def test_agent_schema_and_tool_calls_share_an_injected_catalog() -> None:
 
 
 def test_retired_tools_are_unavailable_even_through_default_execution():
-    from penhin.tools.registry import DEFAULT_TOOL_CATALOG
+    from penhin_code.tools.registry import DEFAULT_TOOL_CATALOG
 
     retired = {
         'task', 'verify', 'compact', 'snip', 'enter_plan', 'exit_plan',

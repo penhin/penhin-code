@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.result import Result
+from penhin_code.result import Result
 
 
 def test_result_json() -> None:

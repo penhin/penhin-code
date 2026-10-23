@@ -1,6 +1,6 @@
 from pathlib import Path
 import time
-from penhin.plugins import authoring
+from penhin_code.plugins import authoring
 
 
 def test_authoring_init_check_and_pack_are_ci_safe(tmp_path: Path) -> None:

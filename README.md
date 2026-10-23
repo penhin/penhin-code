@@ -91,6 +91,34 @@ Penhin 默认创建新会话。使用 `penhin --resume <id>` 恢复指定会话�
 
 ## 当前架构
 
+Python 应用包现在是 `penhin_code`，原 `penhin` 命令继续可用。导入应用模块或编写旧平台 Plugin 时使用 `penhin_code.*`；`penhin` 导入名留给独立 Agent 内核。凭据格式、`.penhin/` 数据目录和旧 CLI 会话格式保持原有约定。升级已有环境时重新安装当前源码，不要继续混用仍导出 `penhin` 的旧发行包。
+
+### 新内核接入
+
+`penhin-core` 使用独立 Penhin 内核，提供文件读取与带快照校验、逐次批准的编辑流程。它复用应用现有的文件工具和工作区限制，支持流式文本、检查等待状态、跨进程恢复，以及执行结果未知时的人工核对。模型由调用者指定。
+
+在两个相邻仓库的父目录创建独立环境并安装当前源码：
+
+```sh
+python -m venv .venv-penhin-core
+# 激活环境后：
+python -m pip install -e './penhin[dev,providers,keyring]' -e './penhin-code[dev,core]'
+penhin-core --workspace ./my-project --provider openai --model YOUR_MODEL "Read README.md and improve its introduction"
+```
+
+凭据使用内核 AuthService 的环境变量规则；当前入口不读取旧 CLI 的登录配置。普通文本流输出到 stderr，stdout 返回 JSON，包含 session ID、状态、等待请求 ID 和待批准的具体参数。编辑前需要 `read` 返回的 snapshot_id；重启后重新读取并校验文件，外部修改会导致冲突而不会覆盖。
+
+```sh
+penhin-core --workspace ./my-project --session SESSION_ID --status
+penhin-core --workspace ./my-project --model YOUR_MODEL --session SESSION_ID --reply REQUEST_ID --approve
+# 拒绝本次调用时改用 --deny；继续达到限制或已核对的会话：
+penhin-core --workspace ./my-project --model YOUR_MODEL --session SESSION_ID
+# 先自行核对文件，再记录结果；记录后不会自动继续：
+penhin-core --workspace ./my-project --model YOUR_MODEL --session SESSION_ID --resolve CALL_ID --result '{"value":"verified file contents"}'
+```
+
+新会话保存在工作区的 `.penhin/core-sessions/`，也可显式指定 `--state-dir`。恢复时校验工作区身份。该入口的当前范围是 read/edit；原交互 CLI 的规划、shell 和旧 Plugin 平台仍由原执行链提供，旧 JSONL 不自动导入。`tests/test_core_host.py` 用假模型和真实文件工具启动多个独立进程验证上述流程，无需凭据或付费请求；安装 core extra 后纳入测试，基础安装会跳过它。
+
 执行入口为 `AgentRunner.run / resume`：模型响应写入会话，工具逐个经过 `run_tool` 的校验与审批，执行结果保存后再继续调用模型。需要输入时返回请求；CLI 负责展示和收集回答。插件提供的工具合入同一目录，经过相同的执行入口。
 
 | 模块 | 职责 |
@@ -115,7 +143,7 @@ penhin --version
 ```powershell
 python -m pip install -e ".[dev]"
 python -m pytest -q
-python -m compileall -q penhin
+python -m compileall -q penhin_code
 ```
 
 `penhin-eval` 和 `--quality-gate` 入口已移除。测试使用假模型和临时工作区验证主链路，真实模型检查需要显式启用。

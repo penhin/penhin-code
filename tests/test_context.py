@@ -3,8 +3,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.agent.session import Session
-from penhin.tools.execution import ApprovalFlow, PermissionPolicy
+from penhin_code.agent.session import Session
+from penhin_code.tools.execution import ApprovalFlow, PermissionPolicy
 
 
 def empty_policy() -> PermissionPolicy:

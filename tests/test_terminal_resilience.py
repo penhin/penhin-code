@@ -1,4 +1,4 @@
-from penhin.cli.tool_preview import MAX_TOOL_CARD_CHARS
+from penhin_code.cli.tool_preview import MAX_TOOL_CARD_CHARS
 """Exercise terminal frames, input handling, and concurrent Tool Invocation cards."""
 
 import asyncio
@@ -13,13 +13,13 @@ from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output.vt100 import Vt100_Output
 
-from penhin.cli import ui
-from penhin.permissions import PERMISSION_CYCLE
+from penhin_code.cli import ui
+from penhin_code.permissions import PERMISSION_CYCLE
 
 
 @pytest.fixture
 def runtime_status(monkeypatch):
-    from penhin.runtime import runtime_manager
+    from penhin_code.runtime import runtime_manager
 
     context = SimpleNamespace(messages=[])
     runtime = SimpleNamespace(context_window=200_000, provider_id="deepseek", model="deepseek-v4-flash")
@@ -27,14 +27,14 @@ def runtime_status(monkeypatch):
     monkeypatch.setattr(runtime_manager, "current", lambda: runtime)
     monkeypatch.setattr(runtime_manager, "configured_provider", lambda: "openai")
     monkeypatch.setattr(runtime_manager, "status", lambda: SimpleNamespace(model="configured-but-not-active"))
-    monkeypatch.setattr("penhin.infrastructure.config.get_permission_mode", lambda: "default")
+    monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: "default")
     return context, runtime
 
 
 @pytest.mark.parametrize("width", [48, 56, 80, 100])
 @pytest.mark.parametrize("mode", PERMISSION_CYCLE)
 def test_status_fits_one_line_with_permission_before_right_aligned_identity(runtime_status, monkeypatch, width, mode):
-    monkeypatch.setattr("penhin.infrastructure.config.get_permission_mode", lambda: mode)
+    monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: mode)
     line = ui._status_line(width)
     left = "0.0% · 0.0k / 200k"
 
@@ -48,7 +48,7 @@ def test_status_fits_one_line_with_permission_before_right_aligned_identity(runt
 
 @pytest.mark.parametrize("width", [1, 12, 24, 32, 40])
 def test_extremely_small_status_prioritizes_permissions(runtime_status, monkeypatch, width):
-    monkeypatch.setattr("penhin.infrastructure.config.get_permission_mode", lambda: "full-access")
+    monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: "full-access")
     line = ui._status_line(width)
     assert ui._terminal_width(line) <= width
     if width >= len("permissions:full-access"):
@@ -56,7 +56,7 @@ def test_extremely_small_status_prioritizes_permissions(runtime_status, monkeypa
 
 
 def test_status_uses_live_settings(runtime_status, monkeypatch):
-    monkeypatch.setattr("penhin.infrastructure.config.get_permission_mode", lambda: "auto-review")
+    monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: "auto-review")
     assert "permissions:auto-review" in ui._status_line(100)
     assert ui._status_line(100).endswith("deepseek/v4-flash")
     assert "sandbox:on" not in ui._status_line(100)
@@ -64,7 +64,7 @@ def test_status_uses_live_settings(runtime_status, monkeypatch):
 
 @pytest.mark.parametrize("mode", PERMISSION_CYCLE)
 def test_status_reports_effective_policy_mode_including_auto_review_denials(runtime_status, mode):
-    from penhin.tools.execution.approval import policy_for_runtime_mode
+    from penhin_code.tools.execution.approval import policy_for_runtime_mode
 
     context, _runtime = runtime_status
     context.policy = policy_for_runtime_mode(mode)
@@ -124,7 +124,7 @@ def test_tool_preview_bounds_work_and_never_calls_arbitrary_representations():
 
 
 def test_tool_preview_redacts_before_truncation_and_removes_controls(monkeypatch):
-    from penhin.auth import secrets
+    from penhin_code.auth import secrets
 
     monkeypatch.setattr(secrets, "_secret_values", set())
     secrets.register_secret("private-token-value")

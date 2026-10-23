@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
-from penhin.providers.openai import OpenAIProvider, normalize_response, request_kwargs, responses_input
-from penhin.providers.protocols import LLMRequest
+from penhin_code.providers.openai import OpenAIProvider, normalize_response, request_kwargs, responses_input
+from penhin_code.providers.protocols import LLMRequest
 
 
 def request(messages=None, tools=None):

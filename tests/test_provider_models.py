@@ -1,10 +1,10 @@
 import pytest
 
-from penhin.auth import ApiKeyCredential, ResolvedAuth
-from penhin.providers.models import model_context_window, model_options, parse_model_reference, validate_model
-from penhin.runtime import manager as runtime
-from penhin.providers.registry import create_provider as build_provider
-from penhin.runtime.settings import configured_compaction_reserve_tokens, configured_context_window
+from penhin_code.auth import ApiKeyCredential, ResolvedAuth
+from penhin_code.providers.models import model_context_window, model_options, parse_model_reference, validate_model
+from penhin_code.runtime import manager as runtime
+from penhin_code.providers.registry import create_provider as build_provider
+from penhin_code.runtime.settings import configured_compaction_reserve_tokens, configured_context_window
 
 
 @pytest.mark.parametrize(("provider", "model"), [
@@ -76,7 +76,7 @@ def test_build_provider_selects_openai(monkeypatch) -> None:
     expected = object()
     resolved = ResolvedAuth("openai", ApiKeyCredential(key="test-key"), "test")
     from unittest.mock import patch
-    with patch("penhin.providers.openai.OpenAIProvider", return_value=expected):
+    with patch("penhin_code.providers.openai.OpenAIProvider", return_value=expected):
         assert build_provider("openai", resolved) is expected
 
 
@@ -84,7 +84,7 @@ def test_build_provider_selects_deepseek() -> None:
     expected = object()
     resolved = ResolvedAuth("deepseek", ApiKeyCredential(key="test-key"), "test")
     from unittest.mock import patch
-    with patch("penhin.providers.deepseek.DeepSeekProvider", return_value=expected) as provider:
+    with patch("penhin_code.providers.deepseek.DeepSeekProvider", return_value=expected) as provider:
         assert build_provider("deepseek", resolved) is expected
     provider.assert_called_once_with(api_key="test-key", base_url="https://api.deepseek.com")
 

@@ -3,10 +3,10 @@ from threading import Event, Thread
 
 import pytest
 
-from penhin.plugins import Attachment, AttachmentSession, InputEditor, InputEvent
-from penhin.plugins.runtime import PluginRegistration, PluginRuntime
-from penhin.result import Result
-from penhin.tools.catalog import ToolCatalog
+from penhin_code.plugins import Attachment, AttachmentSession, InputEditor, InputEvent
+from penhin_code.plugins.runtime import PluginRegistration, PluginRuntime
+from penhin_code.result import Result
+from penhin_code.tools.catalog import ToolCatalog
 
 
 @dataclass

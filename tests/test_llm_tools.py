@@ -4,8 +4,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.result import Result
-from penhin.tools import TOOLS, TOOL_SPECS
+from penhin_code.result import Result
+from penhin_code.tools import TOOLS, TOOL_SPECS
 
 try:
     from dotenv import dotenv_values
@@ -89,7 +89,7 @@ def tool_test_names() -> list[str]:
 
 
 def call_expected_tool(runtime, expected_tool: str):
-    from penhin.runtime.client import log_usage
+    from penhin_code.runtime.client import log_usage
 
     assert_registered_tool(expected_tool)
     messages = [
@@ -136,7 +136,7 @@ def test_llm_calls_requested_tool() -> None:
     if not require_real_llm_enabled():
         return
 
-    from penhin.runtime import runtime_manager
+    from penhin_code.runtime import runtime_manager
 
     runtime_manager.initialize()
     runtime = runtime_manager.current()
@@ -160,8 +160,8 @@ def test_llm_calls_requested_tool_and_finishes() -> None:
     if os.getenv("RUN_LLM_TOOL_FINAL_TEST") != "1":
         return
 
-    from penhin.runtime import runtime_manager
-    from penhin.runtime.client import log_usage
+    from penhin_code.runtime import runtime_manager
+    from penhin_code.runtime.client import log_usage
 
     runtime_manager.initialize()
     runtime = runtime_manager.current()

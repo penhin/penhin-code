@@ -1,4 +1,4 @@
-from penhin.cli.tool_preview import MAX_TOOL_CARD_CHARS
+from penhin_code.cli.tool_preview import MAX_TOOL_CARD_CHARS
 import pytest
 from collections import deque
 from types import SimpleNamespace
@@ -8,29 +8,29 @@ from prompt_toolkit.keys import Keys
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.data_structures import Point
 
-from penhin.cli import ui
+from penhin_code.cli import ui
 
 
 def test_status_line_uses_the_active_runtime_context_window(monkeypatch) -> None:
-    from penhin.runtime import runtime_manager
+    from penhin_code.runtime import runtime_manager
 
     monkeypatch.setattr(ui, "status_context", SimpleNamespace(messages=[]))
     monkeypatch.setattr(runtime_manager, "current", lambda: SimpleNamespace(context_window=200_000))
     monkeypatch.setattr(runtime_manager, "configured_provider", lambda: "openai")
     monkeypatch.setattr(runtime_manager, "status", lambda: SimpleNamespace(model="gpt-test"))
-    monkeypatch.setattr("penhin.infrastructure.config.get_permission_mode", lambda: "default")
+    monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: "default")
 
     assert "0.0% · 0.0k / 200k" in ui._status_line()
 
 
 def test_status_line_keeps_runtime_identity_rightmost_and_within_the_toolbar(monkeypatch) -> None:
-    from penhin.runtime import runtime_manager
+    from penhin_code.runtime import runtime_manager
 
     monkeypatch.setattr(ui, "status_context", SimpleNamespace(messages=[]))
     monkeypatch.setattr(runtime_manager, "current", lambda: SimpleNamespace(context_window=200_000))
     monkeypatch.setattr(runtime_manager, "configured_provider", lambda: "deepseek")
     monkeypatch.setattr(runtime_manager, "status", lambda: SimpleNamespace(model="deepseek-v4-flash"))
-    monkeypatch.setattr("penhin.infrastructure.config.get_permission_mode", lambda: "default")
+    monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: "default")
     monkeypatch.setattr(ui, "get_terminal_size", lambda _fallback: SimpleNamespace(columns=100))
 
     toolbar = f"  {ui._status_line()}  "
@@ -42,13 +42,13 @@ def test_status_line_keeps_runtime_identity_rightmost_and_within_the_toolbar(mon
 
 
 def test_status_line_allows_starting_before_runtime_authentication(monkeypatch) -> None:
-    from penhin.runtime import AuthenticationRequired, runtime_manager
+    from penhin_code.runtime import AuthenticationRequired, runtime_manager
 
     monkeypatch.setattr(ui, "status_context", SimpleNamespace(messages=[]))
     monkeypatch.setattr(runtime_manager, "current", lambda: (_ for _ in ()).throw(AuthenticationRequired("login required")))
     monkeypatch.setattr(runtime_manager, "configured_provider", lambda: "not configured")
     monkeypatch.setattr(runtime_manager, "status", lambda: SimpleNamespace(model="not configured"))
-    monkeypatch.setattr("penhin.infrastructure.config.get_permission_mode", lambda: "default")
+    monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: "default")
 
     assert "0.0% · 0.0k / 128k" in ui._status_line()
 
@@ -309,13 +309,13 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
     from prompt_toolkit.data_structures import Size
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.output.vt100 import Vt100_Output
-    from penhin.cli.commands.router import setup_command_completion
-    from penhin.skills import SkillLoader
+    from penhin_code.cli.commands.router import setup_command_completion
+    from penhin_code.skills import SkillLoader
 
     skill = tmp_path / "skills" / "review" / "SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: review\ndescription: Review code changes\n---\nReview the diff.\n")
-    monkeypatch.setattr("penhin.cli.commands.router.load_skill", SkillLoader(tmp_path / "skills"))
+    monkeypatch.setattr("penhin_code.cli.commands.router.load_skill", SkillLoader(tmp_path / "skills"))
     monkeypatch.setattr(ui.TerminalInterface, "_bottom_toolbar", lambda self: "STATUS")
 
     async def until(predicate):
@@ -548,7 +548,7 @@ def test_planning_choice_switches_to_blank_composer_and_returns_free_text(monkey
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.output.vt100 import Vt100_Output
     from prompt_toolkit.data_structures import Size
-    from penhin.cli.commands.router import setup_command_completion
+    from penhin_code.cli.commands.router import setup_command_completion
 
     async def exercise(pipe, output):
         terminal = ui.TerminalInterface(

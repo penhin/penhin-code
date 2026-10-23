@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from penhin.plugins.installation import (
+from penhin_code.plugins.installation import (
     OFFICIAL_PUBLISHER_TRUST_ROOTS,
     install_plugin_artifact,
     resolve_plugin_source,
