@@ -124,24 +124,14 @@ def load_session(store: FileSessionStore, session_id: str, workspace: Path) -> S
 
 
 def _snapshot(session: Session, result=None) -> dict:
-    state = session.state
+    view = session.inspect()
     return {
-        "session": session.id,
-        "revision": state.revision,
-        "status": result.status
-        if result
-        else (
-            "interrupted"
-            if state.pending and state.pending.executing
-            else "waiting"
-            if state.waiting
-            else "pending"
-            if state.needs_response
-            else "complete"
-        ),
+        "session": view.session_id,
+        "revision": view.revision,
+        "status": result.status if result else view.status,
         "text": result.text if result else "",
-        "waiting": state.waiting.model_dump(mode="json") if state.waiting else None,
-        "executing": state.pending.executing if state.pending else None,
+        "waiting": view.waiting.model_dump(mode="json") if view.waiting else None,
+        "executing": view.interrupted_call_id,
     }
 
 

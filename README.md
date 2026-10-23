@@ -117,7 +117,7 @@ penhin-core --workspace ./my-project --model YOUR_MODEL --session SESSION_ID
 penhin-core --workspace ./my-project --model YOUR_MODEL --session SESSION_ID --resolve CALL_ID --result '{"value":"verified file contents"}'
 ```
 
-新会话保存在工作区的 `.penhin/core-sessions/`，也可显式指定 `--state-dir`。恢复时校验工作区身份。该入口的当前范围是 read/edit；原交互 CLI 的规划、shell 和旧 Plugin 平台仍由原执行链提供，旧 JSONL 不自动导入。`tests/test_core_host.py` 用假模型和真实文件工具启动多个独立进程验证上述流程，无需凭据或付费请求；安装 core extra 后纳入测试，基础安装会跳过它。
+新会话保存在工作区的 `.penhin/core-sessions/`，也可显式指定 `--state-dir`。恢复时校验工作区身份；状态查询使用内核 `Session.inspect()`，不依赖 pending 的内部字段。该入口的当前范围是 read/edit；原交互 CLI 的规划、shell 和旧 Plugin 平台仍由原执行链提供，旧 JSONL 不自动导入。`tests/test_core_host.py` 用假模型和真实文件工具启动多个独立进程验证上述流程，无需凭据或付费请求；安装 core extra 后纳入测试，基础安装会跳过它。
 
 执行入口为 `AgentRunner.run / resume`：模型响应写入会话，工具逐个经过 `run_tool` 的校验与审批，执行结果保存后再继续调用模型。需要输入时返回请求；CLI 负责展示和收集回答。插件提供的工具合入同一目录，经过相同的执行入口。
 
