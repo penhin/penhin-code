@@ -16,14 +16,14 @@ def test_legacy_top_level_python_modules_are_removed() -> None:
 
 def test_stable_package_boundaries_exist() -> None:
     required = {
-        "cli/main.py", "cli/commands/router.py", "agent/service.py", "agent/session_manager.py",
+        "cli/main.py", "cli/commands/router.py", "agent/runner.py", "agent/session.py", "agent/session_manager.py",
         "agent/session_store.py",
-        "agent/subagents/profiles.py", "runtime/manager.py", "runtime/factory.py",
+        "runtime/manager.py", "runtime/client.py",
         "auth/service.py", "auth/oauth/callback.py", "providers/registry.py",
         "providers/protocols.py", "tools/execution/approval.py",
         "tools/execution/validation.py", "tools/execution/observability.py",
-        "orchestration/jobs.py", "orchestration/dags.py",
-        "infrastructure/atomic_io.py", "evaluation/runner.py",
+        "plugins/service.py", "plugins/runtime.py",
+        "infrastructure/atomic_io.py",
     }
     assert not {name for name in required if not (PACKAGE / name).is_file()}
 
@@ -40,21 +40,45 @@ def _imports(path: Path) -> set[str]:
 
 
 def test_low_level_packages_do_not_depend_on_cli_or_orchestration() -> None:
-    for area in ("providers", "infrastructure"):
+    for area in ("agent", "tools", "runtime", "providers", "infrastructure"):
         for path in (PACKAGE / area).rglob("*.py"):
             forbidden = {
                 name for name in _imports(path)
-                if name.startswith("penhin.cli") or name.startswith("penhin.orchestration")
+                if name.startswith(("penhin.cli", "penhin.orchestration", "penhin.evaluation"))
             }
             assert not forbidden, f"{path.relative_to(ROOT)} imports {sorted(forbidden)}"
 
 
 def test_public_packages_export_explicit_facades() -> None:
-    from penhin.agent import AgentService, SessionManager, SessionStore
+    from penhin.agent import Session, SessionManager, SessionStore
+    from penhin.agent.runner import AgentRunner
     from penhin.auth import AuthService
     from penhin.cli.commands import CommandRouter
-    from penhin.orchestration import OrchestrationService
     from penhin.runtime import RuntimeManager
-    from penhin.tools.execution import ToolExecutor
+    from penhin.tools.execution import run_tool
 
-    assert all((AgentService, SessionManager, SessionStore, AuthService, CommandRouter, OrchestrationService, RuntimeManager, ToolExecutor))
+    assert all((AgentRunner, Session, SessionManager, SessionStore, AuthService, CommandRouter, RuntimeManager, run_tool))
+
+
+def test_importing_runner_does_not_load_optional_hosts():
+    import subprocess
+    import sys
+    result = subprocess.run([sys.executable, '-c', '''
+import sys
+from penhin.agent.runner import AgentRunner
+assert not [name for name in sys.modules if name.startswith((
+    'penhin.cli', 'penhin.evaluation', 'penhin.orchestration', 'penhin.plugins'))]
+'''], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_retired_framework_modules_have_no_imports():
+    retired = ("penhin.orchestration", "penhin.evaluation", "penhin.sandbox",
+               "penhin.agent.subagents", "penhin.agent.loop", "penhin.agent.state",
+               "penhin.tools.execution.invocation", "penhin.infrastructure.events",
+               "penhin.runtime.envelope")
+    for path in PACKAGE.rglob("*.py"):
+        assert not {name for name in _imports(path) if name.startswith(retired)}, path
+    for name in retired:
+        path = ROOT.joinpath(*name.split("."))
+        assert not path.exists() and not path.with_suffix(".py").exists()

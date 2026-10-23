@@ -3,7 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.agent.context import RunContext
+from penhin.agent.session import Session
 from penhin.tools.execution import ApprovalFlow, PermissionPolicy
 
 
@@ -12,7 +12,7 @@ def empty_policy() -> PermissionPolicy:
 
 
 def test_run_context_adds_messages() -> None:
-    context = RunContext(
+    context = Session(
         messages=[],
         policy=empty_policy(),
         approval=ApprovalFlow.require_confirmation(set()),
@@ -34,7 +34,7 @@ def test_run_context_adds_messages() -> None:
 
 def test_run_context_stores_session_path() -> None:
     session_path = Path(".penhin/sessions/session_test.jsonl")
-    context = RunContext(
+    context = Session(
         messages=[],
         policy=empty_policy(),
         approval=ApprovalFlow.require_confirmation(set()),

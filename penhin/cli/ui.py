@@ -34,7 +34,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from penhin.infrastructure.observability import cli_status_line
-from penhin.cli.tool_preview import MAX_TOOL_CARD_CHARS, MAX_TOOL_CARD_LINES, terminal_text, tool_preview
+from penhin.cli.tool_preview import MAX_TOOL_CARD_LINES, terminal_text, tool_preview
 
 
 console = Console()
@@ -343,11 +343,6 @@ def _status_line(width: int | None = None) -> str:
         context_window = 128_000
     policy = getattr(status_context, "policy", None)
     mode = getattr(policy, "mode", None) or get_permission_mode()
-    envelope = getattr(status_context, "runtime_envelope", None)
-    # Root settings can change interactively after the initial receipt. Child
-    # runs instead report their inherited, narrowed runtime identity and mode.
-    if envelope is not None and envelope.lifecycle != "root-session":
-        provider, model, mode = envelope.provider, envelope.model, envelope.permission_mode
     left = f"{used / context_window:.1%} · {used / 1000:.1f}k / {context_window / 1000:.0f}k"
     # Penhin does not yet have an OS-enforced command sandbox. Keep the status
     # honest until that execution boundary exists instead of exposing a UI-only toggle.

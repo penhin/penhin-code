@@ -3,7 +3,7 @@ import subprocess
 from pathlib import Path
 
 
-WORKDIR = Path.cwd().resolve()
+from penhin.tools.workspace import workspace_root
 IGNORED_PATH_PARTS = [
     ".git",
     ".penhin",
@@ -21,7 +21,7 @@ IGNORED_PATH_PARTS = [
 
 def is_ignored_path(path: Path) -> bool:
     try:
-        relative_parts = path.resolve().relative_to(WORKDIR).parts
+        relative_parts = path.resolve().relative_to(workspace_root()).parts
     except ValueError:
         return True
 
@@ -50,7 +50,7 @@ def run_git(args: list[str]) -> subprocess.CompletedProcess[str] | None:
         from penhin.auth.secrets import scrubbed_environment
         result = subprocess.run(
             ["git", *args],
-            cwd=WORKDIR,
+            cwd=workspace_root(),
             capture_output=True,
             text=True,
             timeout=5,
@@ -83,17 +83,17 @@ def git_dirty_files_count() -> int | None:
 
 
 def test_command_hint() -> str:
-    if (WORKDIR / "pytest.ini").exists() or (WORKDIR / "pyproject.toml").exists():
+    if (workspace_root() / "pytest.ini").exists() or (workspace_root() / "pyproject.toml").exists():
         return ".venv/bin/python -m pytest -q"
     return "-"
 
 
 def workspace_info(tool_names: list[str] | None = None) -> dict[str, object]:
     return {
-        "cwd": str(WORKDIR),
+        "cwd": str(workspace_root()),
         "git_branch": git_branch_name(),
         "dirty_files_count": git_dirty_files_count(),
-        "has_agents_md": (WORKDIR / "AGENTS.md").exists(),
+        "has_agents_md": (workspace_root() / "AGENTS.md").exists(),
         "ignored": IGNORED_PATH_PARTS,
         "test_command_hint": test_command_hint(),
         "tools": tool_names or [],

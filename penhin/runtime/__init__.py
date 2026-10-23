@@ -1,6 +1,6 @@
-"""Runtime lifecycle and provider access."""
+"""Model clients and application model configuration."""
+from .client import ModelClient
+from .manager import RuntimeManager, RuntimeStatus, runtime_manager
+from penhin.auth.models import AuthenticationRequired
 
-from .manager import AuthenticationRequired, Runtime, RuntimeManager, RuntimeStatus, runtime_manager
-from .envelope import RuntimeBudget, RuntimeEnvelope, current_envelope, resolve_envelope, using_envelope
-
-__all__ = ["AuthenticationRequired", "Runtime", "RuntimeBudget", "RuntimeEnvelope", "RuntimeManager", "RuntimeStatus", "current_envelope", "resolve_envelope", "runtime_manager", "using_envelope"]
+__all__ = ["ModelClient", "RuntimeManager", "runtime_manager", "AuthenticationRequired", "RuntimeStatus"]

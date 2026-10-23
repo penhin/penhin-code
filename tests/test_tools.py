@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.tools import CHILD_TOOLS, PARENT_TOOLS, TOOL_SPECS, ToolCategory
-from penhin.tools.builtin.cache import tool_result_cache
+from penhin.tools import TOOLS, TOOL_SPECS, ToolCategory
+from penhin.tools.workspace import current_workspace
 from penhin.tools.builtin.files import run_edit, run_read
 from penhin.tools.builtin.shell import command_escapes_workspace, command_is_dangerous, command_references_ignored_path, run_bash
 
@@ -38,7 +38,7 @@ def test_shell_redacts_registered_secret_from_all_result_fields() -> None:
     from penhin.auth.secrets import register_secret
     register_secret("tool-secret-sentinel")
     completed = subprocess.CompletedProcess("echo", 0, "tool-secret-sentinel\n", "tool-secret-sentinel\n")
-    with patch("penhin.tools.builtin.shell.write_is_allowed", return_value=True), patch("penhin.tools.builtin.shell.subprocess.run", return_value=completed):
+    with patch("penhin.tools.builtin.shell.subprocess.run", return_value=completed):
         result = run_bash("echo tool-secret-sentinel")
     assert result.message == "<redacted>\n"
     assert result.error == "<redacted>\n"
@@ -60,7 +60,7 @@ def test_read_output_is_bounded_and_can_continue_by_offset() -> None:
         assert second.message.startswith("line-2000")
         assert second.data["next_offset"] is None
     finally:
-        tool_result_cache.clear()
+        current_workspace().cache.clear()
         path.unlink(missing_ok=True)
 
 
@@ -80,7 +80,7 @@ def test_read_continuation_uses_original_snapshot_after_file_changes() -> None:
         assert fresh.message == "after-1\nafter-2"
         assert fresh.data["snapshot_id"] != first.data["snapshot_id"]
     finally:
-        tool_result_cache.clear()
+        current_workspace().cache.clear()
         path.unlink(missing_ok=True)
 
 
@@ -101,7 +101,7 @@ def test_edit_batch_applies_related_snapshot_validated_changes_atomically() -> N
         assert second.read_text() == "TWO"
         assert len(result.data["base_snapshots"]) == 2
     finally:
-        tool_result_cache.clear()
+        current_workspace().cache.clear()
         first.unlink(missing_ok=True)
         second.unlink(missing_ok=True)
 
@@ -124,14 +124,14 @@ def test_edit_batch_rejects_a_stale_snapshot_without_changing_any_target() -> No
         assert second.read_text() == "changed"
         assert result.meta["code"] == "edit_batch_conflict"
     finally:
-        tool_result_cache.clear()
+        current_workspace().cache.clear()
         first.unlink(missing_ok=True)
         second.unlink(missing_ok=True)
 
 
 def test_bash_preserves_tail_without_duplicating_output_in_data() -> None:
     completed = subprocess.CompletedProcess("command", 0, "x\n" * 30000, "")
-    with patch("penhin.tools.builtin.shell.write_is_allowed", return_value=True), patch(
+    with patch(
         "penhin.tools.builtin.shell.subprocess.run", return_value=completed
     ):
         result = run_bash("command")
@@ -145,7 +145,7 @@ def test_bash_preserves_tail_without_duplicating_output_in_data() -> None:
 def test_read_cache_returns_placeholder_for_large_hit() -> None:
     path = Path(".cache-read-test.txt")
     try:
-        tool_result_cache.clear()
+        current_workspace().cache.clear()
         path.write_text("x" * 5000, encoding="utf-8")
 
         first = run_read(str(path), line_numbers=False)
@@ -158,14 +158,14 @@ def test_read_cache_returns_placeholder_for_large_hit() -> None:
         assert second.data["cache_hit"] is True
         assert "previous full result" in second.message
     finally:
-        tool_result_cache.clear()
+        current_workspace().cache.clear()
         path.unlink(missing_ok=True)
 
 
 def test_edit_invalidates_read_cache() -> None:
     path = Path(".cache-write-test.txt")
     try:
-        tool_result_cache.clear()
+        current_workspace().cache.clear()
         path.write_text("before", encoding="utf-8")
         assert run_read(str(path), line_numbers=False).message == "before"
         assert run_read(str(path), line_numbers=False).meta["cached"] is True
@@ -177,21 +177,21 @@ def test_edit_invalidates_read_cache() -> None:
         assert reread.message == "after"
         assert "cached" not in reread.meta
     finally:
-        tool_result_cache.clear()
+        current_workspace().cache.clear()
         path.unlink(missing_ok=True)
 
 
 def test_read_search_cache_hits() -> None:
     root = Path(".cache-tools-test")
     try:
-        tool_result_cache.clear()
+        current_workspace().cache.clear()
         root.mkdir(exist_ok=True)
         (root / "alpha.txt").write_text("needle\n", encoding="utf-8")
 
         assert "cached" not in run_read(str(root), query="needle").meta
         assert run_read(str(root), query="needle").meta["cached"] is True
     finally:
-        tool_result_cache.clear()
+        current_workspace().cache.clear()
         for child in root.glob("*"):
             child.unlink()
         root.rmdir()
@@ -216,15 +216,14 @@ def test_bash_blocks_paths_outside_assigned_worktree() -> None:
 
 
 def test_workspace_tool() -> None:
-    data = workspace_info([tool["name"] for tool in PARENT_TOOLS])
+    data = workspace_info([tool["name"] for tool in TOOLS])
     assert data["cwd"] == str(Path.cwd())
     assert data["has_agents_md"] is (Path.cwd() / "AGENTS.md").exists()
     assert data["tools"] == ["read", "edit", "bash", "ask_user"]
 
 
 def test_tool_schemas_match_handlers() -> None:
-    child_tool_names = {tool["name"] for tool in CHILD_TOOLS}
-    parent_tool_names = {tool["name"] for tool in PARENT_TOOLS}
+    parent_tool_names = {tool["name"] for tool in TOOLS}
     handler_names = {
         name for name, spec in TOOL_SPECS.items()
         if spec.handler is not None
@@ -235,26 +234,12 @@ def test_tool_schemas_match_handlers() -> None:
         if spec.approval.requires_approval
     }
 
-    assert child_tool_names <= spec_names
-    assert child_tool_names == {name for name, spec in TOOL_SPECS.items() if spec.available_to_child}
-    assert parent_tool_names == {name for name, spec in TOOL_SPECS.items() if spec.available_to_parent}
-    assert child_tool_names | parent_tool_names == spec_names
+    assert parent_tool_names == spec_names
     assert approval_tool_names == {"edit", "bash"}
-    assert handler_names == {"read", "edit", "bash", "ask_user"}
+    assert handler_names == {"read", "edit", "bash"}
+    assert TOOL_SPECS["ask_user"].category == ToolCategory.state
 
 
 def test_tool_specs_have_one_category() -> None:
     for spec in TOOL_SPECS.values():
         assert isinstance(spec.category, ToolCategory)
-
-
-def test_tool_specs_declare_parallel_safety() -> None:
-    parallel_safe = {
-        name for name, spec in TOOL_SPECS.items()
-        if spec.parallel_safe
-    }
-
-    assert parallel_safe == {"read"}
-    assert all(isinstance(spec.parallel_safe, bool) for spec in TOOL_SPECS.values())
-    assert all("parallel_safe" in tool for tool in PARENT_TOOLS)
-    assert all("parallel_safe" in tool for tool in CHILD_TOOLS)

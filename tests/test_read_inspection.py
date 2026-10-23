@@ -1,3 +1,4 @@
+from penhin.tools.workspace import current_workspace
 """Workspace inspection through the model's public read invocation."""
 import pytest
 
@@ -8,7 +9,7 @@ from penhin.tools.registry import DEFAULT_TOOL_CATALOG
 @pytest.fixture
 def inspect(tmp_path, monkeypatch):
     for module in ("files", "workspace"):
-        monkeypatch.setattr(f"penhin.tools.builtin.{module}.WORKDIR", tmp_path)
+        monkeypatch.setattr(current_workspace(), "root", tmp_path)
     policy, approval = runtime_permission_setup("full-access")
 
     def invoke(**arguments):

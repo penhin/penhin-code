@@ -1,16 +1,78 @@
 """Persisted planning dialogue, independent of the tool permission policy."""
 from __future__ import annotations
 
-import json
 from dataclasses import asdict, dataclass, field, replace
-from typing import TYPE_CHECKING, Literal
+import json
+from typing import TYPE_CHECKING, Literal, TypedDict
 
 from penhin.result import Result
-from penhin.agent.questions import answer_question, prompt_question
-from penhin.agent.planning_protocol import PlanningQuestion, parse_response
 
 if TYPE_CHECKING:
-    from penhin.agent.context import RunContext
+    from penhin.agent.session import Session
+
+
+class PlanningQuestion(TypedDict):
+    question: str
+    options: list[str]
+
+
+def valid_plan_input(questions: object, content: object) -> bool:
+    if questions is not None:
+        if content is not None or not isinstance(questions, list) or not questions:
+            return False
+        for item in questions:
+            if not isinstance(item, dict) or set(item) != {"question", "options"}:
+                return False
+            if not isinstance(item["question"], str) or not item["question"].strip():
+                return False
+            options = item["options"]
+            if not isinstance(options, list) or len(options) != 3:
+                return False
+            if not all(isinstance(option, str) and option.strip() for option in options):
+                return False
+            if len({" ".join(option.casefold().split()) for option in options}) != 3:
+                return False
+    return content is None or isinstance(content, str) and bool(content.strip())
+
+
+PROTOCOL = (
+    'Planning mode was explicitly enabled by the user through the CLI. '
+    'Use read(path=".") to discover workspace files, read(path=".", pattern="**/*.py") to filter filenames, '
+    'or read(path="src", query="literal text") to search contents without shell commands. '
+    'Directory listings are live views: follow next_offset with the same path/pattern. '
+    'Search matches include paths and line numbers; narrow query or path when truncated. '
+    'Then read individual files for stable snapshot evidence. '
+    'For each non-tool response, output ONLY one JSON object '
+    '(no Markdown fences or surrounding prose): '
+    '{"questions":[{"question":"...","options":["...","...","..."]}]} '
+    'to clarify requirements, OR {"content":"complete Markdown plan"} for final review. '
+    'Each question needs exactly three distinct options; the host adds Other. '
+    'You may ask multiple groups, or further questions after answers. '
+    'The final plan must cover scope, approach, risks, cost, and verification. '
+    'Answers and feedback never approve implementation. Only the host records final user approval. '
+    'Never output approval or invoke a planning tool. After feedback, revise and submit a new final plan.'
+)
+
+
+def parse_response(blocks: list[dict]) -> tuple[list[PlanningQuestion] | None, str | None]:
+    text = "".join(block.get("text", "") for block in blocks if block.get("type") == "text")
+    payload = json.loads(text)
+    if not isinstance(payload, dict) or set(payload) not in ({"questions"}, {"content"}):
+        raise ValueError("Expected questions or content")
+    questions, content = payload.get("questions"), payload.get("content")
+    if not valid_plan_input(questions, content) or questions is None and content is None:
+        raise ValueError("Invalid questions or content")
+    return questions, content
+
+
+def answer_question(question: PlanningQuestion, reply: str, *, free_text: bool) -> str | None:
+    """None selects free-text entry; numeric text inside that entry stays literal."""
+    if not free_text:
+        if reply == "4":
+            return None
+        if reply in {"1", "2", "3"}:
+            return question["options"][int(reply) - 1]
+    return reply
 
 
 @dataclass
@@ -29,13 +91,11 @@ class PlanningState:
         return cls(**entry["state"]) if "state" in entry else cls(active=True)
 
 
-def save_planning(context: RunContext, state: PlanningState) -> None:
-    if context.session_manager is not None:
-        context.session_manager.append_entry("planning", state=asdict(state))
-    context.planning = state
+def save_planning(context: Session, state: PlanningState) -> None:
+    context.save_dialogue("planning", state)
 
 
-def accept_reply(context: RunContext, reply: str) -> None:
+def accept_reply(context: Session, reply: str) -> None:
     """Interpret input only in its persisted stage; free text never approves."""
     state = context.planning
     reply = reply.strip()
@@ -60,51 +120,23 @@ def accept_reply(context: RunContext, reply: str) -> None:
         save_planning(context, replace(state, feedback=[*state.feedback, reply], awaiting=""))
 
 
-def collect_replies(context: RunContext) -> Result:
-    from penhin.cli import ui
-
-    try:
-        while context.planning.awaiting:
-            state = context.planning
-            if state.awaiting in {"question", "answer"}:
-                reply = prompt_question(state.questions[0], free_text=state.awaiting == "answer")
-            elif state.awaiting == "approval":
-                reply = ui.prompt_plan_choice(state.content, (("1", "实施计划"), ("2", "计划有问题")))
-            else:
-                reply = ui.prompt_text("")
-            accept_reply(context, reply)
-            if state.awaiting in {"answer", "feedback"}:
-                ui.print_planning_text("❯ " + reply)
-            elif state.awaiting == "question" and reply in {"1", "2", "3"}:
-                ui.print_planning_text("❯ " + state.questions[0]["options"][int(reply) - 1])
-            elif context.planning.approved:
-                ui.print_planning_text("❯ 实施计划")
-    except (EOFError, KeyboardInterrupt, ValueError):
-        return Result.success("Planning paused awaiting user input. Do not implement.", data={"awaiting_input": True})
+def planning_feedback(context: Session) -> Result:
     if context.planning.approved:
         return Result.success("User approved the final plan. Continue implementation under the existing permission policy.", data=asdict(context.planning))
-    return Result.success("Use the answers and feedback to continue planning. Ask more questions if needed, then submit one complete plan in a content response. Do not implement before final approval.", data=asdict(context.planning))
+    return Result.success("Use the answers and feedback to continue planning. Submit a complete plan for final approval.", data=asdict(context.planning))
 
 
-def handle_planning_response(context: RunContext, blocks: list[dict]) -> Result:
+def handle_planning_response(context: Session, blocks: list[dict]) -> Result:
     """Consume structured assistant output only after the user enters /plan."""
     if not context.planning.active:
         return Result.failure("Planning is not active.", code="planning_inactive")
     try:
         questions, content = parse_response(blocks)
     except (ValueError, TypeError):
-        from penhin.cli import ui
-        ui.print_error("规划响应格式无效，尚未批准任何修改。请重试。")
         return Result.failure("Invalid planning response. Submit questions or content using the required JSON format.", code="invalid_planning_response")
     save_planning(context, replace(
         context.planning, questions=questions or [],
         content=content if content is not None else context.planning.content,
         awaiting="question" if questions else "approval",
     ))
-    result = collect_replies(context)
-    # Host feedback is context for the next model turn, not another user decision.
-    message = {"role": "user", "content": result.message + "\n" + json.dumps(result.data, ensure_ascii=False)}
-    if context.session_manager is not None:
-        context.session_manager.append_message(message)
-    context.messages.append(message)
-    return result
+    return Result.success("Planning paused awaiting user input.", awaiting_input=True)

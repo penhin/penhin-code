@@ -4,7 +4,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from penhin.agent.context import RunContext
+    from penhin.agent.session import Session
 
 
 class PermissionMode(str, Enum):
@@ -48,7 +48,7 @@ def normalize_permission_mode(mode: str) -> PermissionMode:
 def transition_mode(
     current: PermissionMode,
     target: PermissionMode,
-    context: RunContext | None = None,
+    context: Session | None = None,
 ) -> PermissionMode:
     if target == current:
         return current

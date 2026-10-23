@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from penhin.approval_rules import approval_rule_key, bash_prefix_matches
 from penhin.tools.catalog import ToolCatalog
 from penhin.tools.registry import DEFAULT_TOOL_CATALOG
-from penhin.tools.types import ToolCategory, ToolInput
+from penhin.tools.catalog import ToolCategory, ToolInput
 
 
 def approval_required_tools(tool_names: set[str], catalog: ToolCatalog = DEFAULT_TOOL_CATALOG) -> set[str]:
@@ -70,18 +70,11 @@ class ApprovalFlow:
         return tool_name in self.rejected or approval_key(tool_name, tool_input, catalog) in self.rejected
 
 
-def tool_names_for(scope: str, catalog: ToolCatalog = DEFAULT_TOOL_CATALOG) -> set[str]:
-    return catalog.names(scope)
-
-
 def tool_names_by_category(
     categories: set[ToolCategory],
     catalog: ToolCatalog = DEFAULT_TOOL_CATALOG,
 ) -> set[str]:
     return {name for name, spec in catalog.specs.items() if spec.category in categories}
-
-
-PARENT_AGENT_POLICY = PermissionPolicy(allow=tool_names_for("parent"))
 
 
 def policy_for_runtime_mode(mode: str, catalog: ToolCatalog = DEFAULT_TOOL_CATALOG) -> PermissionPolicy:
@@ -90,7 +83,7 @@ def policy_for_runtime_mode(mode: str, catalog: ToolCatalog = DEFAULT_TOOL_CATAL
         if catalog.get("bash") is not None:
             allow.add("bash")
         return PermissionPolicy(allow=allow, deny={"edit"}, mode=mode)
-    return PermissionPolicy(allow=tool_names_for("parent", catalog), mode=mode)
+    return PermissionPolicy(allow=catalog.names(), mode=mode)
 
 
 def approval_for_runtime_mode(mode: str, policy: PermissionPolicy, catalog: ToolCatalog = DEFAULT_TOOL_CATALOG) -> ApprovalFlow:
@@ -106,4 +99,4 @@ def default_approval_flow(policy: PermissionPolicy, catalog: ToolCatalog = DEFAU
     return ApprovalFlow.preapproved(policy.allow, catalog)
 
 
-__all__ = ["ApprovalFlow", "PermissionPolicy", "approval_key", "default_approval_flow", "runtime_permission_setup", "tool_names_by_category", "tool_names_for"]
+__all__ = ["ApprovalFlow", "PermissionPolicy", "approval_key", "default_approval_flow", "runtime_permission_setup", "tool_names_by_category"]

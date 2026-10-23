@@ -5,8 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from penhin.result import Result
-from penhin.tools import PARENT_TOOLS, TOOL_SPECS
-from penhin.agent.messages import block_get
+from penhin.tools import TOOLS, TOOL_SPECS
 
 try:
     from dotenv import dotenv_values
@@ -63,12 +62,12 @@ def require_real_llm_enabled() -> bool:
 
 
 def assert_registered_tool(expected_tool: str) -> None:
-    tool_names = {tool["name"] for tool in PARENT_TOOLS}
+    tool_names = {tool["name"] for tool in TOOLS}
     if expected_tool not in tool_names:
-        raise AssertionError(f"{expected_tool} is not in PARENT_TOOLS")
+        raise AssertionError(f"{expected_tool} is not in TOOLS")
     if expected_tool not in TOOL_SPECS:
         raise AssertionError(f"{expected_tool} is not in TOOL_SPECS")
-    if TOOL_SPECS[expected_tool].handler is None:
+    if expected_tool in EXECUTE_HANDLER_TOOLS and TOOL_SPECS[expected_tool].handler is None:
         raise AssertionError(f"{expected_tool} has no handler")
 
 
@@ -76,7 +75,7 @@ def run_spec_handler(tool_name: str, **kwargs) -> Result:
     handler = TOOL_SPECS[tool_name].handler
     if handler is None:
         raise AssertionError(f"{tool_name} has no handler")
-    return handler(**kwargs).result
+    return handler(**kwargs)
 
 
 def tool_test_names() -> list[str]:
@@ -86,11 +85,11 @@ def tool_test_names() -> list[str]:
     requested_many = os.getenv("LLM_TOOL_TEST_NAMES")
     if requested_many:
         return [name.strip() for name in requested_many.split(",") if name.strip()]
-    return [tool["name"] for tool in PARENT_TOOLS]
+    return [tool["name"] for tool in TOOLS]
 
 
 def call_expected_tool(runtime, expected_tool: str):
-    from penhin.runtime.manager import log_usage
+    from penhin.runtime.client import log_usage
 
     assert_registered_tool(expected_tool)
     messages = [
@@ -105,18 +104,18 @@ def call_expected_tool(runtime, expected_tool: str):
     response = runtime.call_with_retry(
         system=SYSTEM,
         messages=messages,
-        tools=PARENT_TOOLS,
+        tools=TOOLS,
         max_tokens=256,
     )
     log_usage("llm-tool-request", response)
 
-    tool_uses = [block for block in response.content if block_get(block, "type") == "tool_use"]
+    tool_uses = [block for block in response.content if dict.get(block, "type") == "tool_use"]
     if len(tool_uses) != 1:
         raise AssertionError(f"expected one tool_use, got {len(tool_uses)}: {text_blocks(response.content)}")
 
     tool_use = tool_uses[0]
-    if block_get(tool_use, "name") != expected_tool:
-        raise AssertionError(f"expected {expected_tool}, got {block_get(tool_use, 'name')}")
+    if dict.get(tool_use, "name") != expected_tool:
+        raise AssertionError(f"expected {expected_tool}, got {dict.get(tool_use, 'name')}")
 
     return tool_use, response, messages
 
@@ -126,27 +125,27 @@ def restore_handler_state() -> None:
         path.unlink(missing_ok=True)
 
 def execute_handler(tool_use) -> Result:
-    tool_name = block_get(tool_use, "name")
+    tool_name = dict.get(tool_use, "name")
     if tool_name == "edit":
         Path(".llm_tool_test_edit.txt").write_text("old", encoding="utf-8")
 
-    return run_spec_handler(tool_name, **block_get(tool_use, "input", {}))
+    return run_spec_handler(tool_name, **dict.get(tool_use, "input", {}))
 
 
 def test_llm_calls_requested_tool() -> None:
     if not require_real_llm_enabled():
         return
 
-    from penhin.runtime.manager import get_runtime, init_runtime
+    from penhin.runtime import runtime_manager
 
-    init_runtime()
-    runtime = get_runtime()
+    runtime_manager.initialize()
+    runtime = runtime_manager.current()
 
     try:
         for expected_tool in tool_test_names():
             print(f"[llm-tool-test] requesting {expected_tool}")
             tool_use, _, _ = call_expected_tool(runtime, expected_tool)
-            tool_name = block_get(tool_use, "name")
+            tool_name = dict.get(tool_use, "name")
             if tool_name in EXECUTE_HANDLER_TOOLS:
                 handler_result = execute_handler(tool_use)
                 if handler_result.ok is False:
@@ -161,10 +160,11 @@ def test_llm_calls_requested_tool_and_finishes() -> None:
     if os.getenv("RUN_LLM_TOOL_FINAL_TEST") != "1":
         return
 
-    from penhin.runtime.manager import get_runtime, init_runtime, log_usage
+    from penhin.runtime import runtime_manager
+    from penhin.runtime.client import log_usage
 
-    init_runtime()
-    runtime = get_runtime()
+    runtime_manager.initialize()
+    runtime = runtime_manager.current()
     expected_tool = os.getenv("LLM_TOOL_TEST_NAME", "read")
     tool_use, response, messages = call_expected_tool(runtime, expected_tool)
     handler_result = run_spec_handler(tool_use.name, **tool_use.input)
@@ -175,7 +175,7 @@ def test_llm_calls_requested_tool_and_finishes() -> None:
             "content": [
                 {
                     "type": "tool_result",
-                    "tool_use_id": block_get(tool_use, "id"),
+                    "tool_use_id": dict.get(tool_use, "id"),
                     "content": handler_result.to_json(),
                 }
             ],
@@ -185,7 +185,7 @@ def test_llm_calls_requested_tool_and_finishes() -> None:
     final_response = runtime.call_with_retry(
         system=SYSTEM,
         messages=messages,
-        tools=PARENT_TOOLS,
+        tools=TOOLS,
         max_tokens=256,
     )
     log_usage("llm-tool-final", final_response)

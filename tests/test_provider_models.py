@@ -3,7 +3,7 @@ import pytest
 from penhin.auth import ApiKeyCredential, ResolvedAuth
 from penhin.providers.models import model_context_window, model_options, parse_model_reference, validate_model
 from penhin.runtime import manager as runtime
-from penhin.runtime.factory import build_provider
+from penhin.providers.registry import create_provider as build_provider
 from penhin.runtime.settings import configured_compaction_reserve_tokens, configured_context_window
 
 
@@ -90,17 +90,18 @@ def test_build_provider_selects_deepseek() -> None:
 
 
 def test_optional_runtime_start_allows_login_without_credentials(monkeypatch) -> None:
-    runtime.runtime = object()
+    manager = runtime.RuntimeManager()
     monkeypatch.setattr(runtime, "load_environment", lambda: None)
     monkeypatch.setattr(runtime, "configured_provider", lambda: "anthropic")
-    monkeypatch.setattr(runtime, "resolve_runtime_auth", lambda _provider: None)
-    runtime.init_runtime(required=False)
-    assert runtime.runtime is None
+    monkeypatch.setattr(manager.auth, "resolve", lambda _provider: None)
+    manager.initialize(required=False)
+    assert not manager.available()
 
 
 def test_required_runtime_start_rejects_missing_credentials(monkeypatch) -> None:
+    manager = runtime.RuntimeManager()
     monkeypatch.setattr(runtime, "load_environment", lambda: None)
     monkeypatch.setattr(runtime, "configured_provider", lambda: "anthropic")
-    monkeypatch.setattr(runtime, "resolve_runtime_auth", lambda _provider: None)
-    with pytest.raises(SystemExit):
-        runtime.init_runtime(required=True)
+    monkeypatch.setattr(manager.auth, "resolve", lambda _provider: None)
+    with pytest.raises(runtime.AuthenticationRequired):
+        manager.initialize(required=True)

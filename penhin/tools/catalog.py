@@ -5,7 +5,52 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 
-from penhin.tools.types import ToolSchema, ToolSpec, tool_schema
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Callable
+
+from penhin.result import Result
+
+
+class ToolCategory(Enum):
+    readonly = 0
+    state = 1
+    write = 2
+    shell = 3
+
+
+ToolInput = dict[str, Any]
+ToolSchema = dict[str, Any]
+ApprovalKey = Callable[[ToolInput], str]
+ToolHandler = Callable[..., Result]
+
+
+@dataclass
+class ToolApproval:
+    requires_approval: bool = False
+    key: ApprovalKey | None = None
+
+    def approval_key(self, tool_name: str, tool_input: ToolInput) -> str:
+        if self.key is None:
+            return tool_name
+        return f"{tool_name}:{self.key(tool_input)}"
+
+
+@dataclass
+class ToolSpec:
+    name: str
+    description: str
+    input_schema: ToolSchema
+    category: ToolCategory
+    handler: ToolHandler | None
+    approval: ToolApproval = field(default_factory=ToolApproval)
+
+def tool_schema(spec: ToolSpec) -> ToolSchema:
+    return {
+        "name": spec.name,
+        "description": spec.description,
+        "input_schema": spec.input_schema,
+    }
 
 
 class ToolCatalog:
@@ -33,22 +78,14 @@ class ToolCatalog:
     def get(self, name: str) -> ToolSpec | None:
         return self._specs.get(name)
 
-    def schemas(self, scope: str = "parent") -> list[ToolSchema]:
-        if scope not in {"parent", "child"}:
-            raise ValueError(f"Unknown tool scope: {scope}")
-        attribute = "available_to_parent" if scope == "parent" else "available_to_child"
-        return [tool_schema(spec) for spec in self._specs.values() if getattr(spec, attribute)]
+    def schemas(self) -> list[ToolSchema]:
+        return [tool_schema(spec) for spec in self._specs.values()]
 
-    def names(self, scope: str | None = None) -> set[str]:
-        if scope is None:
-            return set(self._specs)
-        if scope not in {"parent", "child"}:
-            raise ValueError(f"Unknown tool scope: {scope}")
-        attribute = "available_to_parent" if scope == "parent" else "available_to_child"
-        return {name for name, spec in self._specs.items() if getattr(spec, attribute)}
+    def names(self) -> set[str]:
+        return set(self._specs)
 
-    def description_lines(self, scope: str = "parent") -> list[str]:
-        return [f"- {tool['name']}: {tool['description']}" for tool in self.schemas(scope)]
+    def description_lines(self) -> list[str]:
+        return [f"- {tool['name']}: {tool['description']}" for tool in self.schemas()]
 
     def merged(self, *catalogs: ToolCatalog) -> ToolCatalog:
         """Return a new catalog without mutating any running catalog."""

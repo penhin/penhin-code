@@ -1,6 +1,6 @@
 # Penhin
 
-Penhin is an agent runtime that coordinates tools, plugins, providers, and durable multi-agent work.
+Penhin is a local coding agent with durable sessions and an explicitly activated Plugin platform.
 
 ## Language
 
@@ -56,14 +56,10 @@ _Avoid_: System prompt content
 The immutable input text, ordered Context Supplements, and Plugin generations captured for one model-bound input.
 _Avoid_: Mutable prompt
 
+**Session**:
+A durable conversation with its pending questions, tool approvals, and completed tool results.
+_Avoid_: Job, task tracker
+
 **Tool Invocation**:
-The governed execution of one or more model-requested tools for an agent turn, including their ordered results and controlled session effects.
-_Avoid_: Tool dispatch, message-level tool handling
-
-**Tool Outcome**:
-The result produced by a tool handler together with its declared Tool Effects, before Tool Invocation records their completion.
-_Avoid_: Raw handler result
-
-**Tool Effect**:
-A named, schema-validated requested state change that Tool Invocation alone may apply and observe.
-_Avoid_: Handler side effect, callback
+One tool execution governed by the active Session's planning and permission rules.
+_Avoid_: Tool Effect, Tool Outcome

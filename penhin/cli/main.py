@@ -7,26 +7,58 @@ import sys
 import time
 from threading import Thread
 
-from penhin.agent.loop import agent_loop, run_once_prompt
-from penhin.cli.commands import handle_local_command, setup_command_completion
-from penhin.cli.commands.router import resolve_skill_prompt
+from penhin.agent.runner import AgentRunner
+from penhin.cli.agent_adapter import TerminalAgentAdapter, drive_runner
+from penhin.cli.commands.router import CommandRouter, LocalCommandCompleter
 from penhin.infrastructure.config import get_permission_mode, get_version
-from penhin.agent.context import RunContext
+from penhin.agent.session import Session
 from penhin.permissions import PERMISSION_CYCLE, normalize_permission_mode
 from penhin.runtime import AuthenticationRequired, runtime_manager
-from penhin.runtime.envelope import resolve_envelope
 from penhin.plugins.bootstrap import plugin_runtime_for_session
 from penhin.tools.execution import runtime_permission_setup
-from penhin.tools.registry import PARENT_TOOLS, tool_names
+from penhin.tools.registry import TOOLS, tool_names
 from penhin.tools.builtin.workspace import workspace_info
 from penhin.agent.session_store import sessions
 from penhin.cli import ui
 from penhin.cli.prompt_queue import PromptQueue
-from penhin.cli.ui import print_error, print_info, print_user_message, print_welcome
-from penhin.infrastructure.quality_gate import run_quality_gate
+from penhin.cli.ui import print_error, print_user_message, print_welcome
 
 
 logger = logging.getLogger("penhin.main")
+
+
+class TerminalLogFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        from penhin.cli import ui
+        return ui.active_terminal is None
+
+
+class ColorFormatter(logging.Formatter):
+    COLORS = {
+        logging.DEBUG: "\033[36m",
+        logging.INFO: "\033[32m",
+        logging.WARNING: "\033[33m",
+        logging.ERROR: "\033[31m",
+        logging.CRITICAL: "\033[35m",
+    }
+    RESET = "\033[0m"
+
+    def format(self, record: logging.LogRecord) -> str:
+        from penhin.auth.secrets import redact_text
+        color = self.COLORS.get(record.levelno, "")
+        message = redact_text(super().format(record))
+        return f"{color}{message}{self.RESET}"
+
+
+def setup_logging() -> None:
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(ColorFormatter("%(message)s"))
+    handler.addFilter(TerminalLogFilter())
+
+    app_logger = logging.getLogger("penhin")
+    app_logger.setLevel(logging.INFO)
+    app_logger.handlers.clear()
+    app_logger.addHandler(handler)
 
 
 def non_negative_int(value: str) -> int:
@@ -37,7 +69,7 @@ def non_negative_int(value: str) -> int:
 
 
 def workspace_summary_line(info: dict[str, object] | None = None) -> str:
-    info = workspace_info(tool_names(PARENT_TOOLS)) if info is None else info
+    info = workspace_info(tool_names(TOOLS)) if info is None else info
     dirty = info.get("dirty_files_count")
     if dirty is None:
         dirty = "unknown"
@@ -65,7 +97,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--inspect-session", "-i", metavar="ID", help="show details for a session")
     parser.add_argument("--events", "-e", type=non_negative_int, default=8, metavar="N", help="number of inspect events to show")
     parser.add_argument("--resume", "-r", metavar="ID", help="resume a specific session")
-    parser.add_argument("--quality-gate", action="store_true", help="run syntax, diff, and test quality gates")
     parser.add_argument("--model", metavar="MODEL", help="use a model for this session without changing saved configuration")
     parser.add_argument("--provider", choices=("anthropic", "openai", "openai-codex", "gemini", "deepseek"), help="use a Provider for this session without changing saved configuration")
     return parser.parse_args(args)
@@ -87,25 +118,9 @@ def main() -> None:
         print_session_inspect(args.inspect_session, event_limit=args.events)
         return
 
-    if args.quality_gate:
-        failures = []
-        for check in run_quality_gate():
-            printer = print_info if check.passed else print_error
-            printer(f"[quality] {'PASS' if check.passed else 'FAIL'} {check.name}: {check.detail}")
-            if not check.passed:
-                failures.append(check)
-        if failures:
-            raise SystemExit(1)
-        return
-
+    setup_logging()
     runtime_manager.initialize(required=bool(args.once))
     logger.info(workspace_summary_line())
-
-    if args.once:
-        session_manager = _session_for_args(args)
-        print_user_message(" ".join(args.once))
-        run_once_prompt(" ".join(args.once), session_manager)
-        return
 
     session_manager = _session_for_args(args)
     messages = session_manager.build_context()
@@ -118,56 +133,65 @@ def main() -> None:
         permission_mode = "default"
         policy, approval = runtime_permission_setup(permission_mode)
     logger.info(f"[permission] mode={permission_mode}")
-    context = RunContext(
+    context = Session(
         messages=messages,
         policy=policy,
         approval=approval,
         session_path=session_manager.path,
         session_manager=session_manager,
     )
-    context.plugin_runtime = plugin_runtime_for_session()
-    command_completer = setup_command_completion(context)
-    resolve_envelope(context, runtime_manager.current(), context.plugin_runtime.catalog())
+    plugins = plugin_runtime_for_session()
+    adapter = TerminalAgentAdapter()
+    runner = AgentRunner(context, runtime_manager.current() if runtime_manager.available() else None,
+                         plugins=plugins, on_event=adapter.emit)
+    router = CommandRouter(plugins=plugins)
+    command_completer = LocalCommandCompleter(router, context)
+    if args.once:
+        try:
+            prompt = " ".join(args.once)
+            print_user_message(prompt)
+            drive_runner(runner, prompt, adapter=adapter)
+        finally:
+            runner.close()
+        return
     workspace = workspace_info()
     provider = runtime_manager.configured_provider()
     api_label = {"anthropic": "Anthropic API", "openai": "OpenAI API", "openai-codex": "OpenAI ChatGPT Plus/Pro", "gemini": "Gemini API", "deepseek": "DeepSeek API"}.get(provider, provider or "Configured API")
     pending = PromptQueue()
 
-    def run_pending_prompts() -> None:
+    def process_prompts() -> None:
         while (prompt := pending.next()) is not None:
             try:
-                if prompt.split()[0] == "/plan":
-                    handle_local_command(prompt, context)
+                if prompt.startswith("/") and not prompt.startswith("/skill:"):
+                    runner.control(lambda: router.dispatch(prompt, context))
+                    runner.model = runtime_manager.current() if runtime_manager.available() else None
                     continue
-                skill = resolve_skill_prompt(prompt, context)
+                skill = router.skill_prompt(prompt, context)
                 if skill is not None:
                     if not skill.ok:
                         print_error(skill.error or skill.message)
                         continue
                     prompt = skill.message
-                context.add_user_message(prompt)
-                agent_loop(context)
+                drive_runner(runner, prompt, adapter=adapter)
             except AuthenticationRequired as error:
                 print_error(str(error))
             except OSError as error:
                 print_error(f"Session persistence failed: {error}")
+            except (ValueError, RuntimeError) as error:
+                print_error(str(error))
+
+    def run_pending_prompts() -> None:
+        try:
+            process_prompts()
+        finally:
+            runner.close()
 
     terminal = None
 
     def submit_input(user_input: str) -> None:
-        nonlocal terminal
         if user_input in {"q", "quit", "exit"}:
             if terminal is not None:
                 terminal.app.exit()
-            return
-        if user_input.split()[0] == "/plan":
-            pending.submit(user_input)
-            return
-        if user_input.startswith("/") and not user_input.startswith("/skill:"):
-            def run_local_command() -> None:
-                handle_local_command(user_input, context)
-
-            Thread(target=run_local_command, name="penhin-command", daemon=True).start()
             return
         print_user_message(user_input)
         pending.submit(user_input)
@@ -175,7 +199,7 @@ def main() -> None:
     def cycle_permission() -> None:
         current = get_permission_mode()
         next_mode = PERMISSION_CYCLE[(PERMISSION_CYCLE.index(current) + 1) % len(PERMISSION_CYCLE)] if current in PERMISSION_CYCLE else PERMISSION_CYCLE[0]
-        handle_local_command(f"/permission {next_mode}", context)
+        pending.submit(f"/permission {next_mode}")
 
     terminal = ui.TerminalInterface(submit_input, completer=command_completer, cycle_permission=cycle_permission)
     ui.restore_queued_prompts = pending.restore_all
@@ -195,7 +219,8 @@ def main() -> None:
         worker.join(timeout=1)
         ui.restore_queued_prompts = None
         ui.deactivate_terminal()
-        context.plugin_runtime.close()
+        if not worker.is_alive():
+            runner.close()
 
 
 def run_cli() -> int:

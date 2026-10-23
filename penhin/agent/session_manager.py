@@ -438,59 +438,18 @@ class SessionManager:
             self.build_context(target),
             parent_session=str(self.path),
         )
-        planning = next((entry for entry in reversed(self.branch_entries(target)) if entry["type"] == "planning"), None)
-        if planning is not None:
-            from dataclasses import asdict
-            from penhin.agent.planning import PlanningState
-            forked.append_entry("planning", state=asdict(PlanningState.from_entry(planning)))
-        clarification = next((entry for entry in reversed(self.branch_entries(target)) if entry["type"] == "clarification"), None)
-        if clarification is not None:
-            forked.append_entry("clarification", state=clarification["state"])
+        for kind in ('planning', 'clarification', 'pending_tools'):
+            state = None
+            for entry in self.branch_entries(target):
+                if entry['type'] == kind:
+                    state = entry.get('state')
+                    if kind == 'planning' and state is None:
+                        state = {'active': True}
+                elif kind == 'pending_tools' and entry.get('completed_tool_batch'):
+                    state = None
+            if state is not None:
+                forked.append_entry(kind, state=state)
         return forked
-
-    def render_tree(self) -> list[str]:
-        lines: list[str] = []
-
-        def visit(parent_id: str | None, prefix: str) -> None:
-            children = self.children(parent_id)
-            for index, entry in enumerate(children):
-                last = index == len(children) - 1
-                connector = "└─" if last else "├─"
-                marker = " *" if entry["id"] == self.leaf_id else ""
-                lines.append(f"{prefix}{connector} {entry['id']} {self._entry_summary(entry)}{marker}")
-                visit(entry["id"], prefix + ("   " if last else "│  "))
-
-        visit(None, "")
-        return lines
-
-    @staticmethod
-    def _entry_summary(entry: dict[str, Any], limit: int = 72) -> str:
-        entry_type = str(entry.get("type", "unknown"))
-        if entry_type == "message":
-            message = entry.get("message", {})
-            role = str(message.get("role", "message")) if isinstance(message, dict) else "message"
-            content = message.get("content", "") if isinstance(message, dict) else ""
-            if isinstance(content, list):
-                parts = []
-                for block in content:
-                    if isinstance(block, dict):
-                        value = block.get("text") or block.get("content") or block.get("name")
-                        if isinstance(value, str):
-                            parts.append(value)
-                text = " ".join(parts)
-            else:
-                text = str(content)
-            text = " ".join(text.split())
-            return f"{role}: {text[:limit]}"
-        if entry_type == "compaction":
-            artifact = entry.get("artifact")
-            reason = artifact.get("reason", "compact") if isinstance(artifact, dict) else entry.get("reason", "compact")
-            return f"compaction ({reason})"
-        if entry_type == "context_rewrite":
-            return f"context rewrite ({entry.get('reason', 'rewrite')})"
-        if entry_type == "session_info":
-            return f"name: {entry.get('name', '')}"
-        return entry_type
 
 
 __all__ = ["SESSION_VERSION", "SessionFormatError", "SessionManager"]

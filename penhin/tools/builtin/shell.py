@@ -4,10 +4,10 @@ import subprocess
 from pathlib import Path
 
 from penhin.result import Result
-from penhin.orchestration.permissions import readonly_command_is_allowed, write_is_allowed
 from penhin.tools.output_budget import MAX_TOOL_OUTPUT_BYTES, bound_text
 
-from .workspace import IGNORED_PATH_PARTS, WORKDIR
+from .workspace import IGNORED_PATH_PARTS
+from penhin.tools.workspace import workspace_root
 
 
 DANGEROUS_COMMAND_NAMES = {"sudo", "shutdown", "reboot"}
@@ -50,7 +50,7 @@ def command_is_dangerous(command: str) -> str | None:
 
 
 def command_escapes_workspace(command: str) -> str | None:
-    """Reject shell paths that can leave the assigned agent worktree."""
+    """Reject shell paths that can leave the workspace."""
     if PARENT_TRAVERSAL.search(command):
         return "parent traversal"
     try:
@@ -61,17 +61,12 @@ def command_escapes_workspace(command: str) -> str | None:
         candidate = token.split("=", 1)[-1].rstrip(",;:)")
         if Path(candidate).is_absolute() or candidate.startswith("/"):
             resolved = Path(candidate).resolve()
-            if not resolved.is_relative_to(WORKDIR):
+            if not resolved.is_relative_to(workspace_root()):
                 return "absolute path outside workspace"
     return None
 
 
 def run_bash(command: str) -> Result:
-    if not write_is_allowed() and not readonly_command_is_allowed(command):
-        return Result.failure(
-            "Error: command is not allowed in a readonly agent worktree",
-            code="readonly_workspace",
-        )
     dangerous_command = command_is_dangerous(command)
     if dangerous_command:
         return Result.failure(
@@ -82,7 +77,7 @@ def run_bash(command: str) -> Result:
     escape = command_escapes_workspace(command)
     if escape:
         return Result.failure(
-            f"Error: command may escape the agent worktree: {escape}",
+            f"Error: command may escape the workspace: {escape}",
             code="workspace_escape",
             reason=escape,
         )
@@ -98,7 +93,7 @@ def run_bash(command: str) -> Result:
         result = subprocess.run(
             command,
             shell=True,
-            cwd=WORKDIR,
+            cwd=workspace_root(),
             capture_output=True,
             text=True,
             timeout=30,

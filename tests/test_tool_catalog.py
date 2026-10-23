@@ -1,9 +1,10 @@
-from penhin.agent.context import RunContext
-from penhin.agent.loop import call_llm, execute_tool_uses
+from penhin.agent.session import Session
+from penhin.agent.runner import AgentRunner
+from tests.test_minimal_planning import ScriptedProvider, call
 from penhin.result import Result
 from penhin.tools.catalog import ToolCatalog
-from penhin.tools.execution import ApprovalFlow, PermissionPolicy, ToolExecutor, run_tool
-from penhin.tools.types import ToolCategory, ToolOutcome, ToolSpec
+from penhin.tools.execution import ApprovalFlow, PermissionPolicy, run_tool
+from penhin.tools.catalog import ToolCategory, ToolSpec
 
 
 def test_default_session_catalog_hides_and_rejects_retired_model_tools(tmp_path, monkeypatch):
@@ -14,33 +15,26 @@ def test_default_session_catalog_hides_and_rejects_retired_model_tools(tmp_path,
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
     runtime = plugin_runtime_for_session(cwd=tmp_path)
     policy, approval = runtime_permission_setup("full-access")
-    context = RunContext(messages=[], policy=policy, approval=approval, plugin_runtime=runtime)
+    context = Session(messages=[], policy=policy, approval=approval)
 
-    class Provider:
-        max_tokens = 50
-
-        def call_with_retry(self, **kwargs):
-            self.request = kwargs
-            return object()
-
-    provider = Provider()
+    provider = ScriptedProvider(
+        [call("compact"), call("plan")], [{"type": "text", "text": "done"}],
+    )
+    with_runner = AgentRunner(context, provider, plugins=runtime)
     try:
-        call_llm(context, provider, runtime.catalog())
-        assert {tool["name"] for tool in provider.request["tools"]} == {"read", "edit", "bash", "ask_user"}
-        response = type("Response", (), {"content": [
-            {"type": "tool_use", "id": "retired", "name": "compact", "input": {}},
-            {"type": "tool_use", "id": "plan", "name": "plan", "input": {}},
-        ]})()
-        results = execute_tool_uses(context, response, runtime.catalog())
+        with_runner.run()
+        assert {tool["name"] for tool in provider.requests[0]["tools"]} == {"read", "edit", "bash", "ask_user"}
+        results = next(message["content"] for message in context.messages
+                       if isinstance(message["content"], list) and message["content"][0]["type"] == "tool_result")
         assert json.loads(results[0]["content"])["meta"]["code"] == "unknown_tool"
         assert json.loads(results[1]["content"])["meta"]["code"] == "unknown_tool"
         assert not context.planning.active
     finally:
-        runtime.close()
+        with_runner.close()
 
 
-def echo(value: str) -> ToolOutcome:
-    return ToolOutcome(Result.success(value))
+def echo(value: str) -> Result:
+    return Result.success(value)
 
 
 def test_injected_catalog_limits_execution_to_its_own_specs() -> None:
@@ -61,7 +55,6 @@ def test_injected_catalog_limits_execution_to_its_own_specs() -> None:
     assert result.result.ok is True
     assert result.result.message == "hello"
     assert absent_builtin.result.meta["code"] == "unknown_tool"
-    assert ToolExecutor(catalog).execute("plugin_echo", {"value": "executor"}, policy).result.message == "executor"
 
 
 def test_agent_schema_and_tool_calls_share_an_injected_catalog() -> None:
@@ -74,27 +67,17 @@ def test_agent_schema_and_tool_calls_share_an_injected_catalog() -> None:
             handler=echo,
         ),
     ])
-    context = RunContext(
+    context = Session(
         messages=[],
         policy=PermissionPolicy(allow={"plugin_echo"}),
         approval=ApprovalFlow.preapproved(set()),
     )
-    response = type("Response", (), {"content": [{"type": "tool_use", "id": "echo-1", "name": "plugin_echo", "input": {"value": "ok"}}]})()
-
-    results = execute_tool_uses(context, response, catalog)
-
+    model = ScriptedProvider([call("plugin_echo", value="ok")], [{"type": "text", "text": "done"}])
+    AgentRunner(context, model, catalog=catalog).run()
+    results = next(message["content"] for message in context.messages
+                   if isinstance(message["content"], list) and message["content"][0]["type"] == "tool_result")
     assert '"message": "ok"' in results[0]["content"]
-
-    class Runtime:
-        max_tokens = 50
-
-        def call_with_retry(self, **kwargs):
-            self.kwargs = kwargs
-            return object()
-
-    runtime = Runtime()
-    call_llm(context, runtime, catalog)
-    assert [tool["name"] for tool in runtime.kwargs["tools"]] == ["plugin_echo"]
+    assert all([tool["name"] for tool in request["tools"]] == ["plugin_echo"] for request in model.requests)
 
 
 def test_retired_tools_are_unavailable_even_through_default_execution():

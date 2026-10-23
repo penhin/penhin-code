@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import time
+
+from .models import OAuthCredential
+from .providers import provider_auth
 
 from .models import Credential, ResolvedAuth
 from .resolver import AuthResolver, auth_resolver
@@ -23,7 +27,18 @@ class AuthService:
         return self._resolver or auth_resolver(self._store)
 
     def resolve(self, provider: str) -> ResolvedAuth | None:
-        return self.resolver.resolve(provider)
+        resolved = self.resolver.resolve(provider)
+        if resolved is None:
+            return None
+        credential = resolved.credential
+        if isinstance(credential, OAuthCredential) and credential.expires_at <= int(time.time()) + 60:
+            credential = self.store.modify(provider, lambda current:
+                provider_auth(provider).refresh(current)
+                if isinstance(current, OAuthCredential) and current.expires_at <= int(time.time()) + 60 else None)
+            if not isinstance(credential, OAuthCredential):
+                from penhin.auth.models import AuthenticationRequired
+                raise AuthenticationRequired(f"OAuth credential for {provider} could not be refreshed")
+        return ResolvedAuth(provider, credential, resolved.source, resolved.backend)
 
     def status(self, provider: str) -> dict[str, object]:
         return self.resolver.status(provider)

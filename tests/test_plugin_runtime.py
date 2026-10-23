@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import pytest
 
-from penhin.agent.context import RunContext
+from penhin.agent.session import Session
 from penhin.cli.commands.plugins import handle_plugin_command
 from penhin.plugins.manager import PluginManager
 from penhin.plugins.runtime import PluginRegistration, PluginRuntime
@@ -12,7 +12,7 @@ from penhin.plugins.service import LocalPluginLoader
 from penhin.result import Result
 from penhin.tools.catalog import ToolCatalog
 from penhin.tools.execution import ApprovalFlow, PermissionPolicy
-from penhin.tools.types import ToolCategory, ToolSpec
+from penhin.tools.catalog import ToolCategory, ToolSpec
 
 
 def tool(name: str) -> ToolSpec:
@@ -165,13 +165,13 @@ def test_local_loader_validates_without_starting_host_then_starts_on_activation(
 def test_session_commands_change_the_runtime_catalog_without_changing_config() -> None:
     runtime = PluginRuntime(ToolCatalog([tool("read")]), [PluginRegistration("weather", "fixture")], Loader())
     runtime.discover()
-    context = RunContext([], PermissionPolicy(set()), ApprovalFlow.require_confirmation(set()), plugin_runtime=runtime)
+    context = Session([], PermissionPolicy(set()), ApprovalFlow.require_confirmation(set()))
 
     with patch("penhin.cli.commands.plugins.ui.print_info"):
-        handle_plugin_command(["activate", "weather"], context)
+        handle_plugin_command(["activate", "weather"], context, runtime=runtime)
         assert runtime.catalog().names() == {"read", "weather__lookup"}
         assert "weather__lookup" in context.policy.allow
-        handle_plugin_command(["deactivate", "weather"], context)
+        handle_plugin_command(["deactivate", "weather"], context, runtime=runtime)
 
     assert runtime.catalog().names() == {"read"}
 
@@ -278,9 +278,9 @@ def test_reload_publishes_a_new_complete_generation_only_after_replacement() -> 
 
 def test_reload_command_delegates_to_runtime() -> None:
     runtime = PluginRuntime.from_manager(ToolCatalog([]), MemoryManager({}), ReloadLoader())
-    context = RunContext([], PermissionPolicy(set()), ApprovalFlow.require_confirmation(set()), plugin_runtime=runtime)
+    context = Session([], PermissionPolicy(set()), ApprovalFlow.require_confirmation(set()))
     with patch("penhin.cli.commands.plugins.ui.print_json") as printed:
-        handle_plugin_command(["reload"], context)
+        handle_plugin_command(["reload"], context, runtime=runtime)
     assert printed.called
 
 
@@ -332,7 +332,7 @@ def test_add_command_installs_authorizes_reloads_and_activates(tmp_path: Path) -
     runtime.reload.return_value = Result.success()
     runtime.activate.return_value = Result.success()
     runtime.catalog.return_value = ToolCatalog([])
-    context = RunContext([], PermissionPolicy(set()), ApprovalFlow.require_confirmation(set()), plugin_runtime=runtime)
+    context = Session([], PermissionPolicy(set()), ApprovalFlow.require_confirmation(set()))
     with (
         patch("penhin.cli.commands.plugins.manager", return_value=service),
         patch("penhin.cli.commands.plugins.install_plugin_artifact", return_value=receipt),
@@ -341,7 +341,7 @@ def test_add_command_installs_authorizes_reloads_and_activates(tmp_path: Path) -
         patch("penhin.cli.commands.plugins.update_project_lock"),
         patch("penhin.cli.commands.plugins.ui.print_info"),
     ):
-        handle_plugin_command(["add", "weather", "https://example/weather"], context)
+        handle_plugin_command(["add", "weather", "https://example/weather"], context, runtime=runtime)
 
     assert service.authorization_for("weather", str(installed), "digest", ["weather"]) == "approved"
     runtime.reload.assert_called_once_with()

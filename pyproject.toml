@@ -36,11 +36,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
-postgres = ["psycopg[binary]>=3.2.0"]
 
 [project.scripts]
 penhin = "penhin.cli.main:main"
-penhin-eval = "penhin.evaluation.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/penhin/penhin-code"
@@ -53,14 +51,3 @@ include = ["penhin*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-
-[tool.setuptools.package-data]
-"penhin.evaluation" = [
-  "suites/**/*.yaml",
-  "suites/**/fixtures/**/*.py",
-  "suites/**/fixtures/**/*.md",
-  "suites/**/fixtures/**/*.js",
-  "suites/**/fixtures/**/*.json",
-  "suites/**/fixtures/**/*.go",
-  "suites/**/fixtures/**/go.mod",
-]

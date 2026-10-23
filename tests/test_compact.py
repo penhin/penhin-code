@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from unittest.mock import patch
 
 import pytest
 
@@ -15,7 +14,8 @@ from penhin.agent.compaction import (
     prepare_compaction,
     select_compaction_context,
 )
-from penhin.agent.context import RunContext
+from penhin.agent.session import Session
+from penhin.agent.context import compact_session
 from penhin.tools.execution import ApprovalFlow, PermissionPolicy
 from tests.helpers import ToolUseBlock
 
@@ -258,22 +258,15 @@ def test_final_summary_rejects_output_over_dynamic_budget() -> None:
         )
 
 
-def test_forced_compaction_failure_emits_observer_event(monkeypatch) -> None:
-    context = RunContext(
+def test_forced_compaction_failure_preserves_history():
+    context = Session(
         messages=[{"role": "user", "content": "important history"}],
-        policy=PermissionPolicy(allow=set(), deny=set()),
-        approval=ApprovalFlow.require_confirmation(set()),
+        policy=PermissionPolicy(allow=set()), approval=ApprovalFlow(),
     )
-    monkeypatch.setattr("penhin.runtime.runtime_manager.current", lambda: SummaryRuntime("not json"))
-
-    with patch("penhin.evaluation.observer.emit") as emit:
-        with pytest.raises(CompactionError):
-            context.force_auto_compact("preserve details")
-
-    failed = next(call for call in emit.call_args_list if call.args[0] == "context_compaction_failed")
-    assert failed.kwargs["mode"] == "forced"
-    assert failed.kwargs["has_hint"] is True
-    assert failed.kwargs["duration_ms"] >= 0
+    with pytest.raises(CompactionError):
+        compact_session(context, SummaryRuntime("not json"), force=True, hint="preserve details")
+    assert context.messages == [{"role": "user", "content": "important history"}]
+    assert context.revision == 0
 
 
 def test_prepare_compaction_recursively_merges_chunk_summaries() -> None:
@@ -432,15 +425,15 @@ def test_auto_compact_failure_does_not_append_session_event(monkeypatch, tmp_pat
     def fail_compaction(*args, **kwargs):
         raise CompactionError("offline")
 
-    run_context = RunContext(
+    run_context = Session(
         messages=[{"role": "user", "content": "x" * 5_000}],
         policy=PermissionPolicy(allow=set(), deny=set()),
         approval=ApprovalFlow.require_confirmation(set()),
         session_manager=session,
     )
-    monkeypatch.setattr("penhin.agent.context.prepare_compaction", fail_compaction)
+    monkeypatch.setattr("penhin.agent.compaction.prepare_compaction", fail_compaction)
 
-    assert run_context.auto_compact_if_needed(1_000, 200) is False
+    assert compact_session(run_context, type("Model", (), {"context_window": 1_000, "compaction_reserve_tokens": 200})()) is False
     assert run_context.messages == [{"role": "user", "content": "x" * 5_000}]
     assert SessionManager.open(session.path).branch_entries() == []
 

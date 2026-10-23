@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from prompt_toolkit.completion import Completer, FuzzyCompleter, WordCompleter
 
-from penhin.agent.context import RunContext
+from penhin.agent.session import Session
 from penhin.cli import ui
 from penhin.plugins.contributions import PluginContributions
 from penhin.result import Result
@@ -13,7 +13,7 @@ from .permissions import COMMANDS as PERMISSION_COMMANDS
 from .runtime import COMMANDS as RUNTIME_COMMANDS
 from .session import COMMANDS as SESSION_COMMANDS
 from .types import CommandSpec
-from .workspace import COMMANDS as WORKSPACE_COMMANDS
+from .workspace import handle_workspace_command
 from .plugins import handle_plugin_command
 
 
@@ -24,15 +24,20 @@ class CommandRouter:
         self,
         commands: tuple[CommandSpec, ...] | None = None,
         contributions: PluginContributions | None = None,
+        plugins=None,
     ):
+        self.plugins = plugins
         registered = commands or (
-            *WORKSPACE_COMMANDS,
+            CommandSpec("/workspace", "Show workspace summary",
+                        lambda args, context: handle_workspace_command(args, context, catalog=self.plugins.catalog())
+                        if self.plugins is not None else handle_workspace_command(args, context)),
             *PERMISSION_COMMANDS,
             CommandSpec("/help", "Show local commands", self._help),
             *RUNTIME_COMMANDS,
             *AUTH_COMMANDS,
             *SESSION_COMMANDS,
-            CommandSpec("/plugin", "Manage and activate plugins for this session", handle_plugin_command),
+            CommandSpec("/plugin", "Manage and activate plugins for this session",
+                        lambda args, context: handle_plugin_command(args, context, runtime=self.plugins)),
         )
         if contributions is not None:
             existing_names = {command.name for command in registered}
@@ -55,9 +60,8 @@ class CommandRouter:
     def command_description(self, name: str) -> str:
         return self._commands[name].description
 
-    @staticmethod
-    def _active_skills(context: RunContext | None):
-        runtime = context.plugin_runtime if context is not None else None
+    def _active_skills(self, context: Session | None):
+        runtime = self.plugins
         skills = {}
         if runtime is not None:
             for name in runtime.active():
@@ -66,13 +70,13 @@ class CommandRouter:
                     skills.update(generation.contributions.skills)
         return skills
 
-    def skill_descriptions(self, context: RunContext | None = None) -> dict[str, str]:
+    def skill_descriptions(self, context: Session | None = None) -> dict[str, str]:
         return {
             **load_skill.list_skills(),
             **{name: skill.description for name, skill in self._active_skills(context).items()},
         }
 
-    def skill_prompt(self, text: str, context: RunContext | None = None) -> Result | None:
+    def skill_prompt(self, text: str, context: Session | None = None) -> Result | None:
         if not text.startswith("/skill:"):
             return None
         command = text.split(maxsplit=1)[0]
@@ -83,7 +87,7 @@ class CommandRouter:
             return loaded
         return Result.success(f"Use the following skill for this request.\n\n{text}\n\n{loaded.message}")
 
-    def dispatch(self, text: str, context: RunContext | None = None) -> bool:
+    def dispatch(self, text: str, context: Session | None = None) -> bool:
         if not text.startswith("/"):
             return False
         command_name, *args = text.split()
@@ -94,13 +98,13 @@ class CommandRouter:
         command.handler(args, context)
         return True
 
-    def _help(self, _args: list[str], _context: RunContext | None = None) -> None:
+    def _help(self, _args: list[str], _context: Session | None = None) -> None:
         for command in self._commands.values():
             ui.print_info(f"{command.name} {command.description}")
 
 
 class LocalCommandCompleter(Completer):
-    def __init__(self, router: CommandRouter, context: RunContext | None = None):
+    def __init__(self, router: CommandRouter, context: Session | None = None):
         self._router = router
         self._context = context
 
@@ -134,15 +138,15 @@ class LocalCommandCompleter(Completer):
 _router = CommandRouter()
 
 
-def handle_local_command(text: str, context: RunContext | None = None) -> bool:
+def handle_local_command(text: str, context: Session | None = None) -> bool:
     return _router.dispatch(text, context)
 
 
-def setup_command_completion(context: RunContext | None = None) -> LocalCommandCompleter:
+def setup_command_completion(context: Session | None = None) -> LocalCommandCompleter:
     return LocalCommandCompleter(_router, context)
 
 
-def resolve_skill_prompt(text: str, context: RunContext | None = None) -> Result | None:
+def resolve_skill_prompt(text: str, context: Session | None = None) -> Result | None:
     return _router.skill_prompt(text, context)
 
 

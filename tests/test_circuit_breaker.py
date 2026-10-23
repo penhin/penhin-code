@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.runtime import manager as runtime
+from penhin.runtime import client as runtime
 from penhin.runtime import settings as runtime_settings
 from penhin.runtime.retry import CircuitBreaker, CircuitBreakerOpen
 from penhin.providers.protocols import LLMResponse, LLMUsage
@@ -59,7 +59,7 @@ def test_runtime_reuses_only_its_opaque_provider_continuation() -> None:
         LLMResponse([], "end_turn", LLMUsage(), continuation={"provider_private": "first"}),
         LLMResponse([], "end_turn", LLMUsage(), continuation={"provider_private": "second"}),
     ])
-    active = runtime.Runtime(provider=provider, model="test", provider_id="provider")
+    active = runtime.ModelClient(provider=provider, model="test", provider_id="provider")
 
     active.call_with_retry(system="s", messages=[])
     active.call_with_retry(system="s", messages=[])
@@ -148,7 +148,7 @@ def test_circuit_breaker_snapshot_includes_retry_after() -> None:
 def test_runtime_counts_only_final_retry_failure() -> None:
     breaker = CircuitBreaker(failure_threshold=2, recovery_timeout=10)
     provider = FakeProvider([RuntimeError("first"), RuntimeError("second")])
-    llm_runtime = runtime.Runtime(
+    llm_runtime = runtime.ModelClient(
         provider=provider,
         model="test-model",
         retry_delays=(0,),
@@ -171,7 +171,7 @@ def test_runtime_open_circuit_skips_client_call() -> None:
     breaker = CircuitBreaker(failure_threshold=1, recovery_timeout=10)
     breaker.record_failure()
     provider = FakeProvider(["ok"])
-    llm_runtime = runtime.Runtime(
+    llm_runtime = runtime.ModelClient(
         provider=provider,
         model="test-model",
         retry_delays=(),
@@ -192,7 +192,7 @@ def test_runtime_compact_breaker_is_independent_from_main_breaker() -> None:
     main_breaker = CircuitBreaker(failure_threshold=2, recovery_timeout=10)
     compact_breaker = CircuitBreaker(failure_threshold=1, recovery_timeout=10)
     provider = FakeProvider([RuntimeError("compact failed")])
-    llm_runtime = runtime.Runtime(
+    llm_runtime = runtime.ModelClient(
         provider=provider,
         model="test-model",
         retry_delays=(),
@@ -216,7 +216,7 @@ def test_runtime_compact_breaker_is_independent_from_main_breaker() -> None:
 def test_runtime_streams_text_deltas_and_returns_final_message() -> None:
     final_message = object()
     provider = FakeProvider([FakeStreamOutcome(["hel", "lo"], final_message)])
-    llm_runtime = runtime.Runtime(
+    llm_runtime = runtime.ModelClient(
         provider=provider,
         model="test-model",
         retry_delays=(),
@@ -273,3 +273,17 @@ def test_build_compact_circuit_breaker_from_env_uses_config_values() -> None:
     assert breaker.failure_threshold == 4
     assert breaker.recovery_timeout == 90
     assert breaker.success_threshold == 2
+
+
+def test_compaction_has_a_separate_provider_continuation():
+    provider = FakeProvider([
+        LLMResponse([], 'end_turn', LLMUsage(), continuation='main'),
+        LLMResponse([{'type': 'text', 'text': 'summary'}], 'end_turn', LLMUsage(), continuation='summary'),
+        LLMResponse([], 'end_turn', LLMUsage(), continuation='continued'),
+    ])
+    client = runtime.ModelClient(provider=provider, model='test')
+    client.call_with_retry(system='main', messages=[])
+    assert client.call_compact_once('summarize', 'history') == 'summary'
+    assert client.continuation == 'main'
+    client.call_with_retry(system='main', messages=[])
+    assert [request.continuation for request in provider.requests] == [None, None, 'main']

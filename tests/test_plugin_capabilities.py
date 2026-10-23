@@ -29,10 +29,15 @@ def test_credentials_are_handles_and_never_raw_values() -> None:
     assert "raw-secret-value" not in result.message
 
 
-def test_capability_events_are_emitted_for_allowed_and_blocked_calls(monkeypatch) -> None:
-    events = []
-    monkeypatch.setattr("penhin.evaluation.observer.emit", lambda name, **data: events.append((name, data)))
+def test_capability_audit_and_logs_include_allowed_and_blocked_calls(caplog) -> None:
+    import logging
     instance = broker({"state"}, {"state"})
-    instance.request("state", "get", {"key": "a"})
-    instance.request("network.fetch", "get", {"url": "https://example.test"})
-    assert [event[1]["status"] for event in events] == ["allowed", "blocked"]
+    with caplog.at_level(logging.INFO, logger="penhin.plugins"):
+        instance.request("state", "get", {"key": "a"})
+        instance.request("network.fetch", "get", {"url": "https://example.test"})
+    assert [entry["capability"] for entry in instance.audit] == ["state", "network.fetch"]
+    assert "blocked" not in instance.audit[0]
+    assert instance.audit[1]["blocked"] == "undeclared_capability"
+    assert "status=allowed" in caplog.messages[0]
+    assert "status=blocked" in caplog.messages[1]
+    assert "example.test" not in caplog.text

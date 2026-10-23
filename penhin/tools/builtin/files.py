@@ -6,22 +6,20 @@ from pathlib import Path
 
 from penhin.infrastructure.atomic_io import atomic_write_text
 from penhin.result import Result
-from penhin.orchestration.permissions import write_is_allowed
 from penhin.tools.output_budget import MAX_TOOL_OUTPUT_LINES, bound_text
 
-from .cache import file_signature, file_validator, tool_result_cache, tree_signature, tree_validator
-from .workspace import WORKDIR, is_ignored_path, iter_workspace_files
+from .cache import file_signature, file_validator, tree_signature, tree_validator
+from .workspace import is_ignored_path, iter_workspace_files
+from penhin.tools.workspace import workspace_root, current_workspace
 
 
 FILE_LOCK = threading.RLock()
-READ_SNAPSHOTS: dict[str, tuple[Path, list[str], int]] = {}
-READ_SNAPSHOTS_LOCK = threading.RLock()
 
 
 def safe_path(path: str) -> Path:
-    resolved = (WORKDIR / path).resolve()
+    resolved = (workspace_root() / path).resolve()
 
-    if not resolved.is_relative_to(WORKDIR):
+    if not resolved.is_relative_to(workspace_root()):
         raise ValueError(f"Path escapes workspace: {path}")
 
     if is_ignored_path(resolved):
@@ -32,16 +30,16 @@ def safe_path(path: str) -> Path:
 
 def _read_snapshot(file_path: Path, snapshot_id: str | None) -> tuple[str, list[str], int]:
     if snapshot_id is not None:
-        with READ_SNAPSHOTS_LOCK:
-            snapshot = READ_SNAPSHOTS.get(snapshot_id)
+        with current_workspace().snapshot_lock:
+            snapshot = current_workspace().snapshots.get(snapshot_id)
         if snapshot is None or snapshot[0] != file_path:
             raise ValueError("Read snapshot is unavailable for this path")
         return snapshot_id, snapshot[1], snapshot[2]
     raw = file_path.read_bytes()
     identifier = hashlib.sha256(str(file_path).encode("utf-8") + b"\0" + raw).hexdigest()[:24]
     lines = raw.decode("utf-8").splitlines()
-    with READ_SNAPSHOTS_LOCK:
-        READ_SNAPSHOTS[identifier] = (file_path, lines, len(raw))
+    with current_workspace().snapshot_lock:
+        current_workspace().snapshots[identifier] = (file_path, lines, len(raw))
     return identifier, lines, len(raw)
 
 
@@ -70,7 +68,7 @@ def run_read(
         if pattern is not None:
             return Result.failure("A filename pattern requires a directory path.", code="invalid_tool_input")
         key = ("read", str(file_path), limit, line_numbers, offset, snapshot_id)
-        cached = tool_result_cache.get(key)
+        cached = current_workspace().cache.get(key)
         if cached is not None:
             return cached
 
@@ -106,7 +104,7 @@ def run_read(
             original_bytes=original_bytes,
             original_lines=total_lines,
         )
-        return tool_result_cache.set(
+        return current_workspace().cache.set(
             key,
             result,
             description=f"read {path}",
@@ -124,7 +122,7 @@ def _read_directory(path: str, limit: int | None, offset: int, pattern: str | No
         files = (file for file in root.glob(pattern) if file.is_file() and not is_ignored_path(file))
     else:
         files = iter_workspace_files(root)
-    paths = sorted(str(file.relative_to(WORKDIR)) for file in files)
+    paths = sorted(str(file.relative_to(workspace_root())) for file in files)
     page_size = MAX_TOOL_OUTPUT_LINES if limit is None else min(limit, MAX_TOOL_OUTPUT_LINES)
     page = paths[offset - 1:offset - 1 + page_size]
     bounded = bound_text("\n".join(page))
@@ -147,8 +145,6 @@ def run_edit(path: str | None = None, old: str | None = None, new: str | None = 
     if path is None or old is None or new is None:
         return Result.failure("Provide edits or path/old/new", code="invalid_tool_input")
     try:
-        if not write_is_allowed():
-            return Result.failure("Error: edits are disabled for this agent worktree", code="readonly_workspace")
         file_path = safe_path(path)
         with FILE_LOCK:
             text = file_path.read_text(encoding="utf-8")
@@ -162,7 +158,7 @@ def run_edit(path: str | None = None, old: str | None = None, new: str | None = 
             updated = text.replace(old, new, 1)
             atomic_write_text(file_path, updated)
 
-        tool_result_cache.clear()
+        current_workspace().cache.clear()
         return Result.success(f"Edited {path}", data={"path": path, "replacements": 1})
     except Exception as error:
         return Result.failure(f"Error: {error}", code="edit_error")
@@ -170,8 +166,6 @@ def run_edit(path: str | None = None, old: str | None = None, new: str | None = 
 
 def run_edit_batch(edits: list[dict[str, str]]) -> Result:
     """Apply exact replacements only when every cited read snapshot is current."""
-    if not write_is_allowed():
-        return Result.failure("Error: writes are disabled for this agent worktree", code="readonly_workspace")
     if not edits:
         return Result.failure("Error: edits are required", code="invalid_edit_batch")
     try:
@@ -202,12 +196,12 @@ def run_edit_batch(edits: list[dict[str, str]]) -> Result:
                 for file_path in written:
                     atomic_write_text(file_path, prepared[file_path][0])
                 raise
-        tool_result_cache.clear()
+        current_workspace().cache.clear()
         return Result.success(
             f"Applied {len(edits)} edits across {len(prepared)} files",
             data={
                 "base_snapshots": bases,
-                "change_set": [{"path": str(path.relative_to(WORKDIR)), "replacements": sum(1 for edit in edits if safe_path(edit["path"]) == path)} for path in prepared],
+                "change_set": [{"path": str(path.relative_to(workspace_root())), "replacements": sum(1 for edit in edits if safe_path(edit["path"]) == path)} for path in prepared],
             },
         )
     except Exception as error:
@@ -247,7 +241,7 @@ def _search(query: str, path: str = ".", limit: int | None = None, timeout: int 
             return Result.failure("Error: limit cannot be negative", code="invalid_limit")
         file_path = safe_path(path)
         key = ("search", str(file_path), query, limit, timeout)
-        cached = tool_result_cache.get(key)
+        cached = current_workspace().cache.get(key)
         if cached is not None:
             return cached
 
@@ -258,15 +252,15 @@ def _search(query: str, path: str = ".", limit: int | None = None, timeout: int 
             )
 
         def signature_factory():
-            return tree_signature(iter_workspace_files(file_path), WORKDIR)
+            return tree_signature(iter_workspace_files(file_path), workspace_root())
 
-        signature = tree_signature(all_files, WORKDIR)
+        signature = tree_signature(all_files, workspace_root())
         results: list[str] = []
         result_limit = min(limit, MAX_TOOL_OUTPUT_LINES) if limit is not None else MAX_TOOL_OUTPUT_LINES
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=min(os.cpu_count() or 1, 8)
         ) as executor:
-            futures = {executor.submit(_search_file, query, f, WORKDIR, result_limit): f for f in all_files}
+            futures = {executor.submit(_search_file, query, f, workspace_root(), result_limit): f for f in all_files}
             try:
                 for future in concurrent.futures.as_completed(futures, timeout=timeout):
                     matches = future.result()
@@ -288,7 +282,7 @@ def _search(query: str, path: str = ".", limit: int | None = None, timeout: int 
             truncated=bounded.truncated or limit_reached,
             limit_reached=limit_reached,
         )
-        return tool_result_cache.set(
+        return current_workspace().cache.set(
             key,
             result,
             description=f"search {path} for {query!r}",

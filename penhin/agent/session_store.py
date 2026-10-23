@@ -201,11 +201,6 @@ def normalize_session_ref(session_ref: str) -> str:
 class SessionStore:
     def __init__(self, session_dir: Path):
         self.session_dir = session_dir
-        self._managers: dict[Path, SessionManager] = {}
-
-    def _remember(self, manager: SessionManager) -> SessionManager:
-        self._managers[manager.path.resolve()] = manager
-        return manager
 
     def _validate_path(self, path: Path) -> Path:
         resolved = path.resolve()
@@ -222,20 +217,14 @@ class SessionStore:
         *,
         parent_session: str | None = None,
     ) -> SessionManager:
-        return self._remember(
-            SessionManager.create(
-                self.session_dir,
-                [serialize_value(message) for message in messages or []],
-                parent_session=parent_session,
-            )
+        return SessionManager.create(
+            self.session_dir,
+            [serialize_value(message) for message in messages or []],
+            parent_session=parent_session,
         )
 
     def open(self, path: Path) -> SessionManager:
-        resolved = self._validate_path(path)
-        manager = self._managers.get(resolved)
-        if manager is None:
-            manager = self._remember(SessionManager.open(path))
-        return manager
+        return SessionManager.open(self._validate_path(path))
 
     def resume(self, session_ref: Path | str | None = None) -> SessionManager:
         path = self.latest() if session_ref is None else self.resolve(str(session_ref))

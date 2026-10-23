@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -36,7 +36,7 @@ class PluginCapabilityBroker:
         if permission in self.policy.deny or (permission not in self.policy.allow and capability not in self.policy.allow):
             return self._blocked(capability, operation, "capability_not_allowed")
         self.audit.append({"plugin": self.plugin_id, "capability": capability, "operation": operation})
-        self._emit(capability, operation, "allowed")
+        self._log(capability, operation, "allowed")
         if capability == "workspace.read" and operation == "read":
             return run_read(str(payload.get("path", "")), payload.get("limit"))
         if capability == "network.fetch" and operation == "get":
@@ -52,12 +52,14 @@ class PluginCapabilityBroker:
 
     def _blocked(self, capability: str, operation: str, code: str) -> Result:
         self.audit.append({"plugin": self.plugin_id, "capability": capability, "operation": operation, "blocked": code})
-        self._emit(capability, operation, "blocked", code)
+        self._log(capability, operation, "blocked", code)
         return Result.failure(f"Plugin capability blocked: {capability}", code=code)
 
-    def _emit(self, capability: str, operation: str, status: str, code: str = "") -> None:
-        from penhin.evaluation.observer import emit
-        emit("plugin_capability", plugin=self.plugin_id, capability=capability, operation=operation, status=status, code=code)
+    def _log(self, capability: str, operation: str, status: str, code: str = "") -> None:
+        logging.getLogger("penhin.plugins").info(
+            "[capability] plugin=%s capability=%s operation=%s status=%s code=%s",
+            self.plugin_id, capability, operation, status, code,
+        )
 
     def _fetch(self, url: str) -> Result:
         if not url.startswith(("https://", "http://")):

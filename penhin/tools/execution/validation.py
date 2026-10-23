@@ -3,7 +3,7 @@ from __future__ import annotations
 from penhin.result import Result
 from penhin.tools.catalog import ToolCatalog
 from penhin.tools.registry import DEFAULT_TOOL_CATALOG
-from penhin.tools.types import ToolInput
+from penhin.tools.catalog import ToolInput
 
 
 TYPE_CHECKS = {

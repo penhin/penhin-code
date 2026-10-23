@@ -3,7 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin.agent.context import RunContext
+from penhin.agent.session import Session
 from penhin.permissions import (
     InvalidTransitionError,
     PermissionMode,
@@ -32,7 +32,7 @@ def test_normalize_permission_mode_rejects_unknown_mode() -> None:
 
 
 def test_transition_between_parent_modes() -> None:
-    ctx = RunContext(messages=[], policy=PermissionPolicy(allow=set()), approval=None)
+    ctx = Session(messages=[], policy=PermissionPolicy(allow=set()), approval=None)
 
     assert transition_mode(PermissionMode.DEFAULT, PermissionMode.AUTO_REVIEW, ctx) == PermissionMode.AUTO_REVIEW
     assert transition_mode(PermissionMode.AUTO_REVIEW, PermissionMode.FULL_ACCESS, ctx) == PermissionMode.FULL_ACCESS
@@ -40,7 +40,7 @@ def test_transition_between_parent_modes() -> None:
 
 
 def test_transition_same_mode_is_noop() -> None:
-    ctx = RunContext(messages=[], policy=PermissionPolicy(allow=set()), approval=None)
+    ctx = Session(messages=[], policy=PermissionPolicy(allow=set()), approval=None)
 
     result = transition_mode(PermissionMode.DEFAULT, PermissionMode.DEFAULT, ctx)
 

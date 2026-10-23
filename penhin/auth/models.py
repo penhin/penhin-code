@@ -64,3 +64,7 @@ def credential_from_dict(value: object) -> Credential:
             scope=value.get("scope"),
         )
     raise ValueError("unknown credential type")
+
+
+class AuthenticationRequired(RuntimeError):
+    pass

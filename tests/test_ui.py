@@ -1,3 +1,4 @@
+from penhin.cli.tool_preview import MAX_TOOL_CARD_CHARS
 import pytest
 from collections import deque
 from types import SimpleNamespace
@@ -98,7 +99,7 @@ def test_tool_call_card_redacts_sensitive_input_and_bounds_oversized_values() ->
 
     assert "do-not-show" not in card.content
     assert "<redacted>" in card.content
-    assert len(card.content) <= ui.MAX_TOOL_CARD_CHARS
+    assert len(card.content) <= MAX_TOOL_CARD_CHARS
     assert card.content.endswith("…")
 
 

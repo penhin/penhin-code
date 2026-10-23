@@ -1,4 +1,5 @@
 import sys
+import os
 import tempfile
 import contextlib
 
@@ -11,7 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from penhin.cli import main as main_module
 from penhin.agent import session_store
-from penhin.agent import loop as loop_module
 
 
 def test_parse_session_args() -> None:
@@ -41,8 +41,9 @@ def test_interactive_skill_submission_loads_content_on_the_agent_queue(tmp_path,
     completed, rejected = Event(), Event()
     received = []
 
-    def run_agent(context):
-        received.append(context.messages[-1]["content"])
+    def run_agent(runner, prompt, **kwargs):
+        runner.session.add_user_message(prompt)
+        received.append(runner.session.messages[-1]["content"])
         completed.set()
 
     class Terminal:
@@ -64,13 +65,11 @@ def test_interactive_skill_submission_loads_content_on_the_agent_queue(tmp_path,
     monkeypatch.setattr(main_module.runtime_manager, "available", lambda: False)
     monkeypatch.setattr(main_module.runtime_manager, "configured_provider", lambda: "test")
     monkeypatch.setattr(main_module, "get_permission_mode", lambda: "default")
-    monkeypatch.setattr(main_module, "resolve_envelope", lambda *args: None)
     monkeypatch.setattr(main_module, "plugin_runtime_for_session", lambda: SimpleNamespace(
         catalog=lambda: DEFAULT_TOOL_CATALOG, active=lambda: (), close=lambda: None,
     ))
     monkeypatch.setattr(main_module, "workspace_info", lambda *args: {})
-    monkeypatch.setattr(main_module, "agent_loop", run_agent)
-    monkeypatch.setattr(main_module, "handle_local_command", lambda *args: pytest.fail("skill routed to local commands"))
+    monkeypatch.setattr(main_module, "drive_runner", run_agent)
     monkeypatch.setattr(main_module, "print_error", lambda _: rejected.set())
     monkeypatch.setattr(main_module, "print_welcome", lambda **kwargs: None)
     monkeypatch.setattr(main_module, "print_user_message", lambda _: None)
@@ -190,18 +189,20 @@ def test_once_appends_to_the_selected_session(monkeypatch) -> None:
         manager = session_store.SessionStore(Path(tmpdir)).new([
             {"role": "user", "content": "earlier"},
         ])
-        monkeypatch.setattr(
-            loop_module,
-            "agent_loop",
-            lambda context: context.add_assistant_message("done"),
-        )
-
-        loop_module.run_once_prompt("continue", manager)
+        from penhin.agent.runner import AgentRunner
+        from penhin.agent.session import Session
+        from penhin.tools.execution import runtime_permission_setup
+        from tests.test_minimal_planning import ScriptedProvider
+        monkeypatch.setattr('penhin.agent.prompts.USER_PROMPT_PATH', Path(tmpdir) / 'AGENTS.md')
+        policy, approval = runtime_permission_setup('default')
+        session = Session(manager.build_context(), policy, approval, session_manager=manager)
+        runner = AgentRunner(session, ScriptedProvider([{'type': 'text', 'text': 'done'}]))
+        runner.run('continue')
 
         assert manager.build_context() == [
             {"role": "user", "content": "earlier"},
             {"role": "user", "content": "continue"},
-            {"role": "assistant", "content": "done"},
+            {"role": "assistant", "content": [{"type": "text", "text": "done"}]},
         ]
 
 
@@ -212,8 +213,11 @@ def test_print_session_list_marks_latest() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         try:
             store = session_store.SessionStore(Path(tmpdir))
-            store.new([{"role": "user", "content": "first"}])
+            first = store.new([{"role": "user", "content": "first"}])
             latest = store.new([{"role": "user", "content": "latest"}])
+            # The list orders by filesystem mtime; rapid writes can share one tick.
+            os.utime(first.path, (1_000, 1_000))
+            os.utime(latest.path, (2_000, 2_000))
             latest_id = session_store.session_id_from_path(latest.path)[:12]
             main_module.sessions = store
 
@@ -253,7 +257,7 @@ def test_session_inspect_counts_tool_results() -> None:
                 ],
             },
             {"role": "user", "content": "now summarize"},
-            {"role": "assistant", "content": "done"},
+            {"role": "assistant", "content": [{"type": "text", "text": "done"}]},
         ]
         manager = store.new(messages)
 

@@ -1,22 +1,29 @@
 """Access checks and entry point for governed tool execution."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
+import itertools
+import json
+import time
+import logging
 
 from penhin.result import Result
 from penhin.tools.catalog import ToolCatalog
 from penhin.tools.registry import DEFAULT_TOOL_CATALOG
-from penhin.tools.types import ToolInput
+from penhin.tools.catalog import ToolInput
 
-from .approval import ApprovalFlow, PermissionPolicy
+from .approval import ApprovalFlow, PermissionPolicy, default_approval_flow
+from .validation import validate_tool_input, unknown_tool_input_fields
+from .observability import log_tool_start, log_tool_done, log_tool_blocked
+
+_CALL_IDS = itertools.count(1)
 
 
 @dataclass
 class ToolRun:
     result: Result
     approval_required: bool = False
-    effects: list[dict[str, str]] = field(default_factory=list)
 
 
 def check_tool_access(tool_name: str, tool_input: ToolInput, policy: PermissionPolicy, approval: ApprovalFlow, catalog: ToolCatalog = DEFAULT_TOOL_CATALOG) -> ToolRun | None:
@@ -35,6 +42,40 @@ def check_tool_access(tool_name: str, tool_input: ToolInput, policy: PermissionP
 
 
 def run_tool(tool_name: str, tool_input: ToolInput, policy: PermissionPolicy, approval: ApprovalFlow = None, context: Any = None, catalog: ToolCatalog = DEFAULT_TOOL_CATALOG) -> ToolRun:
-    """ToolInvocation is the only execution seam."""
-    from .invocation import ToolInvocation
-    return ToolInvocation().invoke(tool_name, tool_input, policy, approval, context, catalog)
+    """Validate and authorize before invoking a handler or requesting session input."""
+    approval = approval or default_approval_flow(policy, catalog)
+    call_id, start = f"tool-{next(_CALL_IDS)}", time.perf_counter()
+    spec = catalog.get(tool_name)
+    if context is not None:
+        blocked = context.check_tool_access(tool_name, spec)
+        if blocked is not None:
+            return ToolRun(blocked)
+    access = check_tool_access(tool_name, tool_input, policy, approval, catalog)
+    if access is not None:
+        log_tool_blocked(call_id, tool_name, tool_input, access.result, (time.perf_counter() - start) * 1000,
+                         "approval_required" if access.approval_required else "blocked")
+        return access
+    invalid = validate_tool_input(tool_name, tool_input, catalog)
+    if invalid:
+        return ToolRun(invalid)
+    unknown = unknown_tool_input_fields(tool_name, tool_input, catalog)
+    if unknown:
+        logging.getLogger("penhin.tool_runtime").warning("[tool] unknown_input call_id=%s name=%s fields=%s", call_id, tool_name, json.dumps(unknown))
+    log_tool_start(call_id, tool_name, tool_input)
+    if tool_name == 'ask_user':
+        result = (context.ask_user(tool_input['questions']) if context is not None
+                  else Result.failure('No active session for questions.', code='missing_context'))
+    elif spec is None or spec.handler is None:
+        result = Result.failure(f"Unknown tool handler: {tool_name}", code="unknown_tool_handler")
+    else:
+        try:
+            result = spec.handler(**tool_input)
+        except TypeError as error:
+            result = Result.failure(f"Invalid input for {tool_name}: {error}", code="invalid_tool_input")
+        except Exception as error:
+            result = Result.failure(f"Tool {tool_name} failed: {error}", code="tool_error")
+        if not isinstance(result, Result):
+            result = Result.failure(f"Tool {tool_name} returned no Result", code="invalid_tool_result")
+    run = ToolRun(result)
+    log_tool_done(call_id, tool_name, run, (time.perf_counter() - start) * 1000)
+    return run

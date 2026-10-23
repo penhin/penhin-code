@@ -65,11 +65,13 @@ Penhin 默认创建新会话。使用 `penhin --resume <id>` 恢复指定会话�
 
 规划期间可通过 `read` 浏览目录、按文件名模式查找文件、搜索代码内容并读取文件，禁止执行修改和 shell 命令。目录结果支持分页，内容搜索超限时可缩小目录或关键词；这些操作沿用工作区边界及忽略规则。规划状态与权限模式独立，不能通过切换到 `full-access` 跳过方案选择。上下文仍会自动压缩，也可以使用 `/compact [提示]` 手动压缩；压缩不占用模型工具目录。任务进度管理工具和功能已移除，不再创建或更新任务、待办记录。
 
-启动时会扫描工作区 `skills/**/SKILL.md`，把每个 skill 的 `name`、`description`、`location` 放入 system prompt，模型按需通过 `read` 读取正文；不提供 `load_skill` 工具。新增或修改 skill 后重启可刷新自动发现的元信息，显式 `/skill:名称` 仍可加载当前内容。
+每次构建模型请求时扫描当前工作区 `skills/**/SKILL.md`，把每个 skill 的 `name`、`description`、`location` 放入 system prompt，模型按需通过 `read` 读取正文；不提供 `load_skill` 工具。新增或修改 skill 后下次模型请求即可刷新元信息，显式 `/skill:名称` 仍可加载当前内容。
 
-`edit` 支持携带 `read` 快照 ID 的多文件 `edits`，所有快照校验通过后才应用修改；旧的单文件精确替换输入仍可用。新文件通过 `bash` 创建，遵守同一权限及规划限制。编排器暂不接入模型目录，批准计划也不会启用编排工具。普通澄清取消后可随会话恢复，回答不授予实施或工具权限。能力归属及后续依赖见 [模型能力契约](docs/model-capabilities.md)。
+`edit` 支持携带 `read` 快照 ID 的多文件 `edits`，所有快照校验通过后才应用修改；旧的单文件精确替换输入仍可用。新文件通过 `bash` 创建，遵守同一权限及规划限制。当前聚焦单 Agent；多 Agent 编排实现已移除。普通澄清取消后可随会话恢复，回答不授予实施或工具权限。能力归属及后续依赖见 [模型能力契约](docs/model-capabilities.md)。
 
 ## 插件
+
+当前采用可信本地执行：启用插件意味着信任其代码及依赖，插件拥有宿主用户可用的系统访问权限。签名和摘要验证用于确认来源与完整性；broker 授权只约束经过 broker 的请求，不构成操作系统隔离。现阶段插件功能不以沙箱交付为前提，范围和后续依赖见[可信本地执行决策](docs/adr/0003-trusted-local-execution-before-sandboxing.md)。
 
 插件必须由用户显式安装，既不会随 Penhin 内置，也不会自动激活。安装已签名、已验证的 Artifact 后，再授权并在当前会话中激活：
 
@@ -87,19 +89,33 @@ Penhin 默认创建新会话。使用 `penhin --resume <id>` 恢复指定会话�
 
 `--project` 是默认值：Artifact 和 `plugins.lock.json` 写入当前项目的 `.penhin/`。`--global` 则写入 `~/.penhin/`。安装时会验证 Artifact 的发布者、签名、内容摘要、依赖锁和模型资产锁。更新也采用相同的验证安装流程；当前会话仅会在执行 `/plugin reload` 后切换到新 Artifact。
 
-## 验证安装
+## 当前架构
+
+执行入口为 `AgentRunner.run / resume`：模型响应写入会话，工具逐个经过 `run_tool` 的校验与审批，执行结果保存后再继续调用模型。需要输入时返回请求；CLI 负责展示和收集回答。插件提供的工具合入同一目录，经过相同的执行入口。
+
+| 模块 | 职责 |
+| --- | --- |
+| `cli/` | 终端、命令、输入与展示 |
+| `agent/` | 执行循环、会话、规划与澄清、上下文压缩 |
+| `tools/` | 工具目录、审批和执行、工作区文件与命令操作 |
+| `runtime/`、`providers/`、`auth/` | 模型选择、调用与重试、Provider 协议、凭据 |
+| `plugins/` | 安装验证、授权、激活、贡献、输入增强与生命周期 |
+| `infrastructure/` | 配置、原子文件写入、进程指标 |
+
+本轮移除多 Agent／DAG／后台 Worker、编排数据库、独立评测平台和 Linux 沙箱预检及实验代码；同时删除通用阶段状态机、运行信封、事件总线和 Tool Effect 协议。插件平台继续保留。旧实验设计保存在 [Linux Sandbox 文档](docs/linux-sandbox.md)，尚未交付操作系统隔离。
+
+## 验证安装与开发
 
 ```powershell
 penhin --version
-penhin --quality-gate
 ```
 
-需要运行内置评测时：
+源码检验使用标准工具：
 
 ```powershell
-penhin-eval validate --suite baseline-v1
+python -m pip install -e ".[dev]"
+python -m pytest -q
+python -m compileall -q penhin
 ```
 
-更多评测选项见 [docs/evaluation.md](docs/evaluation.md)。
-
-Linux Sandbox 的实现准备和原生 Linux 验证入口见 [docs/linux-sandbox.md](docs/linux-sandbox.md)。目前尚无通过实测的隔离基线，未接入生产 Plugin 激活。
+`penhin-eval` 和 `--quality-gate` 入口已移除。测试使用假模型和临时工作区验证主链路，真实模型检查需要显式启用。

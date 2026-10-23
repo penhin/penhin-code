@@ -66,7 +66,7 @@ class ToolResultCache:
             is_valid=is_valid,
         )
         return result
-    
+
     def clear(self) -> None:
         self.entries.clear()
 
@@ -106,6 +106,3 @@ def tree_validator(signature_factory: SignatureFactory, signature: tuple) -> Val
             return False
 
     return is_valid
-
-
-tool_result_cache = ToolResultCache()

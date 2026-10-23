@@ -7,8 +7,10 @@ from pathlib import Path
 import pytest
 
 from penhin.agent.session_manager import SessionManager
+from penhin.cli.commands.session import render_tree
 from penhin.agent.session_manager import SessionFormatError
-from penhin.agent.context import RunContext
+from penhin.agent.session import Session
+from penhin.agent.context import compact_session
 from penhin.tools.execution import ApprovalFlow, PermissionPolicy
 
 
@@ -31,7 +33,7 @@ def test_session_appends_without_rewriting_existing_bytes(tmp_path: Path) -> Non
 
 def test_run_context_appends_stable_messages_during_a_turn(tmp_path: Path) -> None:
     manager = SessionManager.create(tmp_path)
-    context = RunContext(
+    context = Session(
         messages=[],
         policy=PermissionPolicy(allow=set()),
         approval=ApprovalFlow.require_confirmation(set()),
@@ -59,8 +61,8 @@ def test_branching_keeps_both_children_and_projects_active_path(tmp_path: Path) 
         message("assistant", "alternate"),
     ]
     assert {entry["id"] for entry in manager.children(root)} == {original, alternate}
-    assert any("original" in line for line in manager.render_tree())
-    assert any("alternate" in line and line.endswith(" *") for line in manager.render_tree())
+    assert any("original" in line for line in render_tree(manager))
+    assert any("alternate" in line and line.endswith(" *") for line in render_tree(manager))
 
     reopened = SessionManager.open(manager.path)
     assert reopened.leaf_id == alternate
@@ -159,7 +161,7 @@ def test_run_context_compaction_round_trips_structured_artifact(tmp_path: Path, 
         message("assistant", "old answer " + "y" * 500),
         message("user", "recent detail"),
     ])
-    context = RunContext(
+    context = Session(
         messages=manager.build_context(),
         policy=PermissionPolicy(allow=set()),
         approval=ApprovalFlow.require_confirmation(set()),
@@ -168,7 +170,7 @@ def test_run_context_compaction_round_trips_structured_artifact(tmp_path: Path, 
     )
     monkeypatch.setattr("penhin.runtime.runtime_manager.current", lambda: Runtime())
 
-    context.force_auto_compact("keep the recent detail")
+    compact_session(context, Runtime(), force=True, hint="keep the recent detail")
 
     entry = manager.entries[-1]
     assert entry["type"] == "compaction"
@@ -296,7 +298,7 @@ def test_consecutive_compactions_follow_current_model_and_remain_reopenable(tmp_
 
     runtime = Runtime()
     manager = SessionManager.create(tmp_path, [message("user", "initial history")])
-    context = RunContext(
+    context = Session(
         messages=manager.build_context(),
         policy=PermissionPolicy(allow=set()),
         approval=ApprovalFlow.require_confirmation(set()),
@@ -304,11 +306,11 @@ def test_consecutive_compactions_follow_current_model_and_remain_reopenable(tmp_
     )
     monkeypatch.setattr("penhin.runtime.runtime_manager.current", lambda: runtime)
 
-    context.force_auto_compact()
+    compact_session(context, runtime, force=True)
     first_checkpoint = manager.entries[-1]["id"]
     context.add_user_message("new work")
     runtime.model = "model-b"
-    context.force_auto_compact()
+    compact_session(context, runtime, force=True)
 
     second = manager.entries[-1]
     assert second["artifact"]["model"] == "model-b"

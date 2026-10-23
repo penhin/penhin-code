@@ -3,10 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from penhin.agent.context import RunContext
+from penhin.agent.session import Session
 
 
-CommandHandler = Callable[[list[str], RunContext | None], None]
+CommandHandler = Callable[[list[str], Session | None], None]
 
 
 @dataclass(frozen=True)

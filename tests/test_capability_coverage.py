@@ -1,22 +1,19 @@
+from penhin.tools.workspace import current_workspace
 import json
 
-from penhin.agent.loop import build_agent_deps, run_agent_state_machine
-from penhin.skills import SkillLoader
+from tests.test_minimal_planning import run_interactive
+from penhin.agent.runner import AgentRunner
 from tests.test_minimal_planning import ScriptedProvider, call, context_for
 
 
 def test_startup_skill_metadata_delivers_content_through_model_read(tmp_path, monkeypatch):
-    from penhin.agent import prompts
     skill = tmp_path / 'skills' / 'release' / 'SKILL.md'
     skill.parent.mkdir(parents=True)
     skill.write_text('---\nname: release\ndescription: Check releases\n---\nRun the release checks.\n')
-    loader = SkillLoader(tmp_path / 'skills')
-    for module in ('files', 'workspace'):
-        monkeypatch.setattr(f'penhin.tools.builtin.{module}.WORKDIR', tmp_path)
-    monkeypatch.setattr(prompts, 'SKILL_METADATA', loader.metadata())
+    monkeypatch.setattr(current_workspace(), "root", tmp_path)
     provider = ScriptedProvider([call('read', path=str(skill))], [{'type': 'text', 'text': 'Loaded'}])
     context = context_for(tmp_path, planning=False)
-    run_agent_state_machine(context, build_agent_deps(provider))
+    run_interactive(context, provider)
     system = provider.requests[0]['system']
     assert 'Check releases' in system and str(skill) in system
     assert 'Run the release checks.' not in system
@@ -28,8 +25,7 @@ def test_startup_skill_metadata_delivers_content_through_model_read(tmp_path, mo
 def test_model_edit_validates_all_snapshots_before_writing(tmp_path, monkeypatch):
     from penhin.tools.execution import run_tool
     from penhin.tools.registry import DEFAULT_TOOL_CATALOG
-    for module in ('files', 'workspace'):
-        monkeypatch.setattr(f'penhin.tools.builtin.{module}.WORKDIR', tmp_path)
+    monkeypatch.setattr(current_workspace(), "root", tmp_path)
     context = context_for(tmp_path, planning=False)
 
     def invoke(name, **payload):
@@ -57,26 +53,28 @@ def test_progress_management_is_removed_from_execution(tmp_path):
 
 
 def test_clarification_pauses_persists_and_resumes_without_approval(tmp_path, monkeypatch):
-    from penhin.agent.context import RunContext
+    from penhin.agent.session import Session
     from penhin.agent.session_manager import SessionManager
-    from penhin.agent.state import TerminalReason
+    from penhin.agent.runner import TerminalReason
     from tests.test_minimal_planning import QUESTIONS
     monkeypatch.setattr('penhin.cli.ui.prompt_plan_choice', lambda *args: (_ for _ in ()).throw(EOFError()))
     context = context_for(tmp_path, planning=False)
     provider = ScriptedProvider([call('ask_user', questions=QUESTIONS[:1]), call('bash', command='touch forbidden')])
-    monkeypatch.setattr('penhin.tools.builtin.shell.WORKDIR', tmp_path)
-    state = run_agent_state_machine(context, build_agent_deps(provider))
+    monkeypatch.setattr(current_workspace(), "root", tmp_path)
+    state = run_interactive(context, provider)
     assert state.terminal_reason == TerminalReason.USER_INPUT_REQUIRED
     assert not (tmp_path / 'forbidden').exists()
     session = SessionManager.open(context.session_manager.path)
-    restored = RunContext(messages=session.build_context(), policy=context.policy, approval=context.approval, session_manager=session)
+    restored = Session(messages=session.build_context(), policy=context.policy, approval=context.approval, session_manager=session)
     assert restored.clarification.questions == QUESTIONS[:1]
-    restored.add_user_message('保留当前 API')
+    resumed = ScriptedProvider([{'type': 'text', 'text': 'Understood'}])
+    runner = AgentRunner(restored, resumed, workspace=current_workspace())
+    state = runner.resume(runner.input_request.id, '保留当前 API')
     assert not restored.clarification.awaiting
     assert not restored.planning.active and not restored.planning.approved
     assert restored.approval == context.approval
-    resumed = ScriptedProvider([{'type': 'text', 'text': 'Understood'}])
-    assert run_agent_state_machine(restored, build_agent_deps(resumed)).terminal_reason == TerminalReason.END_TURN
+    assert state.terminal_reason == TerminalReason.END_TURN
+    assert (tmp_path / 'forbidden').exists()  # Remaining authorized tools resume after the answer.
     assert '保留当前 API' in json.dumps(resumed.requests[0]['messages'], ensure_ascii=False)
 
 
@@ -85,7 +83,7 @@ def test_clarification_choices_and_free_text_preserve_plan_gate(tmp_path, monkey
     choices = iter(['4', '2'])
     monkeypatch.setattr('penhin.cli.ui.prompt_plan_choice', lambda *args: next(choices))
     monkeypatch.setattr('penhin.cli.ui.prompt_text', lambda _: '1')
-    monkeypatch.setattr('penhin.tools.builtin.shell.WORKDIR', tmp_path)
+    monkeypatch.setattr(current_workspace(), "root", tmp_path)
     context = context_for(tmp_path)
 
     class Provider(ScriptedProvider):
@@ -100,26 +98,25 @@ def test_clarification_choices_and_free_text_preserve_plan_gate(tmp_path, monkey
             return super().call_with_retry(**kwargs)
 
     provider = Provider([call('ask_user', questions=QUESTIONS)], [call('bash', command='touch premature')], [proposal(content=PLAN)])
-    run_agent_state_machine(context, build_agent_deps(provider))
+    run_interactive(context, provider)
     assert context.planning.awaiting == 'approval'
     assert not (tmp_path / 'premature').exists()
 
 
 def test_clarification_pending_question_survives_fork(tmp_path, monkeypatch):
-    from penhin.agent.context import RunContext
+    from penhin.agent.session import Session
     from tests.test_minimal_planning import QUESTIONS
     monkeypatch.setattr('penhin.cli.ui.prompt_plan_choice', lambda *args: (_ for _ in ()).throw(KeyboardInterrupt()))
     context = context_for(tmp_path, planning=False)
-    run_agent_state_machine(context, build_agent_deps(ScriptedProvider([call('ask_user', questions=QUESTIONS)])))
+    run_interactive(context, ScriptedProvider([call('ask_user', questions=QUESTIONS)]))
     fork = context.session_manager.fork(tmp_path / 'forks')
-    restored = RunContext(messages=fork.build_context(), policy=context.policy, approval=context.approval, session_manager=fork)
+    restored = Session(messages=fork.build_context(), policy=context.policy, approval=context.approval, session_manager=fork)
     assert restored.clarification.questions == QUESTIONS
     assert restored.clarification.awaiting == 'question'
 
 
 def test_model_creates_explores_edits_and_runs_checks(tmp_path, monkeypatch):
-    for module in ('files', 'workspace', 'shell'):
-        monkeypatch.setattr(f'penhin.tools.builtin.{module}.WORKDIR', tmp_path)
+    monkeypatch.setattr(current_workspace(), "root", tmp_path)
     context = context_for(tmp_path, planning=False)
 
     class Provider(ScriptedProvider):
@@ -138,7 +135,7 @@ def test_model_creates_explores_edits_and_runs_checks(tmp_path, monkeypatch):
         [call('read', path='.', pattern='*.txt')],
         [call('read', path='answer.txt')],
     )
-    run_agent_state_machine(context, build_agent_deps(provider))
+    run_interactive(context, provider)
     results = [json.loads(b['content']) for m in context.messages if isinstance(m['content'], list)
                for b in m['content'] if b['type'] == 'tool_result']
     assert len(results) == 5 and all(r['ok'] for r in results)
@@ -149,8 +146,7 @@ def test_model_creates_explores_edits_and_runs_checks(tmp_path, monkeypatch):
 def test_edit_rejects_newline_only_snapshot_change(tmp_path, monkeypatch):
     from penhin.tools.execution import run_tool
     from penhin.tools.registry import DEFAULT_TOOL_CATALOG
-    for module in ('files', 'workspace'):
-        monkeypatch.setattr(f'penhin.tools.builtin.{module}.WORKDIR', tmp_path)
+    monkeypatch.setattr(current_workspace(), "root", tmp_path)
     context = context_for(tmp_path, planning=False)
     target = tmp_path / 'line.txt'
     target.write_bytes(b'before\n')

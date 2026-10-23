@@ -3,10 +3,9 @@ import hashlib
 import json
 from typing import Any
 
-from penhin.result import Result
 from .builtin.files import run_edit, run_read
 from .builtin.shell import run_bash
-from .types import ToolApproval, ToolCategory, ToolSchema, ToolSpec, ToolEffect, ToolOutcome
+from .catalog import ToolApproval, ToolCategory, ToolSchema, ToolSpec
 from .catalog import ToolCatalog
 
 
@@ -36,11 +35,10 @@ TOOL_SPECS: dict[str, ToolSpec] = {
             ["path"],
         ),
         category=ToolCategory.readonly,
-        handler=lambda **kwargs: ToolOutcome(run_read(
+        handler=lambda **kwargs: run_read(
             kwargs["path"], kwargs.get("limit"), kwargs.get("line_numbers", True), kwargs.get("offset", 1), kwargs.get("snapshot_id"),
             query=kwargs.get("query"), pattern=kwargs.get("pattern"),
-        )),
-        parallel_safe=True,
+        ),
         approval=ToolApproval(),
     ),
     "edit": ToolSpec(
@@ -59,8 +57,7 @@ TOOL_SPECS: dict[str, ToolSpec] = {
             [],
         ),
         category=ToolCategory.write,
-        handler=lambda **kwargs: ToolOutcome(run_edit(**kwargs)),
-        parallel_safe=False,
+        handler=run_edit,
         approval=ToolApproval(requires_approval=True, key=lambda tool_input: _short_digest(tool_input)),
     ),
     "bash": ToolSpec(
@@ -68,8 +65,7 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         description="Run a shell command in the current project directory. Large output keeps its tail.",
         input_schema=object_schema({"command": {"type": "string"}}, ["command"]),
         category=ToolCategory.shell,
-        handler=lambda **kwargs: ToolOutcome(run_bash(kwargs["command"])),
-        parallel_safe=False,
+        handler=run_bash,
         approval=ToolApproval(requires_approval=True, key=lambda tool_input: str(tool_input.get("command", ""))),
     ),
     "ask_user": ToolSpec(
@@ -80,24 +76,19 @@ TOOL_SPECS: dict[str, ToolSpec] = {
             "options": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "string"}},
         }, ["question", "options"])}}, ["questions"]),
         category=ToolCategory.state,
-        handler=lambda **kwargs: ToolOutcome(
-            Result.success(), (ToolEffect("ask_user", {"questions": kwargs["questions"]}),),
-        ),
-        parallel_safe=False,
-        available_to_child=False,
+        handler=None,  # The execution service routes this to the owning session.
         approval=ToolApproval(),
     ),
 }
 
 
 DEFAULT_TOOL_CATALOG = ToolCatalog(TOOL_SPECS)
-PARENT_TOOLS = DEFAULT_TOOL_CATALOG.schemas("parent")
-CHILD_TOOLS = DEFAULT_TOOL_CATALOG.schemas("child")
+TOOLS = DEFAULT_TOOL_CATALOG.schemas()
 
 
-def tool_description_lines(tools: list[ToolSchema] = PARENT_TOOLS) -> list[str]:
+def tool_description_lines(tools: list[ToolSchema] = TOOLS) -> list[str]:
     return [f"- {tool['name']}: {tool['description']}" for tool in tools]
 
 
-def tool_names(tools: list[ToolSchema] = PARENT_TOOLS) -> list[str]:
+def tool_names(tools: list[ToolSchema] = TOOLS) -> list[str]:
     return [tool["name"] for tool in tools]

@@ -63,11 +63,10 @@ def _authorize_installed_plugin(service: PluginManager, name: str, manifest=None
     service.authorize_artifact(name, artifact.resolved, artifact.digest, sorted(manifest.capabilities))
 
 
-def handle_plugin_command(args, _context=None):
+def handle_plugin_command(args, _context=None, *, runtime=None):
     service = manager()
     action = args[0] if args else "list"
     try:
-        runtime = getattr(_context, "plugin_runtime", None)
         if action in {"activate", "deactivate", "active", "reload"}:
             if runtime is None:
                 ui.print_error("plugin runtime is unavailable for this session")

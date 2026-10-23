@@ -1,10 +1,15 @@
+import json
 from pathlib import Path
 
 from penhin.plugins import authoring
 from penhin.plugins.installation import resolve_plugin_source, update_project_lock
 from penhin.plugins.routing import PluginCapability, PluginRouter
 from penhin.plugins.service import load_local_plugin
-from penhin.tools.execution import PermissionPolicy, run_tool
+from penhin.agent.runner import AgentRunner, TerminalReason
+from penhin.agent.session import Session
+from penhin.tools.execution import PermissionPolicy, ApprovalFlow
+from penhin.tools.workspace import Workspace
+from tests.test_minimal_planning import ScriptedProvider, call
 
 
 def test_asr_fixture_author_to_governed_invocation_and_reproducible_lock(tmp_path: Path) -> None:
@@ -41,8 +46,13 @@ tools:
     try:
         route = PluginRouter([PluginCapability("asr", ("audio",), ("transcribe",), plugin.catalog())]).route("transcribe audio")
         assert route.selected == "asr"
-        result = run_tool("asr__transcribe", {"audio": "sample.wav"}, PermissionPolicy({"asr__transcribe"}), catalog=route.catalog)
-        assert result.result.ok and result.result.data["text"] == "fixture transcript"
+        session = Session([], PermissionPolicy({"asr__transcribe"}), ApprovalFlow())
+        model = ScriptedProvider([call("asr__transcribe", audio="sample.wav")], [{"type": "text", "text": "done"}])
+        runner = AgentRunner(session, model, catalog=route.catalog, workspace=Workspace(tmp_path))
+        assert runner.run("transcribe audio").terminal_reason == TerminalReason.END_TURN
+        assert [tool["name"] for tool in model.requests[0]["tools"]] == ["asr__transcribe"]
+        result = json.loads(session.messages[-2]["content"][0]["content"])
+        assert result["ok"] and result["data"]["text"] == "fixture transcript"
         assert plugin.broker._state[("asr", "project")]["last_audio"] == "sample.wav"
     finally:
         plugin.close()

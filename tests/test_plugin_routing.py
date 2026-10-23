@@ -1,6 +1,6 @@
 from penhin.plugins.routing import PluginCapability, PluginRouter
 from penhin.tools.catalog import ToolCatalog
-from penhin.tools.types import ToolCategory, ToolSpec
+from penhin.tools.catalog import ToolCategory, ToolSpec
 from penhin.result import Result
 
 

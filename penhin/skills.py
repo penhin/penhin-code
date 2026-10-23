@@ -21,9 +21,11 @@ class SkillLoader:
         self.skills_dir = skills_dir
 
     def _skill_files(self) -> list[Path]:
-        if not self.skills_dir.is_dir():
+        from penhin.tools.workspace import workspace_root
+        directory = self.skills_dir if self.skills_dir.is_absolute() else workspace_root() / self.skills_dir
+        if not directory.is_dir():
             return []
-        return sorted(path for path in self.skills_dir.rglob(SKILL_FILE_NAME) if path.is_file())
+        return sorted(path for path in directory.rglob(SKILL_FILE_NAME) if path.is_file())
 
     @staticmethod
     def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:

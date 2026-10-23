@@ -1,3 +1,4 @@
+from penhin.cli.tool_preview import MAX_TOOL_CARD_CHARS
 """Exercise terminal frames, input handling, and concurrent Tool Invocation cards."""
 
 import asyncio
@@ -20,7 +21,7 @@ from penhin.permissions import PERMISSION_CYCLE
 def runtime_status(monkeypatch):
     from penhin.runtime import runtime_manager
 
-    context = SimpleNamespace(messages=[], runtime_envelope=None)
+    context = SimpleNamespace(messages=[])
     runtime = SimpleNamespace(context_window=200_000, provider_id="deepseek", model="deepseek-v4-flash")
     monkeypatch.setattr(ui, "status_context", context)
     monkeypatch.setattr(runtime_manager, "current", lambda: runtime)
@@ -54,22 +55,11 @@ def test_extremely_small_status_prioritizes_permissions(runtime_status, monkeypa
         assert "permissions:full-access" in line
 
 
-def test_status_uses_live_root_settings_and_narrowed_child_receipt(runtime_status, monkeypatch):
-    context, runtime = runtime_status
-    context.runtime_envelope = SimpleNamespace(
-        lifecycle="root-session", provider="old", model="old-model", permission_mode="default", sandbox=True,
-    )
+def test_status_uses_live_settings(runtime_status, monkeypatch):
     monkeypatch.setattr("penhin.infrastructure.config.get_permission_mode", lambda: "auto-review")
     assert "permissions:auto-review" in ui._status_line(100)
     assert ui._status_line(100).endswith("deepseek/v4-flash")
     assert "sandbox:on" not in ui._status_line(100)
-
-    context.runtime_envelope = SimpleNamespace(
-        lifecycle="child-run", provider="openai", model="openai/test", permission_mode="restricted",
-    )
-    line = ui._status_line(100)
-    assert "permissions:restricted" in line
-    assert line.endswith("openai/test")
 
 
 @pytest.mark.parametrize("mode", PERMISSION_CYCLE)
@@ -124,7 +114,7 @@ def test_tool_preview_bounds_work_and_never_calls_arbitrary_representations():
     for value in inputs:
         transcript = ui.Transcript()
         card = transcript.add_tool_call("tool\x1b[2J\r\n" * 50, value)
-        assert len(card.content) <= ui.MAX_TOOL_CARD_CHARS
+        assert len(card.content) <= MAX_TOOL_CARD_CHARS
         assert len(card.content.splitlines()) <= ui.MAX_TOOL_CARD_LINES
         assert "\x1b" not in card.name and "\n" not in card.name
         for width in (24, 39, 60):

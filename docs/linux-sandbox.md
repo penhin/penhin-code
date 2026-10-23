@@ -1,12 +1,21 @@
-# Linux Sandbox preparation (#60)
+# Deferred Linux Sandbox experiment (#60)
 
-This is preparatory implementation and an executable composition experiment.
-There is **no tested native Linux baseline yet**, no supported WSL2 profile,
-and no production Sandbox runner wired into Plugin Activation. Existing Plugin
-Hosts must not be described as isolated because these tools are present.
-Completion of [#60](https://github.com/penhin/penhin-code/issues/60),
-[#61](https://github.com/penhin/penhin-code/issues/61), and
-[#62](https://github.com/penhin/penhin-code/issues/62) is still required.
+**Historical design only (2026-10-23):** the `penhin.sandbox` package,
+`tools/linux_sandbox` experiments, and `acceptance/linux_sandbox` checks have been
+removed during the single-Agent reduction. The commands and source references
+below describe the former experiment and are not runnable in this checkout.
+Plugin installation, authorization, activation, and input enrichment remain.
+
+As of 2026-10-22, Sandbox delivery is deferred under the
+[trusted local execution decision](adr/0003-trusted-local-execution-before-sandboxing.md).
+The following records the former experiment and future isolation contract, not a
+prerequisite for ordinary local coding, persistent processes, or trusted Plugins.
+Issues #60, #61, and #62 remain open and deferred rather than completed.
+
+There is **no tested native Linux baseline yet**, no supported WSL2 isolation
+profile, and no production Sandbox runner wired into Plugin Activation. Existing
+Plugin Hosts must not be described as isolated because these tools are present.
+Their current trusted local execution does not depend on this experiment.
 
 ## Entry points
 
@@ -111,7 +120,8 @@ verified Artifact/signature adaptation, final owned-process runner API,
 negative OS tests, immutable environment reuse, and all launch-time failure
 paths still need implementation and real contract coverage.
 
-WSL2 remains unsupported until separate Windows interop, inherited channels,
-mounted host paths, and enforcement tests pass on a recorded profile. Native
-Windows remains #40. Do not close #60 or enable production Plugin isolation
-based on the portable unit tests, preflight inventory, or an unexecuted probe.
+The WSL2 isolation profile remains unsupported until separate Windows interop,
+inherited channels, mounted host paths, and enforcement tests pass on a recorded
+profile. Native Windows isolation remains deferred in #40. These restrictions
+apply to isolation claims, not ordinary local execution. Portable unit tests,
+preflight inventory, or an unexecuted probe cannot satisfy future #60 acceptance.

@@ -23,7 +23,6 @@ from penhin.agent.token_accounting import (
     estimate_message_tokens,
     estimate_text_tokens,
 )
-from penhin.runtime import runtime_manager
 
 
 DEFAULT_SUMMARY_MAX_TOKENS = 4_096
@@ -402,12 +401,12 @@ def prepare_compaction(
     decision: CompactionDecision,
     *,
     hint: str | None = None,
-    runtime: Any = None,
+    runtime: Any,
 ) -> PreparedCompaction:
     started = time.perf_counter()
     if not decision.should_compact:
         raise CompactionError("Compaction policy did not request compaction")
-    active_runtime = runtime or runtime_manager.current()
+    active_runtime = runtime
     source_messages = [
         copy.deepcopy(message) for message in messages
         if not is_project_instructions_message(message)

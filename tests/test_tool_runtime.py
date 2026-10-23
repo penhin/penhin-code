@@ -1,3 +1,4 @@
+from penhin.tools.workspace import current_workspace
 import io
 import logging
 import sys
@@ -8,22 +9,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from penhin.tools.execution.observability import input_summary
 from penhin.approval_rules import bash_command_operations, bash_prefix_matches, suggest_bash_prefix
-from penhin.agent.context import RunContext
+from penhin.agent.session import Session
 from penhin.result import Result
 from penhin.tools.execution import (
     ApprovalFlow,
-    PARENT_AGENT_POLICY,
     PermissionPolicy,
-    ToolRun,
     run_tool,
     runtime_permission_setup,
-    tool_names_for,
 )
 
 
 def test_tool_runtime_policy_and_access() -> None:
-    assert PARENT_AGENT_POLICY.allow == {"read", "edit", "bash", "ask_user"}
-    assert tool_names_for("child") == {"read", "edit", "bash"}
+    assert runtime_permission_setup("default")[0].allow == {"read", "edit", "bash", "ask_user"}
     denied = run_tool("read", {"path": "."}, PermissionPolicy(allow={"read"}, deny={"read"}))
     assert denied.result.meta["code"] == "tool_denied"
     allowed = run_tool("read", {"path": "."}, PermissionPolicy(allow={"read"}))
@@ -38,8 +35,8 @@ def test_tool_runtime_policy_and_access() -> None:
     assert approval_required.result.meta["code"] == "tool_approval_required"
 
 
-def empty_context() -> RunContext:
-    return RunContext(
+def empty_context() -> Session:
+    return Session(
         messages=[],
         policy=PermissionPolicy(allow=set(), deny=set()),
         approval=ApprovalFlow.require_confirmation(set()),
@@ -143,8 +140,8 @@ def test_tool_runtime_logs_result_status() -> None:
     stream, handler, logger, original_level, original_propagate = capture_tool_logs()
     try:
         with patch(
-                "penhin.tools.execution.invocation.ToolInvocation.apply_outcome",
-            return_value=ToolRun(Result.failure("broken", code="tool_error")),
+            "penhin.tools.registry.run_read",
+            return_value=Result.failure("broken", code="tool_error"),
         ):
             result = run_tool("read", {"path": "."}, PermissionPolicy(allow={"read"}, deny=set()))
     finally:
@@ -165,10 +162,9 @@ def test_tool_runtime_logs_result_status() -> None:
 
 
 def test_tool_runtime_logs_input_summary(tmp_path: Path, monkeypatch) -> None:
-    from penhin.tools.builtin import files, workspace
 
-    monkeypatch.setattr(files, "WORKDIR", tmp_path)
-    monkeypatch.setattr(workspace, "WORKDIR", tmp_path)
+    monkeypatch.setattr(current_workspace(), "root", tmp_path)
+    monkeypatch.setattr(current_workspace(), "root", tmp_path)
     (tmp_path / "penhin.agent.loop.py").write_text("before")
     stream, handler, logger, original_level, original_propagate = capture_tool_logs()
     try:
@@ -262,11 +258,11 @@ def test_tool_runtime_reports_invalid_input_type() -> None:
 
 def test_tool_runtime_reports_invalid_enum_value() -> None:
     from penhin.tools.catalog import ToolCatalog
-    from penhin.tools.types import ToolSpec, ToolCategory, ToolOutcome
+    from penhin.tools.catalog import ToolSpec, ToolCategory
     catalog = ToolCatalog([ToolSpec(
         name="choose", description="Choose a mode", category=ToolCategory.readonly,
         input_schema={"type": "object", "properties": {"mode": {"type": "string", "enum": ["fast", "thorough"]}}},
-        handler=lambda **kwargs: ToolOutcome(Result.success()),
+        handler=lambda **kwargs: Result.success(),
     )])
     result = run_tool("choose", {"mode": "unknown"}, PermissionPolicy(allow={"choose"}), catalog=catalog)
 
@@ -283,8 +279,8 @@ def test_tool_runtime_logs_unknown_input_fields_without_blocking() -> None:
     stream, handler, logger, original_level, original_propagate = capture_tool_logs()
     try:
         with patch(
-                "penhin.tools.execution.invocation.ToolInvocation.apply_outcome",
-            return_value=ToolRun(Result.success("ok")),
+            "penhin.tools.registry.run_read",
+            return_value=Result.success("ok"),
         ):
             result = run_tool(
                 "read",
@@ -302,3 +298,17 @@ def test_tool_runtime_logs_unknown_input_fields_without_blocking() -> None:
     assert "status=ok" in output
     assert "extra=<hidden:str>" in output
     assert "value" not in output
+
+
+def test_ask_user_requires_session_and_pauses_without_granting_approval():
+    questions = [{"question": "Target?", "options": ["A", "B", "C"]}]
+    policy, approval = runtime_permission_setup("default")
+    assert run_tool("ask_user", {"questions": questions}, policy).result.meta["code"] == "missing_context"
+    session = Session([], policy, approval)
+    result = run_tool("ask_user", {"questions": questions}, policy, approval, session).result
+    assert result.ok and result.meta["awaiting_input"]
+    assert run_tool("read", {"path": "."}, policy, approval, session).result.meta["code"] == "user_input_required"
+    from penhin.agent.clarification import accept_reply
+    accept_reply(session, "2")
+    assert session.clarification.answers == [{"question": "Target?", "answer": "B"}]
+    assert not session.planning.approved and not approval.approved
