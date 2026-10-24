@@ -12,7 +12,7 @@ from penhin_code.cli import ui
 
 
 def test_status_line_uses_the_active_runtime_context_window(monkeypatch) -> None:
-    from penhin_code.runtime import runtime_manager
+    from penhin_code.runtime.manager import runtime_manager
 
     monkeypatch.setattr(ui, "status_context", SimpleNamespace(messages=[]))
     monkeypatch.setattr(runtime_manager, "current", lambda: SimpleNamespace(context_window=200_000))
@@ -24,7 +24,7 @@ def test_status_line_uses_the_active_runtime_context_window(monkeypatch) -> None
 
 
 def test_status_line_keeps_runtime_identity_rightmost_and_within_the_toolbar(monkeypatch) -> None:
-    from penhin_code.runtime import runtime_manager
+    from penhin_code.runtime.manager import runtime_manager
 
     monkeypatch.setattr(ui, "status_context", SimpleNamespace(messages=[]))
     monkeypatch.setattr(runtime_manager, "current", lambda: SimpleNamespace(context_window=200_000))
@@ -42,7 +42,8 @@ def test_status_line_keeps_runtime_identity_rightmost_and_within_the_toolbar(mon
 
 
 def test_status_line_allows_starting_before_runtime_authentication(monkeypatch) -> None:
-    from penhin_code.runtime import AuthenticationRequired, runtime_manager
+    from penhin.auth.models import AuthenticationRequired
+    from penhin_code.runtime.manager import runtime_manager
 
     monkeypatch.setattr(ui, "status_context", SimpleNamespace(messages=[]))
     monkeypatch.setattr(runtime_manager, "current", lambda: (_ for _ in ()).throw(AuthenticationRequired("login required")))
@@ -309,7 +310,7 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
     from prompt_toolkit.data_structures import Size
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.output.vt100 import Vt100_Output
-    from penhin_code.cli.commands.router import setup_command_completion
+    from penhin_code.cli.commands.router import CommandRouter, LocalCommandCompleter
     from penhin_code.skills import SkillLoader
 
     skill = tmp_path / "skills" / "review" / "SKILL.md"
@@ -326,7 +327,7 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
 
     async def exercise(pipe):
         submitted, permissions = [], []
-        terminal = ui.TerminalInterface(submitted.append, setup_command_completion(), lambda: permissions.append("cycle"))
+        terminal = ui.TerminalInterface(submitted.append, LocalCommandCompleter(CommandRouter()), lambda: permissions.append("cycle"))
         terminal.app.ttimeoutlen = 0.01
         buffer = terminal.composer.buffer
         task = asyncio.create_task(terminal.app.run_async(set_exception_handler=False))
@@ -548,11 +549,11 @@ def test_planning_choice_switches_to_blank_composer_and_returns_free_text(monkey
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.output.vt100 import Vt100_Output
     from prompt_toolkit.data_structures import Size
-    from penhin_code.cli.commands.router import setup_command_completion
+    from penhin_code.cli.commands.router import CommandRouter, LocalCommandCompleter
 
     async def exercise(pipe, output):
         terminal = ui.TerminalInterface(
-            lambda _: pytest.fail("planning input submitted as a new task"), setup_command_completion(),
+            lambda _: pytest.fail("planning input submitted as a new task"), LocalCommandCompleter(CommandRouter()),
         )
         monkeypatch.setattr(ui, "active_terminal", terminal)
         task = asyncio.create_task(terminal.app.run_async())

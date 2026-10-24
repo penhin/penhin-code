@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin_code.tools import TOOLS, TOOL_SPECS, ToolCategory
+from penhin_code.tools.coding import CODING_TOOLS
 from penhin_code.tools.workspace import current_workspace
 from penhin_code.tools.builtin.files import run_edit, run_read
 from penhin_code.tools.builtin.shell import command_escapes_workspace, command_is_dangerous, command_references_ignored_path, run_bash
@@ -35,7 +35,7 @@ def test_environment_files_are_blocked_from_file_and_shell_tools() -> None:
 
 
 def test_shell_redacts_registered_secret_from_all_result_fields() -> None:
-    from penhin_code.auth.secrets import register_secret
+    from penhin.auth.secrets import register_secret
     register_secret("tool-secret-sentinel")
     completed = subprocess.CompletedProcess("echo", 0, "tool-secret-sentinel\n", "tool-secret-sentinel\n")
     with patch("penhin_code.tools.builtin.shell.subprocess.run", return_value=completed):
@@ -216,30 +216,7 @@ def test_bash_blocks_paths_outside_assigned_worktree() -> None:
 
 
 def test_workspace_tool() -> None:
-    data = workspace_info([tool["name"] for tool in TOOLS])
+    data = workspace_info([tool.name for tool in CODING_TOOLS])
     assert data["cwd"] == str(Path.cwd())
     assert data["has_agents_md"] is (Path.cwd() / "AGENTS.md").exists()
     assert data["tools"] == ["read", "edit", "bash", "ask_user"]
-
-
-def test_tool_schemas_match_handlers() -> None:
-    parent_tool_names = {tool["name"] for tool in TOOLS}
-    handler_names = {
-        name for name, spec in TOOL_SPECS.items()
-        if spec.handler is not None
-    }
-    spec_names = set(TOOL_SPECS)
-    approval_tool_names = {
-        name for name, spec in TOOL_SPECS.items()
-        if spec.approval.requires_approval
-    }
-
-    assert parent_tool_names == spec_names
-    assert approval_tool_names == {"edit", "bash"}
-    assert handler_names == {"read", "edit", "bash"}
-    assert TOOL_SPECS["ask_user"].category == ToolCategory.state
-
-
-def test_tool_specs_have_one_category() -> None:
-    for spec in TOOL_SPECS.values():
-        assert isinstance(spec.category, ToolCategory)

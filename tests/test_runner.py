@@ -1,188 +1,328 @@
+"""Host behavior through the real Penhin execution and persistence contracts."""
+
+import asyncio
 import json
-from unittest.mock import patch
+import sys
+from types import ModuleType
 
 import pytest
+from penhin import Plugin, SessionConflict, tool
 
-from penhin_code.agent.runner import AgentRunner
 from penhin_code.agent.session import Session
-from penhin_code.agent.session_manager import SessionManager
-from penhin_code.agent.runner import TerminalReason
-from penhin_code.cli.agent_adapter import TerminalAgentAdapter, drive_runner
-from penhin_code.result import Result
-from penhin_code.tools.catalog import ToolCatalog
-from penhin_code.tools.execution import ApprovalFlow, PermissionPolicy
-from penhin_code.tools.catalog import ToolApproval, ToolCategory, ToolSpec
-from penhin_code.tools.workspace import Workspace
-from tests.test_minimal_planning import ScriptedProvider, call
+from penhin_code.tools.coding import bash
+from penhin_code.agent.session_store import open_session
 
 
-def make_runner(tmp_path, *responses, approve=True, mode='default', handler=None, events=None):
-    catalog = ToolCatalog([ToolSpec(name='bash', description='test command',
-        input_schema={'type': 'object', 'properties': {'command': {'type': 'string'}}, 'required': ['command']},
-        category=ToolCategory.shell, approval=ToolApproval(requires_approval=True, key=lambda arguments: arguments['command']), handler=handler or (lambda command: Result.success(command)))])
-    manager = SessionManager.create(tmp_path / 'sessions')
-    session = Session([], PermissionPolicy(allow={'bash'}, mode=mode),
-        ApprovalFlow.require_confirmation({'bash'}) if approve else ApprovalFlow.preapproved({'bash'}), session_manager=manager)
-    return AgentRunner(session, ScriptedProvider(*responses), catalog=catalog, workspace=Workspace(tmp_path), on_event=events)
+from tests.helpers import call, text
 
 
-DONE = [{'type': 'text', 'text': 'Done'}]
+def results(session):
+    return [
+        json.loads(block["content"])
+        for message in session.messages
+        if isinstance(message["content"], list)
+        for block in message["content"]
+        if block.get("type") == "tool_result"
+    ]
 
 
-@pytest.mark.parametrize('reply', ['1', '2', '3', '4'])
-def test_tool_approval_is_explicit_correlated_and_scoped(tmp_path, reply):
-    executed = []
-    runner = make_runner(tmp_path, [call('bash', command='pytest tests/a.py')], DONE,
-        handler=lambda command: executed.append(command) or Result.success('ok'))
-    assert runner.run('check').terminal_reason == TerminalReason.USER_INPUT_REQUIRED
+def test_real_file_tools_and_approval_share_the_core_loop(tmp_path, make_runner):
+    (tmp_path / "note.txt").write_text("before")
+
+    def edit_from_read(request):
+        snapshot = json.loads(request.messages[-1]["content"][0]["content"])["value"][
+            "data"
+        ]["snapshot_id"]
+        return call(
+            "edit",
+            {
+                "path": "note.txt",
+                "snapshot_id": snapshot,
+                "old": "before",
+                "new": "after",
+            },
+            "edit-1",
+        )
+
+    events = []
+    runner, provider = make_runner(
+        call("read", {"path": "note.txt"}),
+        edit_from_read,
+        text(),
+        on_event=lambda kind, **data: events.append(kind),
+    )
+    assert runner.run("fix note").status == "waiting"
+    assert (tmp_path / "note.txt").read_text() == "before"
+    assert runner.resume(runner.input_request.id, "1").status == "complete"
+    assert (tmp_path / "note.txt").read_text() == "after"
+    assert len(provider.requests) == 3
+    assert events.count("tool_finished") == 2
+    assert events[-1] == "assistant_finished"
+    assert {item["name"] for item in provider.requests[0].tools} == {
+        "read",
+        "edit",
+        "bash",
+        "ask_user",
+    }
+
+
+@pytest.mark.parametrize("reply,expected", [("1", True), ("2", True), ("4", False)])
+def test_shell_permission_choices(tmp_path, make_runner, reply, expected):
+    runner, _ = make_runner(call("bash", {"command": "touch created.txt"}), text())
+    assert runner.run("create").status == "waiting"
+    assert runner.resume(runner.input_request.id, reply).status == "complete"
+    assert (tmp_path / "created.txt").exists() == expected
+    assert runner.session.approval.is_approved(
+        bash, {"command": "touch created.txt"}
+    ) == (reply in {"2", "3"})
+
+
+def test_invalid_nested_arguments_never_reach_tools(tmp_path, make_runner):
+    (tmp_path / "note.txt").write_text("before")
+    runner, _ = make_runner(
+        call(
+            "edit",
+            {
+                "edits": [
+                    {"path": "note.txt", "snapshot_id": "x", "old": "before", "new": 7}
+                ]
+            },
+        ),
+        text(),
+        mode="full-access",
+    )
+    assert runner.run("fix").status == "complete"
+    assert results(runner.session)[0]["error"]
+    assert (tmp_path / "note.txt").read_text() == "before"
+
+
+def test_full_access_shell_creation(tmp_path, make_runner):
+    runner, _ = make_runner(
+        call("bash", {"command": "printf content > created.txt"}),
+        text(),
+        mode="full-access",
+    )
+    assert runner.run("create").status == "complete"
+    assert (tmp_path / "created.txt").read_text() == "content"
+
+
+def test_auto_review_allows_inspection_denies_edit_and_waits_for_uncertain_shell(
+    tmp_path, make_runner
+):
+    (tmp_path / "note.txt").write_text("before")
+    runner, provider = make_runner(
+        call("read", {"path": "note.txt"}, "read-1"),
+        call("edit", {"path": "note.txt", "old": "before", "new": "after"}, "edit-1"),
+        call("bash", {"command": "pwd"}, "bash-1"),
+        call("bash", {"command": "printf content > created.txt"}, "bash-2"),
+        text(),
+        mode="auto-review",
+    )
+    assert runner.run("inspect and update").status == "waiting"
+    assert (tmp_path / "note.txt").read_text() == "before"
+    assert not (tmp_path / "created.txt").exists()
+    assert [item["error"] for item in results(runner.session)] == [
+        None, "permission_denied", None
+    ]
+    assert len(provider.requests) == 4
+    assert runner.resume(runner.input_request.id, "1").status == "complete"
+    assert (tmp_path / "created.txt").read_text() == "content"
+
+
+def test_project_instructions_and_skills_refresh_on_each_request(tmp_path, make_runner):
+    (tmp_path / "AGENTS.md").write_text("Keep things small")
+    skill = tmp_path / "skills" / "check" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: check\ndescription: Check changes\n---\nReview files.")
+    runner, provider = make_runner(text(), text())
+    runner.run("first")
+    (tmp_path / "AGENTS.md").write_text("Keep things modular")
+    skill.write_text(
+        "---\nname: check\ndescription: Review changes carefully\n---\nReview files."
+    )
+    runner.run("second")
+    assert "Keep things small" in provider.requests[0].messages[0]["content"]
+    assert "Keep things modular" in provider.requests[1].messages[0]["content"]
+    assert "Review changes carefully" in provider.requests[1].system
+    assert not any(
+        "project_instructions" in str(message) for message in runner.session.messages
+    )
+
+
+def test_metadata_revision_conflict_does_not_overwrite_another_owner(
+    tmp_path, make_runner
+):
+    runner, _ = make_runner(text())
+    second = Session(open_session(tmp_path, runner.session.core.id))
+    runner.session.update_metadata(name="first")
+    with pytest.raises(SessionConflict):
+        second.update_metadata(name="second")
+    assert open_session(tmp_path, second.core.id).state.metadata["name"] == "first"
+
+
+def install_plugin(monkeypatch, *, events=None):
+    events = events if events is not None else []
+
+    @tool
+    def count() -> str:
+        """Read the counter."""
+        events.append("executed")
+        return "one"
+
+    async def startup():
+        events.append(("start", id(asyncio.get_running_loop())))
+
+    async def shutdown():
+        events.append(("stop", id(asyncio.get_running_loop())))
+
+    async def transform(context):
+        from penhin import Context
+
+        return Context(context.system + "\nNative plugin context", context.messages)
+
+    module = ModuleType("host_test_plugin")
+    module.create = lambda: Plugin(
+        "counter",
+        "1",
+        (count,),
+        startup=startup,
+        shutdown=shutdown,
+        transform_context=transform,
+    )
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    return "host_test_plugin:create"
+
+
+def test_native_plugin_lifecycle_and_context_use_the_same_event_loop(
+    make_runner, monkeypatch
+):
+    events = []
+    reference = install_plugin(monkeypatch, events=events)
+    runner, provider = make_runner(
+        call("counter__count", {}), text(), mode="full-access"
+    )
+    assert not runner.plugins.active
+    assert runner.activate_plugin(reference) == "counter"
+    assert runner.run("count").status == "complete"
+    assert "Native plugin context" in provider.requests[0].system
+    assert "executed" in events
+    runner.close()
+    assert events[0][1] == events[-1][1]
+    assert not runner.plugins.active
+
+
+def test_deactivation_prevents_a_waiting_plugin_call(make_runner, monkeypatch):
+    events = []
+    runner, _ = make_runner(call("counter__count", {}), text())
+    runner.activate_plugin(install_plugin(monkeypatch, events=events))
+    assert runner.run("count").status == "waiting"
     request = runner.input_request
-    assert request.kind == 'tool_approval'
-    assert executed == []
-    with pytest.raises(ValueError, match='stale'):
-        runner.resume('another-session', reply)
-    state = runner.resume(request.id, reply)
-    assert state.terminal_reason == TerminalReason.END_TURN
-    assert executed == ([] if reply == '4' else ['pytest tests/a.py'])
-    assert runner.session.approval.is_approved('bash', {'command': 'pytest tests/a.py'}, runner.catalog()) == (reply in {'2', '3'})
-    assert runner.session.approval.is_approved('bash', {'command': 'pytest tests/b.py'}, runner.catalog()) == (reply == '3')
-    with pytest.raises(ValueError, match='stale'):
-        runner.resume(request.id, reply)
+    runner.deactivate_plugin("counter")
+    assert runner.resume(request.id, "1").status == "complete"
+    assert "executed" not in events
+    assert "tool_changed" in results(runner.session)[0]["error"]
 
 
-def test_eof_preserves_tool_request_and_prevents_execution(tmp_path):
-    executed = []
-    runner = make_runner(tmp_path, [call('bash', command='touch a')], DONE,
-        handler=lambda command: executed.append(command) or Result.success())
-    with patch('penhin_code.cli.ui.prompt_select', side_effect=EOFError):
-        state = drive_runner(runner, 'go')
-    assert state.terminal_reason == TerminalReason.USER_INPUT_REQUIRED
-    assert runner.input_request is not None and not executed
-    assert not runner.session.approval.is_rejected('bash', {'command': 'touch a'}, runner.catalog())
+def test_limit_can_continue_without_repeating_completed_tool(make_runner):
+    runner, provider = make_runner(call("read", {"path": "."}), text())
+    runner.agent.max_turns = 1
+    assert runner.run("inspect").status == "limit"
+    assert runner.run().status == "complete"
+    assert len(results(runner.session)) == 1
+    assert len(provider.requests) == 2
 
 
-def test_auto_review_static_command_needs_no_prompt(tmp_path):
-    runner = make_runner(tmp_path, [call('bash', command='git status --short')], DONE, mode='auto-review')
-    assert runner.run().terminal_reason == TerminalReason.END_TURN
-    assert runner.input_request is None
+def test_prefix_approval_is_scoped_to_the_offered_command_family(make_runner):
+    runner, _ = make_runner(call("bash", {"command": "git status --short"}), text())
+    runner.run("inspect")
+    assert "3" in dict(runner.input_request.options)
+    runner.resume(runner.input_request.id, "3")
+    assert runner.session.approval.is_approved(
+        bash, {"command": "git status --porcelain"}
+    )
+    assert not runner.session.approval.is_approved(
+        bash, {"command": "git push"}
+    )
 
 
-def test_restart_resumes_only_unfinished_tools(tmp_path):
-    executed = []
-    runner = make_runner(tmp_path, [call('bash', command='one'), call('bash', command='two')],
-        handler=lambda command: executed.append(command) or Result.success(command))
+def test_plugin_session_approval_does_not_cover_different_arguments(
+    make_runner, monkeypatch
+):
+    @tool
+    def write(value: str) -> str:
+        """Write one value."""
+        return value
+
+    module = ModuleType("approval_plugin")
+    module.create = lambda: Plugin("writer", "1", (write,))
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    runner, _ = make_runner(
+        call("writer__write", {"value": "one"}),
+        call("writer__write", {"value": "two"}, "second"),
+        text(),
+    )
+    runner.activate_plugin("approval_plugin:create")
+    runner.run("write")
+    assert runner.resume(runner.input_request.id, "2").status == "waiting"
+    assert runner.session.core.inspect().waiting.payload["arguments"] == {
+        "value": "two"
+    }
+    runner.resume(runner.input_request.id, "4")
+    assert results(runner.session)[-1]["error"] == "permission_denied"
+
+
+def test_approving_a_removed_plugin_does_not_grant_future_tools(
+    make_runner, monkeypatch
+):
+    runner, _ = make_runner(
+        call("counter__count", {}), call("counter__count", {}, "second"), text()
+    )
+    reference = install_plugin(monkeypatch)
+    runner.activate_plugin(reference)
+    runner.run("count")
+    request = runner.input_request
+    runner.deactivate_plugin("counter")
+    runner.agent.max_turns = 1
+    runner.resume(request.id, "2")
+    assert not runner.session.approval.approved
+    runner.activate_plugin(reference)
+    # The removed calls were recorded as changed/unknown, without invoking the new instance.
     runner.run()
-    runner.resume(runner.input_request.id, '1')
-    assert executed == ['one']
-    manager = SessionManager.open(runner.session.session_path)
-    session = Session(manager.build_context(), runner.session.policy, runner.session.approval, session_manager=manager)
-    restored = AgentRunner(session, ScriptedProvider(DONE), catalog=runner.catalog(), workspace=Workspace(tmp_path))
-    assert restored.resume(restored.input_request.id, '1').terminal_reason == TerminalReason.END_TURN
-    assert executed == ['one', 'two']
-    manager = SessionManager.open(manager.path)
-    assert Session(manager.build_context(), session.policy, session.approval, session_manager=manager).pending_tools is None
-    results = session.messages[-2]['content']
-    assert [json.loads(item['content'])['message'] for item in results] == ['one', 'two']
+    assert not runner.session.approval.is_approved(
+        runner.plugins.catalog()["counter__count"], {}
+    )
 
 
-def test_failed_message_write_does_not_publish_memory(tmp_path, monkeypatch):
-    runner = make_runner(tmp_path, DONE)
-    before = list(runner.session.messages)
-    def fail(*args, **kwargs):
-        raise OSError('disk full')
-    monkeypatch.setattr(runner.session.session_manager, 'append_entry', fail)
-    with pytest.raises(OSError):
-        runner.run('never published')
-    assert runner.session.messages == before
-
-
-def test_workspaces_and_snapshots_are_isolated_between_runners(tmp_path):
-    roots = [tmp_path / 'a', tmp_path / 'b']
-    runners = []
-    for root, text in zip(roots, ['alpha', 'beta']):
-        root.mkdir()
-        (root / 'data.txt').write_text(text)
-        skill = root / 'skills' / text / 'SKILL.md'
-        skill.parent.mkdir(parents=True)
-        skill.write_text(f'---\nname: {text}\ndescription: Skill {text}\n---\nUse this skill.')
-        session = Session([], PermissionPolicy(allow={'read', 'edit'}), ApprovalFlow())
-        runner = AgentRunner(session, ScriptedProvider([call('read', path='data.txt')], DONE), workspace=Workspace(root))
-        runner.run()
-        runners.append(runner)
-        assert f'Skill {text}' in runner.model.requests[0]['system']
-        other = 'beta' if text == 'alpha' else 'alpha'
-        assert f'Skill {other}' not in runner.model.requests[0]['system']
-        assert json.loads(session.messages[-2]['content'][0]['content'])['message'].endswith(text)
-    assert runners[0].workspace.snapshots is not runners[1].workspace.snapshots
-    assert runners[0].workspace.cache is not runners[1].workspace.cache
-
-
-@pytest.mark.parametrize('error', [RuntimeError('execution failed'), KeyboardInterrupt()])
-def test_terminal_tool_card_finishes_on_failure(tmp_path, monkeypatch, error):
-    from penhin_code.cli import ui
-    terminal = ui.TerminalInterface(lambda _: None)
-    monkeypatch.setattr(ui, 'active_terminal', terminal)
-    def fail(command):
-        raise error
-    runner = make_runner(tmp_path, [call('bash', command='work')], DONE, approve=False,
-        handler=fail, events=TerminalAgentAdapter().emit)
-    if isinstance(error, KeyboardInterrupt):
-        with pytest.raises(KeyboardInterrupt):
-            runner.run()
-    else:
-        runner.run()  # Invocation normalizes tool failures into model-visible Result.
-    assert terminal.cards[0].status == 'failed'
-
-
-def test_runner_close_is_idempotent_and_rejects_later_calls(tmp_path):
-    runner = make_runner(tmp_path, DONE)
-    runner.close()
-    runner.close()
-    with pytest.raises(RuntimeError, match='closed'):
-        runner.run()
-
-
-def test_completed_side_effect_is_not_repeated_when_checkpoint_write_fails(tmp_path, monkeypatch):
+def test_session_grant_reuses_exact_calls_but_expires_on_plugin_version_change(
+    make_runner, monkeypatch
+):
     executed = []
-    runner = make_runner(tmp_path, [call('bash', command='once')], DONE, approve=False,
-        handler=lambda command: executed.append(command) or Result.success(command))
-    manager = runner.session.session_manager
-    append = manager.append_entry
-    def fail_result_checkpoint(kind, **payload):
-        if kind == 'pending_tools' and payload['state']['next'] == 1:
-            raise OSError('checkpoint failed')
-        return append(kind, **payload)
-    monkeypatch.setattr(manager, 'append_entry', fail_result_checkpoint)
-    with pytest.raises(OSError, match='checkpoint'):
-        runner.run()
-    reopened = SessionManager.open(manager.path)
-    session = Session(reopened.build_context(), runner.session.policy, runner.session.approval, session_manager=reopened)
-    restored = AgentRunner(session, ScriptedProvider(DONE), catalog=runner.catalog())
-    with pytest.raises(RuntimeError, match='interrupted'):
-        restored.run()
-    assert executed == ['once']
 
+    @tool
+    def write(value: str) -> str:
+        """Write one value."""
+        executed.append(value)
+        return value
 
-def test_commands_wait_for_the_active_turn(tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-    entered, release, control_started, control_finished = Event(), Event(), Event(), Event()
-    runner = make_runner(tmp_path, DONE)
-    original = runner.model.call_with_retry
-    def blocked(**kwargs):
-        entered.set()
-        assert release.wait(3)
-        return original(**kwargs)
-    runner.model.call_with_retry = blocked
-    def control():
-        control_started.set()
-        runner.control(lambda: control_finished.set())
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        turn = pool.submit(runner.run, 'work')
-        assert entered.wait(3)
-        command = pool.submit(control)
-        assert control_started.wait(3)
-        assert not control_finished.is_set()
-        release.set()
-        turn.result(timeout=3)
-        command.result(timeout=3)
-    assert control_finished.is_set()
+    module = ModuleType("versioned_plugin")
+    module.create = lambda: Plugin("writer", "1", (write,))
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    runner, _ = make_runner(
+        call("writer__write", {"value": "one"}, "first"),
+        call("writer__write", {"value": "one"}, "second"),
+        text(),
+        call("writer__write", {"value": "one"}, "third"),
+        text(),
+    )
+    runner.activate_plugin("versioned_plugin:create")
+    assert runner.run("write twice").status == "waiting"
+    assert runner.resume(runner.input_request.id, "2").status == "complete"
+    assert executed == ["one", "one"]
+
+    runner.deactivate_plugin("writer")
+    module.create = lambda: Plugin("writer", "2", (write,))
+    runner.activate_plugin("versioned_plugin:create")
+    assert runner.run("write again").status == "waiting"
+    assert executed == ["one", "one"]
+    assert runner.resume(runner.input_request.id, "4").status == "complete"
+    assert results(runner.session)[-1]["error"] == "permission_denied"

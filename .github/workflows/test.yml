@@ -12,22 +12,22 @@ jobs:
         python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python-version }}
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install ".[dev]"
-      - run: python -m pytest -q
-  core-integration:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
           repository: penhin/penhin
           path: .core
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
-      - run: python -m pip install -e .core -e ".[dev,core]"
-      - run: python -m pytest -q tests/test_core_host.py
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e './.core[providers,keyring]' -e '.[dev]'
+      - run: python -m pytest -q
+      - run: python -m compileall -q src
+      - run: python -m pip install build && python -m build
+      - name: Check installed wheel outside checkout
+        run: |
+          python -m pip install --force-reinstall --no-deps dist/*.whl
+          cd "${RUNNER_TEMP}"
+          penhin --help
+          penhin-core --help
+          python -c "from penhin_code.agent.runner import AgentRunner; from penhin import Agent; assert AgentRunner.__module__.startswith('penhin_code')"

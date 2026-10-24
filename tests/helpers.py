@@ -1,11 +1,37 @@
-import sys
-from pathlib import Path
+"""Offline providers shared by coding-host integration tests."""
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from penhin.models import LLMResponse, LLMUsage
 
 
-class ToolUseBlock:
-    def __init__(self, block_id: str, name: str):
-        self.type = "tool_use"
-        self.id = block_id
-        self.name = name
+def call(name, arguments, identifier="call-1"):
+    return [{"type": "tool_use", "id": identifier, "name": name, "input": arguments}]
+
+
+def text(value="done"):
+    return [{"type": "text", "text": value}]
+
+
+class Provider:
+    retry_errors = ()
+
+    def __init__(self, *responses):
+        self.responses = iter(responses)
+        self.requests = []
+
+    def create_message(self, request):
+        self.requests.append(request)
+        content = next(self.responses)
+        if callable(content):
+            content = content(request)
+        return LLMResponse(
+            content,
+            "tool_use" if any(b["type"] == "tool_use" for b in content) else "end_turn",
+            LLMUsage(),
+        )
+
+    def stream_message(self, request, callback):
+        response = self.create_message(request)
+        for block in response.content:
+            if block["type"] == "text":
+                callback(block["text"])
+        return response

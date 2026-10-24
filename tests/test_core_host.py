@@ -7,8 +7,6 @@ import sys
 
 import pytest
 
-pytest.importorskip("penhin.models", reason="install the core extra to test the new host")
-
 
 PROGRAM = """
 import json
@@ -22,7 +20,10 @@ class Provider:
     retry_errors = ()
     def create_message(self, request):
         last = request.messages[-1]["content"]
-        if isinstance(last, str):
+        if last == "Clarify":
+            content = [{"type": "tool_use", "id": "question-1", "name": "ask_user", "input": {
+                "questions": [{"question": "Which target?", "options": ["A", "B", "C"]}]}}]
+        elif isinstance(last, str):
             content = [{"type": "tool_use", "id": "read-1", "name": "read", "input": {"path": "note.txt"}}]
         elif last[0]["tool_name"] == "read":
             result = json.loads(last[0]["content"])["value"]
@@ -168,3 +169,31 @@ def test_session_cannot_be_resumed_in_another_workspace(tmp_path):
         expected=1,
     )
     assert "another workspace" in failure
+
+
+def test_json_clarification_can_be_answered_across_processes(tmp_path):
+    waiting = invoke(tmp_path, "Clarify")
+    assert waiting["request"]["kind"] == "question"
+    status = invoke(tmp_path, "--session", waiting["session"], "--status")
+    assert status["request"] == waiting["request"]
+    free_text = invoke(
+        tmp_path,
+        "--session",
+        waiting["session"],
+        "--reply",
+        waiting["request"]["id"],
+        "--answer",
+        "4",
+    )
+    assert free_text["status"] == "waiting" and free_text["request"]["kind"] == "text"
+    completed = invoke(
+        tmp_path,
+        "--session",
+        waiting["session"],
+        "--reply",
+        free_text["request"]["id"],
+        "--answer",
+        "Custom target",
+    )
+    assert completed["status"] == "complete"
+    assert completed["request"] is None

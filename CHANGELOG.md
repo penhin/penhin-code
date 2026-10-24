@@ -6,16 +6,17 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
-### Added
-
-- Added append-only JSONL session trees with stable entry IDs, parent links, in-place branching, session forks, and names.
-
 ### Changed
 
-- Replaced the transcript persistence API with a single session store under `.penhin/sessions`; old message-only transcript files are no longer migrated or resumed.
-- Start a new session by default; resume is available only through `--resume <id>`, including for `--once` runs.
-- Removed the redundant `--new` flag and obsolete transcript persistence module.
-- Removed readers for obsolete persisted collapse metadata and legacy task-record shapes.
+- Make Penhin a mandatory dependency and run both `penhin` and `penhin-core` through its Agent, native tools and FileSessionStore.
+- Delegate Providers, authentication, retry, compaction and plugin lifecycle to Penhin; keep coding UI, workspace tools, planning and permissions in the host.
+- Use `.penhin/core-sessions/` and numeric checkpoint revisions for restore/fork. Keep old JSONL files untouched without automatic migration.
+- Preserve durable planning, clarification, per-call tool approval and interrupted-result reconciliation on the core session contract.
+- Replace the application plugin platform with explicit native Penhin plugin activation; retire YAML artifacts, the installer, broker and subprocess Host.
+- Read model capability choices from Penhin and preserve the application's credential locations.
+- Move application sources to `src/`, retaining the installed `penhin_code` namespace and CLI entry points.
+- Remove the duplicate tool catalog, execution package, unused persistence helpers and command facades; use native tool contracts for session approvals.
+- Consolidate current usage and ownership documentation in README; remove superseded design, sandbox and workflow documents.
 
 ## [0.1.1] - 2026-08-02
 

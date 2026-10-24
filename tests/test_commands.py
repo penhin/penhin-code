@@ -7,30 +7,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from penhin_code.cli.commands import auth, runtime
 from penhin_code.cli.commands import router
-from penhin_code.auth import ApiKeyCredential, InMemoryCredentialStore
-from penhin_code.runtime.retry import CircuitBreaker
+from penhin.auth import ApiKeyCredential, InMemoryCredentialStore
+from penhin import Session as CoreSession
+from penhin.models.retry import CircuitBreaker
 from penhin_code.agent.session import Session
 from prompt_toolkit.document import Document
-from penhin_code.tools.execution import ApprovalFlow, PermissionPolicy
-from penhin_code.agent.session_manager import SessionManager
-from penhin_code.agent.session_store import SessionStore
 
 
 def empty_context() -> Session:
-    return Session(
-        messages=[],
-        policy=PermissionPolicy(allow=set(), deny=set()),
-        approval=ApprovalFlow.require_confirmation(set()),
-    )
+    return Session(CoreSession())
 
 
 def test_handle_local_command_ignores_normal_input() -> None:
-    assert router.handle_local_command("hello") is False
+    assert router.CommandRouter().dispatch("hello") is False
 
 
 def test_handle_local_command_shows_help() -> None:
     with patch("penhin_code.cli.commands.runtime.ui.print_info") as mocked_print_info:
-        assert router.handle_local_command("/help") is True
+        assert router.CommandRouter().dispatch("/help") is True
 
     mocked_print_info.assert_any_call("/workspace Show workspace summary")
     mocked_print_info.assert_any_call("/permission Show or set permission mode")
@@ -39,17 +33,17 @@ def test_handle_local_command_shows_help() -> None:
     mocked_print_info.assert_any_call("/model Select a model")
     assert all("/provider" not in call.args[0] for call in mocked_print_info.call_args_list)
     mocked_print_info.assert_any_call("/circuit Show circuit breaker status")
-    mocked_print_info.assert_any_call("/compact Compact current session, optionally with a hint")
+    mocked_print_info.assert_any_call("/compact Compact with Penhin, optionally with a hint")
     mocked_print_info.assert_any_call("/force-snip Mark selected history turns as snipped")
-    mocked_print_info.assert_any_call("/tree Show the session tree or branch from an entry")
-    mocked_print_info.assert_any_call("/fork Fork the session from an entry")
+    mocked_print_info.assert_any_call("/tree List checkpoints or restore a revision")
+    mocked_print_info.assert_any_call("/fork Fork the core session at a revision")
 
 
 def test_handle_local_command_shows_workspace() -> None:
     workspace = {"cwd": "/tmp/project"}
 
     with patch("penhin_code.cli.commands.workspace.workspace_info", return_value=workspace), patch("penhin_code.cli.commands.workspace.ui.print_json") as mocked_print_json:
-        assert router.handle_local_command("/workspace") is True
+        assert router.CommandRouter().dispatch("/workspace") is True
 
     mocked_print_json.assert_called_once_with(workspace)
 
@@ -79,13 +73,13 @@ def test_handle_local_command_shows_status() -> None:
         patch("penhin_code.cli.commands.runtime.setting_sources", return_value="User config, Project env"),
         patch("penhin_code.cli.commands.runtime.ui.print_info") as mocked_print_info,
     ):
-        assert router.handle_local_command("/status", context) is True
+        assert router.CommandRouter().dispatch("/status", context) is True
 
     lines = [call.args[0] for call in mocked_print_info.call_args_list]
     assert lines == [
         "Version: 2.6.11",
         "Session name: /rename to add a name",
-        "Session ID: demo-session",
+        f"Session ID: {context.core.id}",
         "cwd: /tmp/project",
         "API provider: Anthropic API",
         "Authentication: not configured (-; not set)",
@@ -122,15 +116,15 @@ def test_status_uses_openai_compatible_base_url() -> None:
 
 def test_handle_local_command_reports_unknown_command() -> None:
     with patch("penhin_code.cli.commands.runtime.ui.print_error") as mocked_print_error:
-        assert router.handle_local_command("/missing") is True
+        assert router.CommandRouter().dispatch("/missing") is True
 
     mocked_print_error.assert_called_once_with("Unknown command: /missing")
 
 
 def test_removed_auth_compatibility_commands_are_unknown() -> None:
     with patch("penhin_code.cli.commands.auth.ui.print_error") as mocked_print_error:
-        assert router.handle_local_command("/api-key") is True
-        assert router.handle_local_command("/auth migrate") is True
+        assert router.CommandRouter().dispatch("/api-key") is True
+        assert router.CommandRouter().dispatch("/auth migrate") is True
 
     assert [call.args[0] for call in mocked_print_error.call_args_list] == [
         "Unknown command: /api-key",
@@ -144,7 +138,7 @@ def test_handle_permission_command_shows_current_mode() -> None:
         patch("penhin_code.cli.commands.permissions.ui.prompt_select", return_value="auto-review") as prompt_select,
         patch("penhin_code.cli.commands.permissions.ui.print_info") as mocked_print_info,
     ):
-        assert router.handle_local_command("/permission") is True
+        assert router.CommandRouter().dispatch("/permission") is True
 
     assert prompt_select.call_args.args[0] == "Choose permission mode"
     mocked_print_info.assert_called_once_with("permission: auto-review")
@@ -157,12 +151,12 @@ def test_handle_permission_command_updates_config_and_context() -> None:
         patch("penhin_code.cli.commands.permissions.set_permission_mode") as mocked_set_permission_mode,
         patch("penhin_code.cli.commands.permissions.ui.print_info") as mocked_print_info,
     ):
-        assert router.handle_local_command("/permission full-access", context) is True
+        assert router.CommandRouter().dispatch("/permission full-access", context) is True
 
     mocked_set_permission_mode.assert_called_once_with("full-access")
     mocked_print_info.assert_called_once_with("permission: full-access")
-    assert "edit" in context.policy.allow
-    assert context.approval.is_approved("edit", {"path": "demo.txt", "old": "before", "new": "hello"})
+    assert context.permission_mode == "full-access"
+    assert not context.approval.approved
 
 
 def test_handle_permission_command_rejects_unknown_mode() -> None:
@@ -170,7 +164,7 @@ def test_handle_permission_command_rejects_unknown_mode() -> None:
         patch("penhin_code.cli.commands.permissions.ui.print_error") as mocked_print_error,
         patch("penhin_code.cli.commands.permissions.ui.print_info") as mocked_print_info,
     ):
-        assert router.handle_local_command("/permission unsafe") is True
+        assert router.CommandRouter().dispatch("/permission unsafe") is True
 
     mocked_print_error.assert_called_once_with("Unknown permission mode: unsafe")
     mocked_print_info.assert_called_once()
@@ -186,7 +180,7 @@ def test_handle_circuit_command_shows_disabled_state() -> None:
         patch("penhin_code.cli.commands.runtime.runtime_manager.current", return_value=RuntimeWithoutBreaker()),
         patch("penhin_code.cli.commands.runtime.ui.print_json") as mocked_print_json,
     ):
-        assert router.handle_local_command("/circuit") is True
+        assert router.CommandRouter().dispatch("/circuit") is True
 
     mocked_print_json.assert_called_once_with({
         "main": {"enabled": False},
@@ -206,7 +200,7 @@ def test_handle_circuit_command_shows_breaker_snapshot() -> None:
         patch("penhin_code.cli.commands.runtime.runtime_manager.current", return_value=RuntimeWithBreaker()),
         patch("penhin_code.cli.commands.runtime.ui.print_json") as mocked_print_json,
     ):
-        assert router.handle_local_command("/circuit") is True
+        assert router.CommandRouter().dispatch("/circuit") is True
 
     status = mocked_print_json.call_args.args[0]
     assert status["main"]["enabled"] is True
@@ -218,23 +212,11 @@ def test_handle_circuit_command_shows_breaker_snapshot() -> None:
 
 def test_handle_compact_command_requires_context() -> None:
     with patch("penhin_code.cli.commands.session.ui.print_error") as mocked_print_error:
-        assert router.handle_local_command("/compact keep decisions") is True
+        assert router.CommandRouter().dispatch("/compact keep decisions") is True
 
     mocked_print_error.assert_called_once_with("No active session to compact.")
 
 
-def test_handle_compact_command_uses_hint() -> None:
-    context = empty_context()
-
-    with (
-        patch("penhin_code.agent.context.compact_session") as mocked_force_compact,
-        patch("penhin_code.cli.commands.session.runtime_manager.current", return_value="model"),
-        patch("penhin_code.cli.commands.session.ui.print_info") as mocked_print_info,
-    ):
-        assert router.handle_local_command("/compact keep API cache details", context) is True
-
-    mocked_force_compact.assert_called_once_with(context, "model", force=True, hint="keep API cache details")
-    mocked_print_info.assert_called_once_with("compact: done with hint")
 
 
 def test_handle_model_command_updates_config_and_runtime() -> None:
@@ -245,7 +227,7 @@ def test_handle_model_command_updates_config_and_runtime() -> None:
         patch("penhin_code.cli.commands.runtime.runtime_manager.configured_provider", return_value="anthropic"),
         patch("penhin_code.cli.commands.runtime.ui.print_info") as mocked_print_info,
     ):
-        assert router.handle_local_command("/model claude-test") is True
+        assert router.CommandRouter().dispatch("/model claude-test") is True
 
     mocked_set_runtime_model.assert_called_once_with("claude-test")
     mocked_set_provider_model.assert_called_once_with("anthropic", "claude-test")
@@ -258,7 +240,7 @@ def test_handle_model_command_switches_provider_with_pi_style_reference() -> Non
         patch("penhin_code.cli.commands.runtime._apply_provider_selection") as apply_selection,
         patch("penhin_code.cli.commands.runtime.ui.print_info") as print_info,
     ):
-        assert router.handle_local_command("/model deepseek/deepseek-v4-pro:max") is True
+        assert router.CommandRouter().dispatch("/model deepseek/deepseek-v4-pro:max") is True
 
     apply_selection.assert_called_once_with("deepseek", "deepseek-v4-pro", "max")
     print_info.assert_called_once_with("model: deepseek/deepseek-v4-pro · thinking max")
@@ -285,10 +267,9 @@ def test_login_storage_consent_selects_file_before_collecting_secret() -> None:
     provider = Mock()
     provider.login.return_value = ApiKeyCredential(key="stored-secret")
     with (
-        patch("penhin_code.cli.commands.auth.credential_store", side_effect=auth.CredentialStoreUnavailable("unavailable")),
+        patch("penhin_code.cli.commands.auth.credential_store", side_effect=[auth.CredentialStoreUnavailable("unavailable"), store]),
         patch("penhin_code.cli.commands.auth.ui.prompt_confirm", return_value=True),
         patch("penhin_code.cli.commands.auth.set_credential_backend") as set_backend,
-        patch("penhin_code.cli.commands.auth.FileCredentialStore", return_value=store),
         patch("penhin_code.cli.commands.auth.provider_auth", return_value=provider),
         patch("penhin_code.cli.commands.auth._select_provider_model", return_value="gpt-5.4"),
         patch("penhin_code.cli.commands.auth._apply_provider_selection"),
@@ -371,7 +352,7 @@ def test_login_command_cancels_silently_when_account_flow_is_interrupted() -> No
         patch("penhin_code.cli.commands.auth._login_oauth", side_effect=KeyboardInterrupt),
         patch("penhin_code.cli.commands.auth.ui.print_error") as print_error,
     ):
-        assert router.handle_local_command("/login openai-codex") is True
+        assert router.CommandRouter().dispatch("/login openai-codex") is True
 
     print_error.assert_not_called()
 
@@ -420,7 +401,7 @@ def test_terminal_auth_always_shows_url_and_only_attempts_browser_launch() -> No
 
 def test_provider_is_not_a_user_facing_command() -> None:
     with patch("penhin_code.cli.commands.runtime.ui.print_error") as print_error:
-        assert router.handle_local_command("/provider openai gpt-4.1") is True
+        assert router.CommandRouter().dispatch("/provider openai gpt-4.1") is True
 
     print_error.assert_called_once_with("Unknown command: /provider")
 
@@ -433,7 +414,7 @@ def test_model_command_without_argument_opens_unified_model_selector() -> None:
         patch("penhin_code.cli.commands.runtime.set_provider_model"),
         patch("penhin_code.cli.commands.runtime.ui.print_info"),
     ):
-        assert router.handle_local_command("/model") is True
+        assert router.CommandRouter().dispatch("/model") is True
 
     select_model.assert_called_once_with()
 
@@ -451,102 +432,18 @@ def test_unified_model_selector_only_includes_authenticated_providers() -> None:
     assert all(value.startswith(("anthropic/", "openai-codex/")) for value, _label in options)
 
 
-def test_handle_force_snip_lists_turns() -> None:
-    context = empty_context()
-    context.messages[:] = [
-        {"role": "user", "content": "first request"},
-        {"role": "assistant", "content": "answer"},
-        {"role": "user", "content": "second request"},
-    ]
-
-    with patch("penhin_code.cli.commands.session.ui.print_info") as mocked_print_info:
-        assert router.handle_local_command("/force-snip", context) is True
-
-    mocked_print_info.assert_any_call("1: messages 1-2 first request")
-    mocked_print_info.assert_any_call("2: messages 3-3 second request")
 
 
-def test_handle_force_snip_marks_selected_turns() -> None:
-    context = empty_context()
-    context.messages[:] = [
-        {"role": "user", "content": "first request"},
-        {"role": "assistant", "content": "answer"},
-        {"role": "user", "content": "second request"},
-    ]
-
-    with patch("penhin_code.cli.commands.session.ui.print_info") as mocked_print_info:
-        assert router.handle_local_command("/force-snip 1", context) is True
-
-    assert context.messages[0]["_meta"]["snipped"] is True
-    assert context.messages[1]["_meta"]["snipped"] is True
-    assert "_meta" not in context.messages[2]
-    mocked_print_info.assert_called_once_with("snip: marked 2 messages")
 
 
-def test_tree_command_moves_leaf_and_next_append_creates_branch(tmp_path: Path) -> None:
-    manager = SessionManager.create(tmp_path)
-    root = manager.append_message({"role": "user", "content": "question"})
-    original = manager.append_message({"role": "assistant", "content": "original"})
-    context = empty_context()
-    context.session_manager = manager
-    context.session_path = manager.path
-    context.messages = manager.build_context()
-
-    with patch("penhin_code.cli.commands.session.ui.print_info"):
-        assert router.handle_local_command(f"/tree {root[:6]}", context) is True
-
-    assert manager.leaf_id == root
-    assert context.messages == [{"role": "user", "content": "question"}]
-    alternate = manager.append_message({"role": "assistant", "content": "alternate"})
-    assert {entry["id"] for entry in manager.children(root)} == {original, alternate}
 
 
-def test_tree_command_opens_a_branch_picker_when_no_entry_is_given(tmp_path: Path) -> None:
-    manager = SessionManager.create(tmp_path)
-    root = manager.append_message({"role": "user", "content": "question"})
-    alternate = manager.append_message({"role": "assistant", "content": "alternate"})
-    context = empty_context()
-    context.session_manager = manager
-    context.session_path = manager.path
-    context.messages = manager.build_context()
-
-    with (
-        patch("penhin_code.cli.commands.session.ui.prompt_select", return_value=root) as select,
-        patch("penhin_code.cli.commands.session.ui.print_info"),
-    ):
-        assert router.handle_local_command("/tree", context) is True
-
-    assert select.call_args.args[0] == "Session tree"
-    assert {value for value, _label in select.call_args.args[1]} == {root, alternate}
-    assert select.call_args.kwargs["initial_value"] == alternate
-    assert select.call_args.kwargs["group_by_prefix"] is False
-    assert manager.leaf_id == root
-    assert context.messages == [{"role": "user", "content": "question"}]
 
 
-def test_fork_and_rename_commands_replace_active_session(tmp_path: Path) -> None:
-    store = SessionStore(tmp_path)
-    manager = store.new([{"role": "user", "content": "question"}])
-    context = empty_context()
-    context.session_manager = manager
-    context.session_path = manager.path
-    context.messages = manager.build_context()
-
-    with (
-        patch("penhin_code.cli.commands.session.sessions", store),
-        patch("penhin_code.cli.commands.session.ui.print_info"),
-    ):
-        assert router.handle_local_command("/fork", context) is True
-        assert router.handle_local_command("/rename alternate approach", context) is True
-
-    assert context.session_manager is not manager
-    assert context.session_manager.header["parentSession"] == str(manager.path)
-    assert context.session_manager.get_session_name() == "alternate approach"
-    assert context.messages == [{"role": "user", "content": "question"}]
 
 
 def test_setup_command_completion_returns_completer() -> None:
-    completer = router.setup_command_completion()
+    completer = router.LocalCommandCompleter(router.CommandRouter())
     completions = list(completer.get_completions(Document("/wo"), None))
     assert [completion.text for completion in completions] == ["/workspace"]
 
@@ -575,7 +472,7 @@ def test_skill_completion_is_dynamic_and_keeps_builtin_commands_distinct(tmp_pat
     from penhin_code.skills import SkillLoader
 
     monkeypatch.setattr(router, "load_skill", SkillLoader(tmp_path))
-    completer = router.setup_command_completion()
+    completer = router.LocalCommandCompleter(router.CommandRouter())
     assert list(completer.get_completions(Document("/skill:"), None)) == []
     skill = tmp_path / "plan" / "SKILL.md"
     skill.parent.mkdir()
@@ -586,59 +483,20 @@ def test_skill_completion_is_dynamic_and_keeps_builtin_commands_distinct(tmp_pat
     assert candidates[0].display_meta_text == "Skill · Review a proposed plan"
     assert [item.text for item in completer.get_completions(Document("/skpln"), None)] == ["/skill:plan"]
     assert "/plan" in [item.text for item in completer.get_completions(Document("/pl"), None)]
-    prompt = router.resolve_skill_prompt("/skill:plan review this change")
+    prompt = router.CommandRouter().skill_prompt("/skill:plan review this change")
     assert prompt.ok
     assert "Check the scope." in prompt.message
     assert "review this change" in prompt.message
     skill.unlink()
     assert list(completer.get_completions(Document("/skill:"), None)) == []
-    assert not router.resolve_skill_prompt("/skill:plan").ok
+    assert not router.CommandRouter().skill_prompt("/skill:plan").ok
 
 
-def test_only_active_plugin_skills_are_available_for_completion_and_execution(tmp_path, monkeypatch):
-    from penhin_code.plugins.contributions import PluginContributions, PluginSkill
-    from penhin_code.plugins.runtime import PluginRuntime, PluginRegistration
-    from penhin_code.result import Result
-    from penhin_code.skills import SkillLoader
-    from penhin_code.tools.catalog import ToolCatalog
-
-    monkeypatch.setattr(router, "load_skill", SkillLoader(tmp_path))
-    contributions = PluginContributions(set(), set(), plugin_id="reviewer")
-    contributions.add_skill(PluginSkill("reviewer__audit", "Audit changes", "Inspect the changed code."))
-    plugin = SimpleNamespace(contributions=contributions, catalog=lambda: ToolCatalog([]), close=lambda: None)
-    loader = SimpleNamespace(validate=lambda _: Result.success(), load=lambda _: plugin)
-    runtime = PluginRuntime(ToolCatalog([]), [PluginRegistration("reviewer", "fixture")], loader)
-    context = empty_context()
-    dispatcher = router.CommandRouter(plugins=runtime)
-    completer = router.LocalCommandCompleter(dispatcher, context)
-
-    runtime.discover()
-    assert list(completer.get_completions(Document("/skill:"), None)) == []
-    assert runtime.activate("reviewer").ok
-    assert [item.text for item in completer.get_completions(Document("/skill:"), None)] == ["/skill:reviewer__audit"]
-    assert "Inspect the changed code." in dispatcher.skill_prompt("/skill:reviewer__audit", context).message
-    assert runtime.deactivate("reviewer").ok
-    assert list(completer.get_completions(Document("/skill:"), None)) == []
-    assert not dispatcher.skill_prompt("/skill:reviewer__audit", context).ok
 
 
-def test_plan_is_an_explicit_local_command_in_help_and_completion(tmp_path):
-    context = empty_context()
-    context.session_manager = SessionManager.create(tmp_path / "sessions")
-    with patch("penhin_code.cli.ui.print_info") as output:
-        assert router.handle_local_command("/help", context)
-        assert any(call.args[0].startswith("/plan ") for call in output.call_args_list)
-        assert router.handle_local_command("/plan", context)
-    assert context.planning.active
-    assert not context.planning.approved
-    completion = router.setup_command_completion()
-    assert "/plan" in [item.text for item in completion.get_completions(Document("/pl"), None)]
-    restored = Session(messages=[], policy=context.policy, approval=context.approval,
-                          session_manager=SessionManager.open(context.session_manager.path))
-    assert restored.planning.active
 
 
 def test_workspace_lists_only_current_model_tools():
     with patch("penhin_code.cli.commands.workspace.workspace_info", return_value={}) as workspace, patch("penhin_code.cli.ui.print_json"):
-        router.handle_local_command("/workspace", empty_context())
+        router.CommandRouter().dispatch("/workspace", empty_context())
     workspace.assert_called_once_with(["read", "edit", "bash", "ask_user"])

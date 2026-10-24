@@ -5,7 +5,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from penhin_code.agent.projection import mark_message_snipped, messages_for_api
 
-from tests.helpers import ToolUseBlock
 
 
 def test_messages_for_api_filters_snipped_messages() -> None:
@@ -28,7 +27,7 @@ def test_messages_for_api_is_stable_and_strips_internal_metadata() -> None:
         "_meta": {"id": "internal"},
     }
     messages = [
-        {"role": "assistant", "content": [ToolUseBlock("tool-1", "search")]},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "tool-1", "name": "read", "input": {"path": "."}}]},
         {"role": "user", "content": [block]},
     ]
 

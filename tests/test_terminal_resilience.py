@@ -19,7 +19,7 @@ from penhin_code.permissions import PERMISSION_CYCLE
 
 @pytest.fixture
 def runtime_status(monkeypatch):
-    from penhin_code.runtime import runtime_manager
+    from penhin_code.runtime.manager import runtime_manager
 
     context = SimpleNamespace(messages=[])
     runtime = SimpleNamespace(context_window=200_000, provider_id="deepseek", model="deepseek-v4-flash")
@@ -63,11 +63,9 @@ def test_status_uses_live_settings(runtime_status, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", PERMISSION_CYCLE)
-def test_status_reports_effective_policy_mode_including_auto_review_denials(runtime_status, mode):
-    from penhin_code.tools.execution.approval import policy_for_runtime_mode
-
+def test_status_reports_effective_session_permission_mode(runtime_status, mode):
     context, _runtime = runtime_status
-    context.policy = policy_for_runtime_mode(mode)
+    context.permission_mode = mode
     assert f"permissions:{mode}" in ui._status_line(100)
 
 
@@ -124,7 +122,7 @@ def test_tool_preview_bounds_work_and_never_calls_arbitrary_representations():
 
 
 def test_tool_preview_redacts_before_truncation_and_removes_controls(monkeypatch):
-    from penhin_code.auth import secrets
+    from penhin.auth import secrets
 
     monkeypatch.setattr(secrets, "_secret_values", set())
     secrets.register_secret("private-token-value")

@@ -1,5 +1,7 @@
 # Third-party notices
 
+Authentication implementations now live in the `penhin` dependency. The following provenance notice is retained for the behavior originally developed in this repository.
+
 The experimental Anthropic and OpenAI Codex OAuth compatibility behavior was independently implemented with reference to the `pi` project:
 
 - Project: `earendil-works/pi` (formerly `badlogic/pi-mono`)

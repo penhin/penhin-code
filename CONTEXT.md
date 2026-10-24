@@ -1,65 +1,41 @@
-# Penhin
+# Penhin Code
 
-Penhin is a local coding agent with durable sessions and an explicitly activated Plugin platform.
+Penhin Code is a local coding host built around the Penhin agent core.
 
 ## Language
 
+**Penhin**:
+The reusable agent core that owns execution, durable conversations, and plugin composition.
+_Avoid_: Coding CLI
+
+**Coding Host**:
+The application that gives Penhin a coding identity, workspace capabilities, permission policy, and terminal interaction.
+_Avoid_: Second agent core
+
 **Plugin**:
-A separately installed extension that contributes governed capabilities to a Penhin run.
-_Avoid_: Extension, add-on
+A separately installed, explicitly activated Penhin capability with its own identity and lifecycle.
+_Avoid_: Penhin Code extension, add-on
 
 **PluginRuntime**:
-The runtime owner of Plugin discovery, activation, and cleanup for one Penhin run.
+The Penhin-owned lifetime boundary for the plugins active in a host.
 _Avoid_: Plugin manager, plugin loader
 
-**Plugin Artifact**:
-The resolved, reproducible contents of a Plugin source, identified by its digest.
-_Avoid_: Package, bundle
-
-**Plugin Contribution**:
-A governed tool, command, skill, or hook supplied by a Plugin.
-_Avoid_: Resource, extension point
-
-**Plugin Activation**:
-The explicit inclusion or immediate removal of a Plugin's Contributions for one Penhin run.
-_Avoid_: Automatic routing, implicit loading
-
-**Attachment**:
-An opaque user-provided resource whose metadata and content are owned by the core for an input submission.
-_Avoid_: File path, upload
-
-**Attachment Session**:
-The core-owned lifetime boundary that determines whether an Attachment remains available for an input submission.
-_Avoid_: Permanent attachment storage
-
-**Attachment Handle**:
-The brokered capability an Input Enricher uses to read an Attachment's content and inspect its metadata without receiving a machine path.
-_Avoid_: Attachment file path, raw Attachment object
-
-**Input Event**:
-A typed user input and its Attachment references submitted to PluginRuntime for enrichment.
-_Avoid_: Raw prompt payload
-
-**Input Enrichment Event**:
-The text and event kind that an Input Enricher may observe, excluding core-owned Attachments.
-_Avoid_: Attachment-bearing input event
-
-**Input Enricher**:
-A Plugin Contribution that may read brokered Attachment Handles and append source-labelled Context Supplements.
-_Avoid_: Input mutator, prompt hook
-
-**Context Supplement**:
-Source-labelled, untrusted Plugin-produced context preserved separately from user input.
-_Avoid_: System prompt content
-
-**Input Submission**:
-The immutable input text, ordered Context Supplements, and Plugin generations captured for one model-bound input.
-_Avoid_: Mutable prompt
-
 **Session**:
-A durable conversation with its pending questions, tool approvals, and completed tool results.
+A durable Penhin conversation, including pending requests and completed tool results.
 _Avoid_: Job, task tracker
 
+**Planning Dialogue**:
+The coding host's conversation for clarifying requirements and obtaining approval of one complete plan.
+_Avoid_: Tool permission, task tracker
+
+**Clarification**:
+A request for user information whose answer grants neither implementation approval nor tool permission.
+_Avoid_: Approval
+
 **Tool Invocation**:
-One tool execution governed by the active Session's planning and permission rules.
+One execution governed by the host's current policy and recorded by Penhin.
 _Avoid_: Tool Effect, Tool Outcome
+
+**Read Snapshot**:
+File evidence used to detect changes between inspection and a proposed edit.
+_Avoid_: File lock, backup

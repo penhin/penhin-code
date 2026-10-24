@@ -2,18 +2,16 @@ from penhin_code.tools.workspace import current_workspace
 """Workspace inspection through the model's public read invocation."""
 import pytest
 
-from penhin_code.tools.execution import run_tool, runtime_permission_setup
-from penhin_code.tools.registry import DEFAULT_TOOL_CATALOG
+from penhin_code.tools.builtin.files import run_read
 
 
 @pytest.fixture
 def inspect(tmp_path, monkeypatch):
     for module in ("files", "workspace"):
         monkeypatch.setattr(current_workspace(), "root", tmp_path)
-    policy, approval = runtime_permission_setup("full-access")
 
     def invoke(**arguments):
-        return run_tool("read", arguments, policy, approval, catalog=DEFAULT_TOOL_CATALOG).result
+        return run_read(**arguments)
 
     return invoke
 
