@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 from typing import Annotated
 
-from penhin import ToolInput, ToolResult, ToolWait, tool
+from penhin import ToolContext, ToolInput, ToolResult, ToolWait, tool
 from pydantic import Field, model_validator
 
 from penhin_code.agent.planning import valid_plan_input
 from penhin_code.result import Result
 from penhin_code.tools.builtin.files import run_edit, run_edit_batch, run_read
 from penhin_code.tools.builtin.shell import run_bash
+from penhin_code.tools.workspace import current_workspace
 
 
 def core_result(result: Result) -> ToolResult:
@@ -51,7 +52,22 @@ def read(
     query: Annotated[str, Field(min_length=1)] | None = None,
     pattern: Annotated[str, Field(min_length=1)] | None = None,
 ) -> ToolResult:
-    """Read a file snapshot, list a directory (offset/next_offset), filter filenames with pattern, or search literal query. Read files before editing and use the returned snapshot_id."""
+    """Read files/directories or search literal query. Use snapshot_id before editing. For output: references, offset/next_offset are 1-based UTF-8 byte positions and limit is bytes (default 16000); other filters are unavailable."""
+    if path.startswith("output:"):
+        if any(value is not None for value in (snapshot_id, query, pattern)):
+            return core_result(
+                Result.failure(
+                    "Output reads do not accept file filters", code="invalid_output"
+                )
+            )
+        result = current_workspace().outputs.read(
+            path, offset=offset - 1, limit=limit if limit is not None else 16_000
+        )
+        if result.ok:
+            result.data["offset"] += 1
+            if result.data["next_offset"] is not None:
+                result.data["next_offset"] += 1
+        return core_result(result)
     return core_result(
         run_read(
             path, limit, line_numbers, offset, snapshot_id, query=query, pattern=pattern
@@ -67,7 +83,7 @@ def edit(
     snapshot_id: str | None = None,
     edits: Annotated[list[Edit], Field(min_length=1)] | None = None,
 ) -> ToolResult:
-    """Edit existing files. Prefer edits=[{path,snapshot_id,old,new}] for atomic changes, or path/snapshot_id/old/new for one edit. Legacy path/old/new performs exact replacement without snapshot checking. Create files through bash."""
+    """Edit existing files. Prefer edits=[{path,snapshot_id,old,new}] for validated changes, or path/snapshot_id/old/new for one edit. Legacy path/old/new performs exact replacement without snapshot checking. Use bash for new files."""
     if edits is not None and any(
         value is not None for value in (path, old, new, snapshot_id)
     ):
@@ -95,10 +111,21 @@ def edit(
     return core_result(run_edit(path, old, new))
 
 
-@tool
-def bash(command: str) -> ToolResult:
-    """Run a command inside the workspace under the host's permission policy. Large output keeps its tail."""
-    return core_result(run_bash(command))
+@tool(version="2")
+def bash(
+    command: str,
+    context: ToolContext,
+    timeout_seconds: Annotated[float, Field(gt=0, le=86400)] = 300,
+) -> ToolResult:
+    """Run a workspace command with live output and cancellation. Default timeout 300s, max 86400s. Output tails include output: references readable with read; each stream retains up to 32 MiB."""
+    return core_result(
+        run_bash(
+            command,
+            timeout_seconds,
+            cancellation=context.cancellation,
+            call_id=context.invocation_id,
+        )
+    )
 
 
 @tool

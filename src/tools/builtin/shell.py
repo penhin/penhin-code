@@ -1,4 +1,8 @@
 import re
+import os
+import signal
+import threading
+import time
 import shlex
 import subprocess
 from pathlib import Path
@@ -7,7 +11,8 @@ from penhin_code.result import Result
 from penhin_code.tools.output_budget import MAX_TOOL_OUTPUT_BYTES, bound_text
 
 from .workspace import IGNORED_PATH_PARTS
-from penhin_code.tools.workspace import workspace_root
+from penhin import CancellationToken
+from penhin_code.tools.workspace import workspace_root, current_workspace
 
 
 DANGEROUS_COMMAND_NAMES = {"sudo", "shutdown", "reboot"}
@@ -22,7 +27,9 @@ SENSITIVE_CREDENTIAL_COMMAND = re.compile(
 def command_references_ignored_path(command: str) -> str | None:
     if SENSITIVE_CREDENTIAL_COMMAND.search(command):
         return "credential access"
-    environment_file = re.search(r"(^|[\s/\"'`=])\.env(?:\.[A-Za-z0-9_-]+)?($|[\s/\"'`/*])", command)
+    environment_file = re.search(
+        r"(^|[\s/\"'`=])\.env(?:\.[A-Za-z0-9_-]+)?($|[\s/\"'`/*])", command
+    )
     if environment_file:
         return environment_file.group(0).strip() or ".env"
     for part in IGNORED_PATH_PARTS:
@@ -66,7 +73,45 @@ def command_escapes_workspace(command: str) -> str | None:
     return None
 
 
-def run_bash(command: str) -> Result:
+def _stop_process(process) -> None:
+    """Reap a managed command and its ordinary descendants before returning."""
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            pass
+        # Descendants can outlive the shell or ignore SIGTERM.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    else:
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        if process.poll() is None:
+            process.kill()
+    process.wait()
+
+
+def run_bash(
+    command: str,
+    timeout_seconds: float = 300,
+    *,
+    cancellation: CancellationToken | None = None,
+    call_id: str = "",
+) -> Result:
+    if not 0 < timeout_seconds <= 86400:
+        return Result.failure(
+            "timeout_seconds must be between 0 and 86400", code="invalid_timeout"
+        )
     dangerous_command = command_is_dangerous(command)
     if dangerous_command:
         return Result.failure(
@@ -88,43 +133,123 @@ def run_bash(command: str) -> Result:
             code="ignored_path",
             ignored_part=ignored_part,
         )
+    from penhin.auth.secrets import scrubbed_environment, redact_text
+
+    workspace = current_workspace()
+    cancellation = cancellation or CancellationToken()
+    cancellation.check()
+    streams = []
+    readers = []
+    errors = []
+    stop_readers = threading.Event()
+    process = None
+    timed_out = False
+    started = time.monotonic()
+
+    def output_event(channel, text):
+        if workspace.on_output:
+            workspace.on_output(call_id=call_id, channel=channel, text=text)
+
+    def drain(pipe, output):
+        try:
+            if os.name == "posix":
+                os.set_blocking(pipe.fileno(), False)
+                while not stop_readers.is_set():
+                    try:
+                        chunk = os.read(pipe.fileno(), 8192)
+                    except BlockingIOError:
+                        stop_readers.wait(0.02)
+                        continue
+                    if not chunk:
+                        break
+                    output.write(chunk)
+            else:
+                while chunk := pipe.read1(8192):
+                    output.write(chunk)
+        except Exception as error:
+            errors.append(error)
+        finally:
+            pipe.close()
+
     try:
-        from penhin.auth.secrets import scrubbed_environment
-        result = subprocess.run(
+        for channel in ("stdout", "stderr"):
+            streams.append(
+                workspace.outputs.stream(
+                    lambda text, channel=channel: output_event(channel, text)
+                )
+            )
+        process = subprocess.Popen(
             command,
             shell=True,
-            cwd=workspace_root(),
-            capture_output=True,
-            text=True,
-            timeout=30,
+            cwd=workspace.root,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             env=scrubbed_environment(),
-            check=False,
+            start_new_session=os.name == "posix",
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
         )
-    except subprocess.TimeoutExpired:
-        return Result.failure("Error: Timeout (30s)", code="timeout", timeout_seconds=30)
-    except OSError as error:
-        return Result.failure(f"Error: {error}", code="os_error")
-    from penhin.auth.secrets import redact_text
-    stdout = redact_text(result.stdout)
-    stderr = redact_text(result.stderr)
-    if stdout and stderr:
-        stdout_budget = stderr_budget = MAX_TOOL_OUTPUT_BYTES // 2
-    else:
-        stdout_budget = stderr_budget = MAX_TOOL_OUTPUT_BYTES
-    bounded_stdout = bound_text(stdout, max_bytes=stdout_budget, keep="tail")
-    bounded_stderr = bound_text(stderr, max_bytes=stderr_budget, keep="tail")
+        for pipe, output in zip((process.stdout, process.stderr), streams):
+            reader = threading.Thread(target=drain, args=(pipe, output), daemon=True)
+            readers.append(reader)
+            reader.start()
+        while process.poll() is None or any(reader.is_alive() for reader in readers):
+            timed_out = time.monotonic() - started >= timeout_seconds
+            if timed_out or cancellation.cancelled or errors:
+                break
+            cancellation.wait(0.05)
+    finally:
+        if process is not None:
+            _stop_process(process)
+        stop_readers.set()
+        for reader in readers:
+            reader.join()
+        for output in streams:
+            output.close()
+        if process is not None and workspace.on_command:
+            workspace.on_command(
+                {
+                    "call_id": call_id,
+                    "command": redact_text(command),
+                    "returncode": process.returncode,
+                    "timeout": timed_out,
+                    "cancelled": cancellation.cancelled,
+                    "duration_seconds": round(time.monotonic() - started, 3),
+                    "outputs": [output.details() for output in streams],
+                }
+            )
+    cancellation.check()
+    if errors:
+        raise errors[0]
+    stdout, stderr = streams
+    budget = (
+        MAX_TOOL_OUTPUT_BYTES // 2
+        if stdout.total_bytes and stderr.total_bytes
+        else MAX_TOOL_OUTPUT_BYTES
+    )
+    bounded_stdout = bound_text(stdout.text, max_bytes=budget, keep="tail")
+    bounded_stderr = bound_text(stderr.text, max_bytes=budget, keep="tail")
     return Result(
-        ok=result.returncode == 0,
+        ok=not timed_out and process.returncode == 0,
         message=bounded_stdout.text,
-        error=bounded_stderr.text,
+        error=f"Timeout ({timeout_seconds:g}s)" if timed_out else bounded_stderr.text,
         data={
             "command": redact_text(command),
-            "returncode": result.returncode,
+            "returncode": process.returncode,
+            "stdout_output": stdout.details(),
+            "stderr_output": stderr.details(),
         },
         meta={
-            "truncated": bounded_stdout.truncated or bounded_stderr.truncated,
-            "stdout_bytes": bounded_stdout.original_bytes,
-            "stderr_bytes": bounded_stderr.original_bytes,
+            "code": "timeout"
+            if timed_out
+            else "command_failed"
+            if process.returncode
+            else "ok",
+            "truncated": stdout.total_bytes > len(bounded_stdout.text.encode("utf-8"))
+            or stderr.total_bytes > len(bounded_stderr.text.encode("utf-8")),
+            "stdout_bytes": stdout.total_bytes,
+            "stderr_bytes": stderr.total_bytes,
             "tail_preserved": True,
+            "timeout_seconds": timeout_seconds,
         },
     )

@@ -1,7 +1,5 @@
 import sys
-import subprocess
 from pathlib import Path
-from unittest.mock import patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -37,12 +35,10 @@ def test_environment_files_are_blocked_from_file_and_shell_tools() -> None:
 def test_shell_redacts_registered_secret_from_all_result_fields() -> None:
     from penhin.auth.secrets import register_secret
     register_secret("tool-secret-sentinel")
-    completed = subprocess.CompletedProcess("echo", 0, "tool-secret-sentinel\n", "tool-secret-sentinel\n")
-    with patch("penhin_code.tools.builtin.shell.subprocess.run", return_value=completed):
-        result = run_bash("echo tool-secret-sentinel")
+    result = run_bash("echo tool-secret-sentinel; echo tool-secret-sentinel >&2")
     assert result.message == "<redacted>\n"
     assert result.error == "<redacted>\n"
-    assert result.data["command"] == "echo <redacted>"
+    assert "tool-secret-sentinel" not in result.data["command"]
 
 
 def test_read_output_is_bounded_and_can_continue_by_offset() -> None:
@@ -130,11 +126,7 @@ def test_edit_batch_rejects_a_stale_snapshot_without_changing_any_target() -> No
 
 
 def test_bash_preserves_tail_without_duplicating_output_in_data() -> None:
-    completed = subprocess.CompletedProcess("command", 0, "x\n" * 30000, "")
-    with patch(
-        "penhin_code.tools.builtin.shell.subprocess.run", return_value=completed
-    ):
-        result = run_bash("command")
+    result = run_bash("python3 -c 'print(\"x\\n\" * 30000)'")
 
     assert result.meta["truncated"] is True
     assert result.meta["tail_preserved"] is True

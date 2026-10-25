@@ -3,6 +3,7 @@
 from penhin_code.agent.planning import PlanningState
 from penhin_code.cli import ui
 from .types import CommandSpec
+from penhin import ToolResult
 
 
 def handle_plan_command(args, context=None):
@@ -103,7 +104,88 @@ def handle_force_snip_command(args, context=None):
         ui.print_error(str(error))
 
 
+def handle_continue_command(args, context=None):
+    if args or context is None or context.runner is None:
+        ui.print_error("Usage: /continue")
+        return
+    from penhin_code.cli.agent_adapter import drive_runner
+    drive_runner(context.runner)
+
+
+def handle_recover_command(args, context=None):
+    if args or context is None or context.runner is None:
+        ui.print_error("Usage: /recover")
+        return
+    runner = context.runner
+    info = runner.recovery_info()
+    if info is None:
+        ui.print_info("No interrupted tool to reconcile.")
+        return
+    from penhin_code.cli.tool_preview import tool_preview
+    ui.print_info(tool_preview(info))
+    for command in info.get("commands", []):
+        for output in command.get("outputs", []):
+            if output["bytes"]:
+                ui.print_info(f"Saved command output: /output {output['output']}")
+    ui.print_info("Inspect the actual files or command outputs first. Recording a result will not rerun the tool.")
+    try:
+        choice = ui.prompt_select("Have you verified the outcome?", (
+            ("later", "Leave unresolved"), ("success", "Verified success"), ("failure", "Verified failure"),
+        ))
+        if choice == "later":
+            return
+        observed = ui.prompt_text("Describe the verified outcome")
+        if not observed.strip():
+            return
+        runner.resolve(info["call_id"], ToolResult(value=observed,
+                       error="verified_failure" if choice == "failure" else None))
+        ui.print_info("Recorded. Use /continue to resume the task.")
+    except (EOFError, KeyboardInterrupt):
+        return
+
+
+def handle_output_command(args, context=None):
+    if context is None or context.runner is None or not 1 <= len(args) <= 2:
+        ui.print_error("Usage: /output output:ID [byte-offset, starting at 1]")
+        return
+    try:
+        result = context.runner.workspace.outputs.read(args[0], offset=int(args[1]) - 1 if len(args) > 1 else 0)
+        if not result.ok:
+            ui.print_error(result.error)
+            return
+        from penhin_code.cli.tool_preview import terminal_text
+        ui.print_info(terminal_text(result.message))
+        if result.data["next_offset"] is not None:
+            ui.print_info(f"Continue: /output {args[0]} {result.data['next_offset'] + 1}")
+    except ValueError as error:
+        ui.print_error(str(error))
+
+
+def handle_changes_command(args, context=None):
+    if context is not None and context.runner is not None:
+        from penhin_code.cli.agent_adapter import report_text
+        ui.print_info(report_text(context.runner.report.summary()))
+
+
+def handle_context_command(args, context=None):
+    if context is not None and context.runner is not None:
+        report = context.runner.report.summary()
+        ui.print_json({**context.runner.context_usage, "model_usage": report.get("usage", []),
+                       "compactions": report.get("compactions", [])})
+
+
+def handle_cancel_command(args, context=None):
+    if context is not None and context.runner is not None:
+        context.runner.cancel()
+
+
 COMMANDS = (
+    CommandSpec("/continue", "Continue an unfinished task", handle_continue_command),
+    CommandSpec("/recover", "Reconcile an interrupted tool result", handle_recover_command),
+    CommandSpec("/output", "Read saved command or plugin output", handle_output_command),
+    CommandSpec("/changes", "Show this task's changes and commands", handle_changes_command),
+    CommandSpec("/context", "Show context estimates, usage and compaction", handle_context_command),
+    CommandSpec("/cancel", "Cancel the current run (also Esc)", handle_cancel_command),
     CommandSpec(
         "/plan", "Enter planning mode for the next request", handle_plan_command
     ),

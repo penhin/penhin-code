@@ -77,7 +77,8 @@ TASK_WORKFLOW_SECTION = (
     "- When planning mode is active, follow the host planning response protocol. Answers clarify requirements; only final user approval allows implementation.\n"
     "- Once the host records final approval, implement immediately under ordinary tool permissions. Do not repeat approval.\n"
     "- Simple explicit edits may proceed directly without planning.\n"
-    "- Use bash for file creation, command-line workflows, and verification. Run relevant checks before reporting completion.\n"
+    "- Use edit for existing files and bash for new files, command-line workflows and verification. Run relevant checks before reporting completion.\n"
+    "- For truncated results, read the output: reference using its next_offset. Outputs are retained locally, up to the stated storage limit.\n"
     "- Automatic context compaction and the user's /compact command remain available."
 )
 

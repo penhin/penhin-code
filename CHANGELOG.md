@@ -6,7 +6,19 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Added
+
+- Stream cancellable foreground commands with configurable timeouts, process cleanup, bounded memory and paged output references.
+- Add edit diff approval previews, task change reports and guided interrupted-result reconciliation.
+- Add `/cancel`, `/continue`, `/recover`, `/output`, `/changes` and `/context` commands.
+- Externalize oversized native/plugin tool results with preserved error status; report context compaction and per-call model usage.
+
 ### Changed
+
+- Require Penhin 0.1.1 and use its public metadata update interface; keep context hiding in host metadata instead of rewriting core messages.
+- Apply the same budget recovery to ordinary runs and approval/clarification resumes without repeating completed effects.
+- Version the bash tool contract as 2; pending calls from older contracts must be reissued.
+- Use strict editable installs and a local VS Code interpreter to make source imports discoverable by Pylance/Pyright.
 
 - Make Penhin a mandatory dependency and run both `penhin` and `penhin-core` through its Agent, native tools and FileSessionStore.
 - Delegate Providers, authentication, retry, compaction and plugin lifecycle to Penhin; keep coding UI, workspace tools, planning and permissions in the host.

@@ -225,6 +225,14 @@ class Transcript:
             card.color = "#22c55e" if ok else "#f87171"
         self.changed()
 
+    def append_tool_output(self, card: MessageCard, text: str) -> None:
+        with self._lock:
+            if card._owner is not self:
+                return
+            # A streaming command must not grow the terminal transcript without bound.
+            card.content = (card.content + terminal_text(text))[-8_000:]
+        self.changed()
+
     def render(self) -> str:
         return "".join(text for _style, text in self.formatted())
 
@@ -329,7 +337,10 @@ def _status_line(width: int | None = None) -> str:
     if status_context is None:
         return _clip_terminal_width(cli_status_line(), width)
     from penhin.context.tokens import estimate_message_tokens
-    used = sum(estimate_message_tokens(message) for message in status_context.messages)
+    usage = getattr(getattr(status_context, "runner", None), "context_usage", {})
+    used = usage.get("estimated_input_tokens")
+    if used is None:
+        used = sum(estimate_message_tokens(message) for message in status_context.messages)
     from penhin_code.infrastructure.config import get_permission_mode
     from penhin.auth.models import AuthenticationRequired
     from penhin_code.runtime.manager import runtime_manager
@@ -523,9 +534,10 @@ class TranscriptControl(FormattedTextControl):
 class TerminalInterface:
     """A full-screen terminal with a scrollable transcript and pinned composer."""
 
-    def __init__(self, submit: Callable[[str], None], completer=None, cycle_permission: Callable[[], None] | None = None) -> None:
+    def __init__(self, submit: Callable[[str], None], completer=None, cycle_permission: Callable[[], None] | None = None, cancel_run: Callable[[], None] | None = None) -> None:
         self._submit = submit
         self._cycle_permission = cycle_permission
+        self._cancel_run = cancel_run
         self._input_request: Queue[str | None] | None = None
         self._input_request_lock = Lock()
         self._quiet_input = False
@@ -726,6 +738,8 @@ class TerminalInterface:
             elif self._waiting is not None:
                 self._waiting_cancelled = True
                 self.clear_temporary_surface()
+            elif self._cancel_run is not None:
+                self._cancel_run()
 
         def composer_changed(buffer) -> None:
             if buffer.text:
@@ -1029,6 +1043,13 @@ def finish_tool_call(card: MessageCard | None, *, ok: bool) -> None:
         except Exception:
             # A late background completion can race terminal teardown.
             return
+
+
+def append_tool_output(card: MessageCard | None, text: str) -> None:
+    if card is not None and card._owner is not None:
+        card._owner.append_tool_output(card, text)
+    elif active_terminal is None:
+        console.print(Text(terminal_text(text)), end="")
 
 
 def _request_terminal_input(message: str, *, secret: bool = False) -> str | None:

@@ -22,7 +22,7 @@ classifiers = [
   "Topic :: Software Development",
 ]
 dependencies = [
-  "penhin[providers,keyring]>=0.1,<0.2",
+  "penhin[providers,keyring]>=0.1.1,<0.2",
   "pydantic>=2.11,<3",
   "pyyaml>=6.0",
   "prompt_toolkit>=3.0.52",
@@ -63,3 +63,8 @@ testpaths = ["tests"]
 
 [tool.uv.sources]
 penhin = { path = "../penhin", editable = true }
+
+# Use path-based editable installs so Pylance/Pyright can resolve the src mapping.
+[tool.uv.config-settings-package]
+penhin = { editable_mode = "strict" }
+penhin-code = { editable_mode = "strict" }

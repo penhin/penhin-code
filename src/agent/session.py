@@ -20,7 +20,25 @@ class Session:
 
     @property
     def messages(self):
-        return self.core.state.messages
+        state = self.core.state
+        return self.project_snips(state.messages, state.metadata)
+
+    def project_snips(self, messages, metadata=None):
+        from penhin_code.agent.context import conversation_turn_ranges
+        from penhin_code.agent.projection import turn_fingerprint
+
+        metadata = metadata if metadata is not None else self.core.state.metadata
+        selected = {
+            (item["start"], item["fingerprint"])
+            for item in metadata.get("snipped_turns", [])
+        }
+        for _, start, end, _ in conversation_turn_ranges(messages):
+            if (start, turn_fingerprint(messages[start:end])) in selected:
+                for message in messages[start:end]:
+                    message.setdefault("_meta", {}).update(
+                        snipped=True, snip_reason="force_snip"
+                    )
+        return messages
 
     @property
     def revision(self):
@@ -47,40 +65,33 @@ class Session:
             questions=wait.payload["questions"], awaiting="question"
         )
 
-    def _update(self, change) -> None:
-        """Commit host data through the public store's revision contract, only between runs."""
-        core = self.core
-        with core.exclusive():
-            state = core.state
-            change(state)
-            state.revision += 1
-            core.store.save(state, expected_revision=core.revision)
-            self.core = CoreSession.load(core.store, core.id)
-
     def update_metadata(self, **values) -> None:
-        self._update(lambda state: state.metadata.update(values))
+        self.core.update_metadata(**values)
 
     def force_snip_turns(self, selectors):
         from penhin_code.agent.context import (
             conversation_turn_ranges,
             selected_turn_numbers,
         )
-        from penhin_code.agent.projection import mark_message_snipped
+        from penhin_code.agent.projection import turn_fingerprint
 
         if not self.core.inspect().can_accept_query or self.planning.awaiting:
             raise ValueError("Finish the pending interaction before snipping")
         selected = selected_turn_numbers(selectors)
         count = 0
 
-        def change(state):
-            nonlocal count
-            for number, start, end, _ in conversation_turn_ranges(state.messages):
-                if number in selected:
-                    for message in state.messages[start:end]:
-                        mark_message_snipped(message, reason="force_snip")
-                        count += 1
-
-        self._update(change)
+        state = self.core.state
+        hidden = state.metadata.get("snipped_turns", [])
+        for number, start, end, _ in conversation_turn_ranges(state.messages):
+            if number in selected:
+                marker = {
+                    "start": start,
+                    "fingerprint": turn_fingerprint(state.messages[start:end]),
+                }
+                if marker not in hidden:
+                    hidden.append(marker)
+                count += end - start
+        self.update_metadata(snipped_turns=hidden)
         return count
 
     def save_dialogue(self, kind: str, state) -> None:

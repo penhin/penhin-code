@@ -16,11 +16,25 @@ uv run penhin
 ```sh
 python -m venv .venv
 # 激活环境后，在 penhin-code 仓库中执行：
-python -m pip install -e '../penhin[providers,keyring]' -e '.[dev]'
+python -m pip install --config-settings editable_mode=strict -e '../penhin[providers,keyring]' -e '.[dev]'
 penhin
 ```
 
-发行包依赖 `penhin[providers,keyring]>=0.1,<0.2`。发布 penhin-code 前，需要先发布满足当前接口的 Penhin 版本。两个项目的 Python 导入名分别是 `penhin_code` 和 `penhin`。
+发行包依赖 `penhin[providers,keyring]>=0.1.1,<0.2`，使用内核的 metadata 更新接口。发布 penhin-code 前，需要先发布满足当前接口的 Penhin 版本。两个项目的 Python 导入名分别是 `penhin_code` 和 `penhin`。
+
+### IDE 与源码导入
+
+两个项目都把 `src/` 映射到各自的导入包名。setuptools 默认 editable 安装可能使用动态 import hook，Python 可以运行，但 Pylance/Pyright 无法解析这些路径。uv 已配置 `editable_mode=strict`，pip 安装时也应保留上面的选项；这种方式生成静态分析器可读取的路径和源码链接。
+
+VS Code 的仓库配置默认使用本仓库的 `.venv`。如果之前选过其他解释器，请执行 `Python: Select Interpreter`，选择当前仓库的 `.venv`，再执行 `Python: Restart Language Server`。单独打开 Penhin 内核仓库时，按其 README 创建它自己的 `.venv`。
+
+strict 模式下，编辑已有文件会立即生效；新增或重命名模块后，需要刷新源码链接：
+
+```sh
+uv sync --extra dev --reinstall-package penhin --reinstall-package penhin-code
+```
+
+使用 pip 时重新执行上面的 editable 安装命令。开发期间保留 `build/__editable__.*`；删除 `build/` 后也需要重新安装。
 
 ## 开始使用
 
@@ -55,6 +69,12 @@ penhin --inspect-session SESSION_ID
 /tree [revision]       列出检查点，或恢复指定版本
 /fork [revision]       从当前或指定版本派生会话
 /rename <name>         为会话命名
+/cancel                取消当前运行；非选择状态下 Esc 同样可取消
+/continue              继续未完成任务或待回答请求
+/recover               核对中断工具的实际结果，并记录成功或失败
+/output output:ID [偏移] 分页读取保存的输出，字节偏移从 1 开始
+/changes               查看本轮文件变化、命令、失败项和输出引用
+/context               查看最近请求的上下文估算、逐次模型用量及压缩记录
 /plugin                查看已安装的原生 Penhin 插件
 /help                  查看全部命令
 ```
@@ -65,13 +85,23 @@ penhin --inspect-session SESSION_ID
 
 ## 工具、规划与恢复
 
-内置工具为 `read`、`edit`、`bash`、`ask_user`，均使用原生 `penhin.Tool`，参数 Schema 与执行校验由同一个 Pydantic 模型生成。`read` 支持目录分页、文件名过滤、内容搜索和文件快照；`edit` 支持快照校验的多文件修改，并保留单文件 `path/old/new` 精确替换；`bash` 用于新建文件和运行检查。
+内置工具为 `read`、`edit`、`bash`、`ask_user`，均使用原生 `penhin.Tool`，参数 Schema 与执行校验由同一个 Pydantic 模型生成。`read` 支持目录分页、文件名过滤、内容搜索和文件快照；`edit` 支持快照校验的多文件修改，并保留单文件 `path/old/new` 精确替换；新建文件通过 `bash` 完成。文件修改的审批显示文件列表、增删行数和 unified diff；过长的 diff 可通过输出引用回看。执行时仍重新校验文件快照。
+
+`bash` 用于执行命令与检查，`timeout_seconds` 默认 300 秒，可设置到 86400 秒。stdout/stderr 持续读取、脱敏并展示，结果保留有限尾部；每路输出最多保存 32 MiB，达到上限会明确返回 `storage_truncated`。内存使用不随总日志量增长。超时或取消会清理命令进程；POSIX 使用独立进程组，Windows 使用进程树终止，主动脱离进程组的程序不属于这个清理保证。本版本管理前台命令，不提供跨进程后台任务调度。`bash` 工具契约升为版本 2，旧版本待审批调用需重新提出。
+
+命令日志、过长 diff 和大工具结果由宿主保存在 `.penhin/outputs/`。模型使用 `read(path="output:...", offset=1, limit=16000)` 读取，用户使用 `/output`；跟随 `next_offset` 可继续读取，偏移是 UTF-8 字节位置，文件读取仍使用行号偏移。引用可以跨 CLI 重启使用，不会开放任意内部状态文件的读取权限。
+
+宿主启用内核的 64 KiB 工具结果预算。包括插件在内的超大结果保存为本地输出，模型收到有限预览和引用，并保留原来的错误状态。普通运行和审批/澄清恢复使用相同的上下文超限处理：压缩后继续已提交的执行，不重新提交问题、批准或重跑已完成工具。上下文数字是最近请求的宿主投影估算，插件变换可能增加内容；内核在全部变换完成后执行最终预算检查。`/context` 也展示 Provider 返回的逐次用量与压缩前后估算。
 
 `/plan` 只能由用户开启。规划期间只允许 `read` 和 `ask_user`，包括插件在内的其它工具都会被拒绝。模型通过问题完善需求，随后展示完整计划；回答问题不等于批准实施。选择「实施计划」后自动继续，工具调用仍遵守当前权限。选择「计划有问题」后可输入反馈，再次等待完整计划批准。
 
 澄清支持三项建议及自由文本。问题、逐项答案、规划反馈和批准随内核会话保存；取消输入后可以恢复。执行前保存检查点，执行结果未能确认时不会盲目重跑。
 
 所有入口共用 `.penhin/core-sessions/`，可用 `--state-dir` 覆盖。恢复时校验工作区身份。`/tree` 使用内核的数字 revision；恢复或派生对话不会撤销文件、Shell 等外部副作用。
+
+执行中取消可能留下结果待核对的工具。`/recover` 展示调用和已保存的命令输出，用户检查实际结果后选择记录成功或失败；记录本身不重跑工具，也不自动继续，随后使用 `/continue`。JSON 入口保留 `--resolve`。任务报告保存在工作区 `.penhin/reports/`，报告引用通过会话 metadata 提交；日志与报告不随 `--state-dir` 移动。报告比较任务开始时与暂停/结束时的文件内容，单列 Git 中原有修改，记录执行命令、退出码、失败项和模型用量。它表示本轮期间观察到的变化，不把外部编辑自动归因于 Agent，也不承担执行恢复的事实来源；以 Penhin 会话状态为准。
+
+会话名称、规划、澄清和上下文隐藏标记通过内核 `update_metadata()` 保存。`/force-snip` 在宿主投影中隐藏完整轮次，原始执行消息保持不变，压缩时同样遵守这些隐藏标记。
 
 ## 插件属于 Penhin
 

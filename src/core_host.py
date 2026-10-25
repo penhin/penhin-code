@@ -75,6 +75,8 @@ def main(argv=None, *, connect=None) -> int:
             from dataclasses import asdict
 
             snapshot = _snapshot(session)
+            snapshot["report"] = runner.report.summary()
+            snapshot["recovery"] = runner.recovery_info()
             request = runner.input_request
             snapshot["request"] = asdict(request) if request else None
             if request:
@@ -90,6 +92,9 @@ def main(argv=None, *, connect=None) -> int:
     def observe(kind, **payload):
         if kind == "text_delta":
             print(payload["text"], end="", file=sys.stderr, flush=True)
+        elif kind == "tool_output":
+            from penhin_code.cli.tool_preview import terminal_text
+            print(terminal_text(payload["text"]), end="", file=sys.stderr, flush=True)
 
     if connect is None and not args.resolve:
         from penhin_code.auth import auth_service
@@ -151,6 +156,9 @@ def main(argv=None, *, connect=None) -> int:
             else:
                 result = runner.run(args.query)
             snapshot = _snapshot(context.core, result)
+            snapshot["report"] = runner.report.summary()
+            snapshot["recovery"] = runner.recovery_info()
+            snapshot["context"] = runner.context_usage
             request = runner.input_request
             from dataclasses import asdict
 

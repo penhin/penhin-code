@@ -250,6 +250,9 @@ def main(argv=None) -> None:
     terminal = None
 
     def submit_input(user_input: str) -> None:
+        if user_input.strip() == "/cancel":
+            runner.cancel()
+            return
         if user_input in {"q", "quit", "exit"}:
             if terminal is not None:
                 terminal.app.exit()
@@ -269,7 +272,8 @@ def main(argv=None) -> None:
         pending.submit(f"/permission {next_mode}")
 
     terminal = ui.TerminalInterface(
-        submit_input, completer=command_completer, cycle_permission=cycle_permission
+        submit_input, completer=command_completer, cycle_permission=cycle_permission,
+        cancel_run=runner.cancel,
     )
     ui.restore_queued_prompts = pending.restore_all
     ui.activate_terminal(terminal, context, pending)

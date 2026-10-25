@@ -2,10 +2,19 @@ from __future__ import annotations
 
 import copy
 import uuid
+import hashlib
+import json
 from typing import Any
 
 
 INTERNAL_META = "_meta"
+
+
+def turn_fingerprint(messages) -> str:
+    # Usage metadata changes on compaction; identity uses conversation content.
+    content = [{"role": item["role"], "content": item["content"]} for item in messages]
+    return hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
 def ensure_message_id(message: dict[str, Any]) -> str:
     meta = message.setdefault(INTERNAL_META, {})
     message_id = meta.get("id")

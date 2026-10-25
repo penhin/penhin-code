@@ -57,7 +57,7 @@ def test_real_file_tools_and_approval_share_the_core_loop(tmp_path, make_runner)
     assert (tmp_path / "note.txt").read_text() == "after"
     assert len(provider.requests) == 3
     assert events.count("tool_finished") == 2
-    assert events[-1] == "assistant_finished"
+    assert events[-1] == "run_summary"
     assert {item["name"] for item in provider.requests[0].tools} == {
         "read",
         "edit",
