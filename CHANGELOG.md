@@ -15,6 +15,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Changed
 
+- Resolve Penhin from the package index using its declared version range, so a standalone CLI checkout can install without a sibling core repository or a Git source override.
 - Require Penhin 0.1.1 and use its public metadata update interface; keep context hiding in host metadata instead of rewriting core messages.
 - Apply the same budget recovery to ordinary runs and approval/clarification resumes without repeating completed effects.
 - Version the bash tool contract as 2; pending calls from older contracts must be reissued.

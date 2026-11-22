@@ -4,37 +4,54 @@ Penhin Code 是围绕 [Penhin 内核](https://github.com/penhin/penhin) 运行�
 
 ## 安装
 
-Python 3.11+。从源码开发时，把 `penhin` 与 `penhin-code` 放在相邻目录，在本仓库执行：
+需要 Python 3.11+、Git 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。只需克隆本仓库：
 
 ```sh
-uv sync --extra dev
+git clone https://github.com/penhin/penhin-code.git
+cd penhin-code
+uv sync
 uv run penhin
 ```
 
-`pyproject.toml` 的 uv source 指向相邻仓库的 Penhin 源码。也可以在独立虚拟环境中安装两个项目：
+uv 会创建 `.venv`，从 PyPI 自动安装 `penhin[providers,keyring]>=0.1.1,<0.2` 及其它依赖。无需手动克隆 Penhin，也没有相邻目录要求。开发和运行测试时使用 `uv sync --extra dev`。
+
+也可以使用 pip。在克隆后的本仓库目录创建并激活独立虚拟环境，然后安装 CLI：
 
 ```sh
 python -m venv .venv
-# 激活环境后，在 penhin-code 仓库中执行：
-python -m pip install --config-settings editable_mode=strict -e '../penhin[providers,keyring]' -e '.[dev]'
+# 激活环境后：
+python -m pip install .
 penhin
 ```
 
-发行包依赖 `penhin[providers,keyring]>=0.1.1,<0.2`，使用内核的 metadata 更新接口。发布 penhin-code 前，需要先发布满足当前接口的 Penhin 版本。两个项目的 Python 导入名分别是 `penhin_code` 和 `penhin`。
+Penhin 作为独立包发布到 [PyPI](https://pypi.org/project/penhin/)，其他项目也可以通过包名和版本范围依赖它。依赖没有本地路径或 Git 提交覆盖。两个项目的 Python 导入名分别是 `penhin_code` 和 `penhin`。
 
 ### IDE 与源码导入
 
-两个项目都把 `src/` 映射到各自的导入包名。setuptools 默认 editable 安装可能使用动态 import hook，Python 可以运行，但 Pylance/Pyright 无法解析这些路径。uv 已配置 `editable_mode=strict`，pip 安装时也应保留上面的选项；这种方式生成静态分析器可读取的路径和源码链接。
+两个项目都把 `src/` 映射到各自的导入包名。setuptools 默认 editable 安装可能使用动态 import hook，Python 可以运行，但 Pylance/Pyright 无法解析这些路径。uv 已为 CLI 配置 `editable_mode=strict`；使用 pip 开发 CLI 时，在上面的安装命令中把 `.` 换成 `--config-settings editable_mode=strict -e '.[dev]'`。这种方式生成静态分析器可读取的路径和源码链接。默认安装的 Penhin 是虚拟环境中的普通包。
 
 VS Code 的仓库配置默认使用本仓库的 `.venv`。如果之前选过其他解释器，请执行 `Python: Select Interpreter`，选择当前仓库的 `.venv`，再执行 `Python: Restart Language Server`。单独打开 Penhin 内核仓库时，按其 README 创建它自己的 `.venv`。
 
 strict 模式下，编辑已有文件会立即生效；新增或重命名模块后，需要刷新源码链接：
 
 ```sh
-uv sync --extra dev --reinstall-package penhin --reinstall-package penhin-code
+uv sync --extra dev --reinstall-package penhin-code
 ```
 
 使用 pip 时重新执行上面的 editable 安装命令。开发期间保留 `build/__editable__.*`；删除 `build/` 后也需要重新安装。
+
+### 同时开发内核
+
+需要联调本机 Penhin 源码时，先完成上述 uv 安装，再显式覆盖当前虚拟环境中的内核：
+
+```sh
+uv pip install --config-settings editable_mode=strict -e '../penhin[providers,keyring]'
+uv run --no-sync penhin
+# 联调测试也保留本机覆盖：
+uv run --no-sync pytest -q
+```
+
+这里的路径可换成任意 Penhin checkout。新增内核模块后重新执行 editable 安装。联调期间使用 `--no-sync`；执行 `uv sync --extra dev` 会恢复包索引中的依赖。升级内核时，先发布 Penhin 新版本，再按接口兼容性调整本仓库的版本范围，运行 `uv lock --upgrade-package penhin` 并完成测试与 wheel 检查。
 
 ## 开始使用
 

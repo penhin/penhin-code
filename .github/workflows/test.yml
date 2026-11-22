@@ -12,15 +12,11 @@ jobs:
         python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/checkout@v7
-        with:
-          repository: penhin/penhin
-          path: .core
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install --config-settings editable_mode=strict -e './.core[providers,keyring]' -e '.[dev]'
+      - run: python -m pip install --config-settings editable_mode=strict -e '.[dev]'
       - run: python -m pytest -q
       - run: python -m compileall -q src
       - run: python -m pip install build && python -m build
@@ -30,4 +26,4 @@ jobs:
           cd "${RUNNER_TEMP}"
           penhin --help
           penhin-core --help
-          python -c "from penhin_code.agent.runner import AgentRunner; from penhin import Agent; assert AgentRunner.__module__.startswith('penhin_code')"
+          python -I -c "import pathlib, sys, penhin, penhin_code; from penhin_code.agent.runner import AgentRunner; from penhin import Agent; assert all(pathlib.Path(p.__file__).resolve().is_relative_to(pathlib.Path(sys.prefix).resolve()) for p in (penhin, penhin_code))"
