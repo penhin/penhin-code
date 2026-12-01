@@ -1,6 +1,7 @@
 """Bounded, plain-text previews of untrusted Tool Invocation input."""
 
-from penhin.auth.secrets import redact_text, sensitive_name
+from penhin import redact_text
+from penhin.auth.secrets import sensitive_name
 
 
 MAX_TOOL_CARD_CHARS = 1_200

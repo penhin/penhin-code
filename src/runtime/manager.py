@@ -1,15 +1,12 @@
 """Application-owned model selection and construction."""
 
 from __future__ import annotations
-from penhin.auth.service import AuthService
+from penhin import AuthService, AuthenticationRequired, ModelClient
 from penhin_code.auth import auth_service
-from penhin.auth.providers import provider_auth_ids
-from penhin.auth.storage import CredentialStoreUnavailable
-from penhin_code.infrastructure.config import get_provider_thinking_level
+from penhin.auth import provider_auth_ids, CredentialStoreUnavailable
+from penhin_code.infrastructure.config import get_provider_thinking_level, set_model_selection
 from penhin_code.runtime.models import validate_model
-from penhin import ModelClient
 from dataclasses import dataclass
-from penhin.auth.models import AuthenticationRequired
 from .settings import (
     build_circuit_breaker,
     build_compact_circuit_breaker,
@@ -31,6 +28,13 @@ class RuntimeStatus:
     auth_expires_at: int | None = None
 
 
+class RuntimeCleanupError(RuntimeError):
+    """The new selection is active, but closing the previous connection failed."""
+
+
+_CONFIGURED_THINKING = object()
+
+
 class RuntimeManager:
     def __init__(self, auth: AuthService | None = None) -> None:
         self.auth = auth
@@ -38,7 +42,6 @@ class RuntimeManager:
 
     def initialize(self, required: bool = True) -> None:
         load_environment()
-        self.close()
         try:
             self.switch_provider(
                 configured_provider(), configured_model(configured_provider())
@@ -57,7 +60,15 @@ class RuntimeManager:
     def available(self) -> bool:
         return self._runtime is not None
 
-    def switch_provider(self, provider: str, model: str) -> None:
+    def switch_provider(
+        self,
+        provider: str,
+        model: str,
+        *,
+        thinking_level: str | None | object = _CONFIGURED_THINKING,
+        persist: bool = False,
+    ) -> None:
+        """Construct before switching; callers serialize this with model execution."""
         if provider not in provider_auth_ids():
             raise ValueError(f"Unsupported provider: {provider}")
         auth = self.auth if self.auth is not None else auth_service()
@@ -67,34 +78,58 @@ class RuntimeManager:
             )
         validate_model(provider, model)
         window = configured_context_window(provider, model)
+        level = (
+            get_provider_thinking_level(provider) or None
+            if thinking_level is _CONFIGURED_THINKING
+            else thinking_level
+        )
         replacement = ModelClient.connect(
             provider,
             model,
             auth=auth,
             provider_options=configured_provider_options(provider),
-            thinking_level=get_provider_thinking_level(provider) or None,
+            thinking_level=level,
             circuit_breaker=build_circuit_breaker(),
             compact_circuit_breaker=build_compact_circuit_breaker(),
             context_window=window,
         )
 
-        self.close()
+        try:
+            if persist:
+                set_model_selection(provider, model, level)
+        except BaseException as failure:
+            try:
+                replacement.close()
+            except BaseException as cleanup:
+                raise BaseExceptionGroup(
+                    "Saving the model selection and closing its unused connection failed",
+                    [failure, cleanup],
+                ) from None
+            raise
+        previous = self._runtime
         self._runtime = replacement
+        if previous is not None:
+            try:
+                previous.close()
+            except Exception as error:
+                raise RuntimeCleanupError(
+                    f"Switched to {provider}/{model}; previous connection cleanup failed: {error}"
+                ) from error
 
     def close(self):
-        if self._runtime is not None:
-            self._runtime.close()
-            self._runtime = None
+        previous, self._runtime = self._runtime, None
+        if previous is not None:
+            previous.close()
 
     def set_model(self, model: str) -> None:
         current = self.current()
-        validate_model(current.provider_id, model)
-        current.model = model
-        current.context_window = configured_context_window(current.provider_id, model)
-        current.continuation = None
+        self.switch_provider(
+            current.provider_id, model, thinking_level=current.thinking_level,
+        )
 
     def set_thinking_level(self, level: str | None) -> None:
-        self.current().thinking_level = level
+        current = self.current()
+        self.switch_provider(current.provider_id, current.model, thinking_level=level)
 
     def status(self) -> RuntimeStatus:
         current = self._runtime

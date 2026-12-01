@@ -181,8 +181,10 @@ def test_compaction_omits_snipped_turns_without_revealing_them_again(make_runner
     runner.compact()
     assert not any("hide this" in str(message) for message in runner.session.messages)
     assert runner.session.core.state.metadata["snipped_turns"] == []
-    # Two retained visible turns need no summarizer request.
-    assert len(provider.requests) == 3
+    # Manual compaction summarizes the visible completed turns, including the latest.
+    assert len(provider.requests) == 4
+    assert "hide this" not in provider.requests[-1].messages[0]["content"]
+    assert "summary" in runner.session.messages[0]["content"]
 
 
 def test_preview_represents_newline_only_changes(tmp_path, make_runner):

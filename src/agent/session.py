@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from uuid import uuid4
 
 from penhin import Session as CoreSession
-
 from penhin_code.agent.clarification import ClarificationState
 from penhin_code.agent.planning import PlanningState
 from penhin_code.permissions import ApprovalFlow, normalize_permission_mode
@@ -24,10 +24,12 @@ class Session:
         return self.project_snips(state.messages, state.metadata)
 
     def project_snips(self, messages, metadata=None):
-        from penhin_code.agent.context import conversation_turn_ranges
+        from penhin_code.agent.context import conversation_turn_ranges, snips_compacted
         from penhin_code.agent.projection import turn_fingerprint
 
         metadata = metadata if metadata is not None else self.core.state.metadata
+        if not metadata.get("snipped_turns") or snips_compacted(messages, metadata):
+            return messages
         selected = {
             (item["start"], item["fingerprint"])
             for item in metadata.get("snipped_turns", [])
@@ -72,6 +74,7 @@ class Session:
         from penhin_code.agent.context import (
             conversation_turn_ranges,
             selected_turn_numbers,
+            snips_compacted,
         )
         from penhin_code.agent.projection import turn_fingerprint
 
@@ -81,7 +84,10 @@ class Session:
         count = 0
 
         state = self.core.state
-        hidden = state.metadata.get("snipped_turns", [])
+        hidden = (
+            [] if snips_compacted(state.messages, state.metadata)
+            else state.metadata.get("snipped_turns", [])
+        )
         for number, start, end, _ in conversation_turn_ranges(state.messages):
             if number in selected:
                 marker = {
@@ -91,7 +97,7 @@ class Session:
                 if marker not in hidden:
                     hidden.append(marker)
                 count += end - start
-        self.update_metadata(snipped_turns=hidden)
+        self.update_metadata(snipped_turns=hidden, snipped_generation=uuid4().hex)
         return count
 
     def save_dialogue(self, kind: str, state) -> None:
@@ -104,6 +110,7 @@ class Session:
                 import json
 
                 values["planning_submission"] = {
+                    "id": uuid4().hex,
                     "query": feedback.message
                     + "\n"
                     + json.dumps(feedback.data, ensure_ascii=False),

@@ -1,15 +1,35 @@
 import ast
 import subprocess
 import sys
+from importlib.util import resolve_name
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src"
 
 
-def imports(path):
+def imports(path, package_root=PACKAGE):
     tree = ast.parse(path.read_text())
-    return {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
+    package = ".".join(("penhin_code", *path.relative_to(package_root).parent.parts))
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            name = node.module or ""
+            if node.level:
+                name = resolve_name("." * node.level + name, package)
+            if name:
+                found.add(name)
+                found.update(f"{name}.{alias.name}" for alias in node.names)
+    return found
+
+
+def test_boundary_check_resolves_relative_and_plain_imports(tmp_path):
+    path = tmp_path / "agent" / "runner.py"
+    path.parent.mkdir()
+    path.write_text("from ..cli import ui\nfrom .. import providers\nimport penhin_code.plugins\n")
+    assert {"penhin_code.cli", "penhin_code.providers", "penhin_code.plugins"} <= imports(path, tmp_path)
 
 
 def test_kernel_implementations_and_old_plugin_platform_are_retired():

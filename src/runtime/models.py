@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
-from penhin.auth.providers import provider_auth_ids
+from penhin.auth import provider_auth_ids
 from penhin.models import model_profiles
 
 

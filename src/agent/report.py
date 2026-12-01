@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from threading import RLock
 
-from penhin.auth.secrets import safe_value
+from penhin import safe_value
 from penhin_code.infrastructure.atomic_io import atomic_write_text
 from penhin_code.tools.builtin.workspace import (
     iter_workspace_files,

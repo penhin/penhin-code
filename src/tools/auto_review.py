@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from penhin_code.approval_rules import bash_command_operations
 from penhin_code.tools.builtin.shell import command_is_dangerous, command_references_ignored_path
-from penhin.auth.secrets import safe_value
+from penhin import safe_value
 import json
 import shlex
 
@@ -40,18 +40,10 @@ def review_bash(command: object, runtime=None) -> ReviewDecision:
     try:
         if runtime is None:
             return ReviewDecision(ASK_USER, "reviewer_unavailable")
-        from copy import copy
-        reviewer = copy(runtime)
-        reviewer.continuation = None
-        response = reviewer.call_with_retry(
+        text = runtime.generate_text(
             system=REVIEW_SYSTEM,
-            messages=[{"role": "user", "content": f"Command summary: {json.dumps(safe_value({'command': command}), ensure_ascii=False)}"}],
+            prompt=f"Command summary: {json.dumps(safe_value({'command': command}), ensure_ascii=False)}",
             max_tokens=8,
-        )
-        text = "".join(
-            str(block.get("text", ""))
-            for block in getattr(response, "content", [])
-            if isinstance(block, dict) and block.get("type") == "text"
         ).strip()
     except Exception:
         return ReviewDecision(ASK_USER, "reviewer_unavailable")

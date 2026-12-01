@@ -1,4 +1,5 @@
 import pytest
+from types import SimpleNamespace
 from penhin import ModelClient
 from penhin.auth import AuthService, InMemoryCredentialStore
 from penhin.models import model_profiles
@@ -80,3 +81,91 @@ def test_custom_transport_options_are_owned_by_core_client(monkeypatch):
     assert configured_provider_options("deepseek") == {
         "base_url": "https://gateway.example/v1"
     }
+
+
+def test_failed_selection_preserves_live_connection_and_config(monkeypatch):
+    manager = runtime.RuntimeManager()
+    previous = SimpleNamespace(provider_id="openai", model="old", thinking_level=None)
+    manager._runtime = previous
+    saved = []
+    monkeypatch.setattr(runtime, "auth_service", lambda: object())
+    monkeypatch.setattr(runtime, "set_model_selection", lambda *args: saved.append(args))
+
+    def fail(*args, **kwargs):
+        raise ValueError("invalid model options")
+
+    monkeypatch.setattr(ModelClient, "connect", fail)
+    with pytest.raises(ValueError, match="invalid model options"):
+        manager.switch_provider("openai", "new", thinking_level="high", persist=True)
+    assert manager.current() is previous
+    assert saved == []
+
+
+def test_model_and_thinking_changes_replace_client_without_mutating_old_one(monkeypatch):
+    manager = runtime.RuntimeManager()
+    connections = []
+    monkeypatch.setattr(runtime, "auth_service", lambda: object())
+
+    def connect(provider, model, **kwargs):
+        client = SimpleNamespace(
+            provider_id=provider, model=model, thinking_level=kwargs["thinking_level"],
+            closed=0, continuation={"turn": model},
+        )
+        def close():
+            client.closed += 1
+        client.close = close
+        connections.append(client)
+        return client
+
+    monkeypatch.setattr(ModelClient, "connect", connect)
+    manager.switch_provider("openai", "old", thinking_level=None)
+    manager.set_model("new")
+    manager.set_thinking_level("high")
+    assert [(item.model, item.thinking_level) for item in connections] == [
+        ("old", None), ("new", None), ("new", "high"),
+    ]
+    assert [item.closed for item in connections] == [1, 1, 0]
+    assert connections[0].continuation == {"turn": "old"}
+    manager.close()
+    manager.close()
+    assert connections[-1].closed == 1
+
+
+def test_persistence_failure_closes_unused_replacement(monkeypatch):
+    manager = runtime.RuntimeManager()
+    previous = SimpleNamespace(model="old")
+    manager._runtime = previous
+    closed = []
+    replacement = SimpleNamespace(close=lambda: closed.append(True))
+    monkeypatch.setattr(runtime, "auth_service", lambda: object())
+    monkeypatch.setattr(ModelClient, "connect", lambda *args, **kwargs: replacement)
+
+    def fail(*args):
+        raise OSError("read-only config")
+
+    monkeypatch.setattr(runtime, "set_model_selection", fail)
+    with pytest.raises(OSError, match="read-only config"):
+        manager.switch_provider("openai", "new", persist=True)
+    assert manager.current() is previous
+    assert closed == [True]
+
+
+def test_cleanup_failure_keeps_new_persisted_selection(monkeypatch):
+    manager = runtime.RuntimeManager()
+    calls = []
+
+    def close():
+        calls.append("close old")
+        raise OSError("transport close")
+
+    manager._runtime = SimpleNamespace(close=close)
+    replacement = SimpleNamespace(close=lambda: calls.append("close new"))
+    monkeypatch.setattr(runtime, "auth_service", lambda: object())
+    monkeypatch.setattr(ModelClient, "connect", lambda *args, **kwargs: replacement)
+    monkeypatch.setattr(runtime, "set_model_selection", lambda *args: calls.append(args))
+    with pytest.raises(runtime.RuntimeCleanupError, match="Switched to openai/new"):
+        manager.switch_provider("openai", "new", thinking_level=None, persist=True)
+    assert manager.current() is replacement
+    assert calls == [("openai", "new", None), "close old"]
+    manager.close()
+    assert calls.count("close old") == 1

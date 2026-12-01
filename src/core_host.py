@@ -14,6 +14,7 @@ from penhin_code.tools.workspace import Workspace
 from penhin_code.agent.session import Session as CodingSession
 from penhin_code.agent.runner import AgentRunner
 from penhin_code.agent.session_store import load_session
+from penhin_code.runtime.enhancements import discover_enhancements
 
 
 def _snapshot(session: Session, result=None) -> dict:
@@ -36,7 +37,14 @@ def main(argv=None, *, connect=None) -> int:
     parser.add_argument("--session", help="load an existing core session")
     parser.add_argument("--provider", default="openai")
     parser.add_argument("--model", help="model ID chosen by the host")
-    parser.add_argument("--plugin", action="append", default=[], metavar="REFERENCE")
+    parser.add_argument(
+        "--enable", action="append", default=[], metavar="CAPABILITY",
+        help="enable an available capability for this session (repeatable)",
+    )
+    parser.add_argument("--list-capabilities", action="store_true")
+    parser.add_argument(
+        "--plugin", action="append", default=[], metavar="REFERENCE", help=argparse.SUPPRESS,
+    )
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--status", action="store_true")
     actions.add_argument("--reply", metavar="REQUEST_ID")
@@ -53,6 +61,9 @@ def main(argv=None, *, connect=None) -> int:
         "--result", help='reconciled ToolResult JSON, e.g. {"value":"verified"}'
     )
     args = parser.parse_args(argv)
+    if args.list_capabilities:
+        print(json.dumps({"capabilities": list(discover_enhancements())}, ensure_ascii=False))
+        return 0
     action = args.status or args.reply or args.resolve
     if action and (not args.session or args.query is not None):
         parser.error(
@@ -126,6 +137,8 @@ def main(argv=None, *, connect=None) -> int:
         )
         print(f"Session: {core.id}", file=sys.stderr, flush=True)
         try:
+            for name in args.enable:
+                runner.enable_capability(name)
             for reference in args.plugin:
                 runner.activate_plugin(reference)
             if args.reply:

@@ -16,6 +16,12 @@ from penhin_code.tools.workspace import current_workspace
 
 
 def core_result(result: Result) -> ToolResult:
+    """Map the bounded, JSON-serializable business result into one native result.
+
+    The value retains ok/message/data/error/meta (including output references).
+    Native error carries the stable code; per-string truncation stays owned by
+    Result.to_json so persistence sees exactly the same bounded representation.
+    """
     return ToolResult(
         value=json.loads(result.to_json()),
         error=None if result.ok else result.meta.get("code", "tool_failed"),

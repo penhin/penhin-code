@@ -10,7 +10,7 @@ from penhin_code.infrastructure.atomic_io import atomic_write_text
 CONFIG_DIR = Path.home() / ".penhin"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 ENV_FILE = CONFIG_DIR / ".env"
-DEFAULT_CONFIG = {"permission_mode": "default"}
+DEFAULT_CONFIG = {"permission_mode": "default", "language": "en"}
 PACKAGE_NAME = "penhin-code"
 
 
@@ -56,6 +56,19 @@ def get_permission_mode() -> str:
 def set_permission_mode(mode: str) -> None:
     config = load_config()
     config["permission_mode"] = mode
+    save_config(config)
+
+
+def get_language() -> str:
+    language = load_config().get("language", "en")
+    return language if language in ("en", "zh") else "en"
+
+
+def set_language(language: str) -> None:
+    if language not in ("en", "zh"):
+        raise ValueError("Supported languages: en, zh")
+    config = load_config()
+    config["language"] = language
     save_config(config)
 
 
@@ -106,4 +119,19 @@ def get_active_provider() -> str:
 def set_active_provider(provider: str) -> None:
     config = load_config()
     config["active_provider"] = provider
+    save_config(config)
+
+
+def set_model_selection(provider: str, model: str, thinking_level: str | None) -> None:
+    """Persist one complete model selection with a single atomic file write."""
+    config = load_config()
+    models = config.get("provider_models", {})
+    levels = config.get("provider_thinking_levels", {})
+    config["active_provider"] = provider
+    config["provider_models"] = {
+        **(models if isinstance(models, dict) else {}), provider: model,
+    }
+    config["provider_thinking_levels"] = {
+        **(levels if isinstance(levels, dict) else {}), provider: thinking_level or "",
+    }
     save_config(config)

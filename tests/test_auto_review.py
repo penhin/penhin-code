@@ -1,5 +1,3 @@
-from types import SimpleNamespace
-
 from penhin_code.tools.auto_review import ALLOW, ASK_USER, review_bash
 
 
@@ -8,9 +6,9 @@ class Runtime:
         self.text = text
         self.calls = []
 
-    def call_with_retry(self, **kwargs):
+    def generate_text(self, **kwargs):
         self.calls.append(kwargs)
-        return SimpleNamespace(content=[{"type": "text", "text": self.text}])
+        return self.text
 
 
 def test_static_readonly_command_needs_no_reviewer() -> None:
@@ -31,6 +29,7 @@ def test_eligible_unmatched_command_uses_bounded_semantic_review() -> None:
     assert decision.decision == ALLOW
     assert decision.evidence == "semantic"
     assert runtime.calls[0]["max_tokens"] == 8
+    assert "npm test" in runtime.calls[0]["prompt"]
 
 
 def test_uncertain_or_high_risk_commands_ask_without_reviewer() -> None:
@@ -40,3 +39,12 @@ def test_uncertain_or_high_risk_commands_ask_without_reviewer() -> None:
     assert review_bash("pytest -q && rm scratch", runtime).decision == ASK_USER
     assert review_bash("npm publish", Runtime("maybe")).decision == ASK_USER
     assert runtime.calls == []
+
+
+def test_failed_or_empty_text_review_asks_user() -> None:
+    class Unavailable:
+        def generate_text(self, **kwargs):
+            raise RuntimeError("offline")
+
+    assert review_bash("npm test", Unavailable()).evidence == "reviewer_unavailable"
+    assert review_bash("npm test", Runtime("")).decision == ASK_USER

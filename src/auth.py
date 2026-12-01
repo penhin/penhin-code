@@ -2,8 +2,8 @@
 
 from penhin.auth import AuthService, AuthResolver
 import os
-from penhin.auth.providers import provider_auth_ids, provider_key_name
-from penhin.auth.storage import (
+from penhin.auth import (
+    provider_auth_ids, provider_key_name,
     FileCredentialStore,
     KeyringCredentialStore,
     CredentialStoreUnavailable,

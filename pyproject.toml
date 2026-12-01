@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "penhin-code"
-version = "0.1.1"
+version = "0.1.2"
 description = "面向本地开发的轻量 coding agent"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -22,7 +22,7 @@ classifiers = [
   "Topic :: Software Development",
 ]
 dependencies = [
-  "penhin[providers,keyring]>=0.1.1,<0.2",
+  "penhin[providers,keyring]>=0.1.2,<0.2",
   "pydantic>=2.11,<3",
   "pyyaml>=6.0",
   "prompt_toolkit>=3.0.52",
