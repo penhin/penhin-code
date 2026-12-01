@@ -14,3 +14,4 @@ class CommandSpec:
     name: str
     description: str
     handler: CommandHandler
+    description_zh: str = ""

@@ -298,7 +298,9 @@ def test_repeated_concurrent_lifecycles_streaming_resize_and_render_failure(runt
                     stream.finish(tokens=turn)
                     # Simulate a card rendering failure, then verify the next
                     # dialogue and ordinary input still render and work.
-                    cards[-1].content = object()
+                    # Futures return in submission order, but workers append
+                    # cards in execution order. Break the last visible card.
+                    terminal.cards[-1].content = object()
                     terminal.app._redraw()
                     assert any("Rendering unavailable" in line for line in screen_lines(terminal))
                     terminal.add_message("agent", "Penhin", "中文 e\u0301 " * 20)

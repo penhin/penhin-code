@@ -213,14 +213,3 @@ def selected_turn_numbers(selectors: list[int | tuple[int, int]]) -> set[int]:
             low, high = sorted((start, end))
             selected.update(range(low, high + 1))
     return selected
-
-
-def parse_snip_selectors(args: list[str]) -> list[int | tuple[int, int]]:
-    selectors = []
-    for arg in args:
-        if "-" in arg:
-            start_text, end_text = arg.split("-", 1)
-            selectors.append((int(start_text), int(end_text)))
-        else:
-            selectors.append(int(arg))
-    return selectors

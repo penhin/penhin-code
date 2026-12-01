@@ -1,19 +1,70 @@
 from __future__ import annotations
 
+import shlex
+from dataclasses import dataclass
+
+from penhin.commands import RegisteredCommand
 from prompt_toolkit.completion import Completer, FuzzyCompleter, WordCompleter
 
 from penhin_code.agent.session import Session
 from penhin_code.cli import ui
+from penhin_code.cli.i18n import tr
 from penhin_code.result import Result
 from penhin_code.skills import load_skill
 
 from .auth import COMMANDS as AUTH_COMMANDS
+from .language import COMMANDS as LANGUAGE_COMMANDS
 from .permissions import COMMANDS as PERMISSION_COMMANDS
 from .runtime import COMMANDS as RUNTIME_COMMANDS
 from .session import COMMANDS as SESSION_COMMANDS
 from .types import CommandSpec
-from .workspace import COMMANDS as WORKSPACE_COMMANDS
-from .plugins import handle_plugin_command
+from .modules import handle_module_command
+
+
+def normalize_command_input(text: str) -> str:
+    """Accept the module picker shortcut without capturing ordinary prose."""
+    return "/module" if text.strip() == "module" else text
+
+
+def is_local_command(text: str) -> bool:
+    text = normalize_command_input(text)
+    return text.startswith("/") and not text.startswith("/skill:")
+
+
+@dataclass(frozen=True)
+class PluginInvocation:
+    """Keep the activation instance captured when input was submitted."""
+
+    text: str
+    command: RegisteredCommand
+    args: tuple[str, ...]
+
+
+class _CommandRegistration:
+    def __init__(self, router, commands):
+        self._router, self._commands = router, commands
+        self._revoked = False
+
+    def publish(self) -> None:
+        if self._revoked:
+            raise RuntimeError("Command registration was revoked")
+        self._router._plugin_commands = {
+            **self._router._plugin_commands,
+            **{f"/{item.id}": item for item in self._commands},
+        }
+
+    def revoke(self) -> None:
+        if self._revoked:
+            return
+        self._revoked = True
+        snapshot = dict(self._router._plugin_commands)
+        for item in self._commands:
+            name = f"/{item.id}"
+            if snapshot.get(name) is item:
+                del snapshot[name]
+            if self._router._reserved.get(name) is self:
+                del self._router._reserved[name]
+        self._router._plugin_commands = snapshot
 
 
 class CommandRouter:
@@ -24,26 +75,69 @@ class CommandRouter:
         commands: tuple[CommandSpec, ...] | None = None,
     ):
         registered = commands if commands is not None else (
-            *WORKSPACE_COMMANDS,
             *PERMISSION_COMMANDS,
-            CommandSpec("/help", "Show local commands", self._help),
+            CommandSpec("/help", "Show local commands", self._help, "查看本地命令"),
             *RUNTIME_COMMANDS,
             *AUTH_COMMANDS,
             *SESSION_COMMANDS,
+            *LANGUAGE_COMMANDS,
             CommandSpec(
-                "/plugin",
-                "Manage and activate plugins for this session",
-                handle_plugin_command,
+                "/module",
+                "Browse, install and enable optional enhancements",
+                handle_module_command,
+                "浏览、安装和启用增强模块",
             ),
         )
         self._commands = {command.name: command for command in registered}
+        self._plugin_commands: dict[str, RegisteredCommand] = {}
+        self._reserved: dict[str, _CommandRegistration] = {}
+
+    def prepare(self, commands: tuple[RegisteredCommand, ...]) -> _CommandRegistration:
+        """Reserve a complete contribution without publishing executable entries."""
+        names = [f"/{item.id}" for item in commands]
+        if len(set(names)) != len(names) or any(
+            name in self._commands or name in self._reserved for name in names
+        ):
+            raise ValueError("Plugin command conflicts with an existing registration")
+        registration = _CommandRegistration(self, commands)
+        self._reserved.update({name: registration for name in names})
+        return registration
+
+    def command_descriptions(self) -> dict[str, str]:
+        """Read one published snapshot for help and completion across threads."""
+        snapshot = self._plugin_commands
+        return {
+            **{
+                name: tr(command.description, command.description_zh or command.description)
+                for name, command in self._commands.items()
+            },
+            **{name: command.title for name, command in snapshot.items()},
+        }
+
+    def capture_plugin(self, text: str) -> PluginInvocation | None:
+        name = text.split(maxsplit=1)[0] if text.strip() else ""
+        command = self._plugin_commands.get(name)
+        if command is None:
+            return None
+        args = tuple(shlex.split(text)[1:])
+        return PluginInvocation(text, command, args)
+
+    def invoke_plugin(self, invocation, context, *, bind_capabilities=None) -> str | None:
+        if context is None or context.runner is None:
+            raise ValueError("No active session")
+        feedback = context.runner.invoke_command(
+            invocation.command, args=invocation.args, bind_capabilities=bind_capabilities,
+        )
+        if feedback is not None:
+            ui.print_info(feedback)
+        return feedback
 
     @property
     def command_names(self) -> tuple[str, ...]:
-        return tuple(self._commands)
+        return tuple(self.command_descriptions())
 
     def command_description(self, name: str) -> str:
-        return self._commands[name].description
+        return self.command_descriptions()[name]
 
     def skill_descriptions(self, context: Session | None = None) -> dict[str, str]:
         return load_skill.list_skills()
@@ -60,19 +154,30 @@ class CommandRouter:
         )
 
     def dispatch(self, text: str, context: Session | None = None) -> bool:
+        text = normalize_command_input(text)
         if not text.startswith("/"):
             return False
+        invocation = self.capture_plugin(text)
+        if invocation is not None:
+            self.invoke_plugin(invocation, context)
+            return True
         command_name, *args = text.split()
         command = self._commands.get(command_name)
         if command is None:
-            ui.print_error(f"Unknown command: {command_name}")
+            ui.print_error(tr("Unknown command: {name}", "未知命令：{name}", name=command_name))
             return True
+        if command_name == "/module":
+            try:
+                args = shlex.split(text)[1:]
+            except ValueError as error:
+                ui.print_error(f"module: {error}")
+                return True
         command.handler(args, context)
         return True
 
     def _help(self, _args: list[str], _context: Session | None = None) -> None:
-        for command in self._commands.values():
-            ui.print_info(f"{command.name} {command.description}")
+        for name, description in self.command_descriptions().items():
+            ui.print_info(f"{name} {description}")
 
 
 class LocalCommandCompleter(Completer):
@@ -84,13 +189,10 @@ class LocalCommandCompleter(Completer):
         text = document.text_before_cursor
         if not text.startswith("/") or any(character.isspace() for character in text):
             return
-        descriptions = {
-            name: self._router.command_description(name)
-            for name in self._router.command_names
-        }
+        descriptions = self._router.command_descriptions()
         descriptions.update(
             {
-                f"/skill:{name}": f"Skill · {' '.join(description.split())}"
+                f"/skill:{name}": tr("Skill", "技能") + f" · {' '.join(description.split())}"
                 for name, description in self._router.skill_descriptions(
                     self._context
                 ).items()

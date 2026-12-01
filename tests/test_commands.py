@@ -9,7 +9,6 @@ from penhin_code.cli.commands import auth, runtime
 from penhin_code.cli.commands import router
 from penhin.auth import ApiKeyCredential, InMemoryCredentialStore
 from penhin import Session as CoreSession
-from penhin.models.retry import CircuitBreaker
 from penhin_code.agent.session import Session
 from prompt_toolkit.document import Document
 
@@ -26,26 +25,15 @@ def test_handle_local_command_shows_help() -> None:
     with patch("penhin_code.cli.commands.runtime.ui.print_info") as mocked_print_info:
         assert router.CommandRouter().dispatch("/help") is True
 
-    mocked_print_info.assert_any_call("/workspace Show workspace summary")
     mocked_print_info.assert_any_call("/permission Show or set permission mode")
     mocked_print_info.assert_any_call("/help Show local commands")
-    mocked_print_info.assert_any_call("/status Show session and runtime status")
-    mocked_print_info.assert_any_call("/model Select a model")
+    mocked_print_info.assert_any_call("/status Show session, runtime and context status")
+    mocked_print_info.assert_any_call("/model Select model and thinking level")
     assert all("/provider" not in call.args[0] for call in mocked_print_info.call_args_list)
-    mocked_print_info.assert_any_call("/circuit Show circuit breaker status")
+    mocked_print_info.assert_any_call("/module Browse, install and enable optional enhancements")
     mocked_print_info.assert_any_call("/compact Compact with Penhin, optionally with a hint")
-    mocked_print_info.assert_any_call("/force-snip Mark selected history turns as snipped")
     mocked_print_info.assert_any_call("/tree List checkpoints or restore a revision")
     mocked_print_info.assert_any_call("/fork Fork the core session at a revision")
-
-
-def test_handle_local_command_shows_workspace() -> None:
-    workspace = {"cwd": "/tmp/project"}
-
-    with patch("penhin_code.cli.commands.workspace.workspace_info", return_value=workspace), patch("penhin_code.cli.commands.workspace.ui.print_json") as mocked_print_json:
-        assert router.CommandRouter().dispatch("/workspace") is True
-
-    mocked_print_json.assert_called_once_with(workspace)
 
 
 def test_handle_local_command_shows_status() -> None:
@@ -89,10 +77,11 @@ def test_handle_local_command_shows_status() -> None:
         "Model: claude-test",
         "Thinking: -",
         "Model compatibility: compatible",
-        "IDE: Not connected",
-        "MCP servers: none",
         "Permission mode: default",
         "Setting sources: User config, Project env",
+        f"Session status: {context.core.inspect().status}",
+        f"Checkpoint: {context.revision}",
+        "Authenticated providers: none",
     ]
 
 
@@ -128,7 +117,7 @@ def test_removed_auth_compatibility_commands_are_unknown() -> None:
 
     assert [call.args[0] for call in mocked_print_error.call_args_list] == [
         "Unknown command: /api-key",
-        "Unknown auth command: migrate",
+        "Unknown command: /auth",
     ]
 
 
@@ -171,45 +160,6 @@ def test_handle_permission_command_rejects_unknown_mode() -> None:
     assert "verification" not in mocked_print_info.call_args.args[0]
 
 
-def test_handle_circuit_command_shows_disabled_state() -> None:
-    class RuntimeWithoutBreaker:
-        circuit_breaker = None
-        compact_circuit_breaker = None
-
-    with (
-        patch("penhin_code.cli.commands.runtime.runtime_manager.current", return_value=RuntimeWithoutBreaker()),
-        patch("penhin_code.cli.commands.runtime.ui.print_json") as mocked_print_json,
-    ):
-        assert router.CommandRouter().dispatch("/circuit") is True
-
-    mocked_print_json.assert_called_once_with({
-        "main": {"enabled": False},
-        "compact": {"enabled": False},
-    })
-
-
-def test_handle_circuit_command_shows_breaker_snapshot() -> None:
-    class RuntimeWithBreaker:
-        circuit_breaker = CircuitBreaker(failure_threshold=2, recovery_timeout=10)
-        compact_circuit_breaker = CircuitBreaker(failure_threshold=3, recovery_timeout=20)
-
-    RuntimeWithBreaker.circuit_breaker.record_failure()
-    RuntimeWithBreaker.compact_circuit_breaker.record_failure()
-
-    with (
-        patch("penhin_code.cli.commands.runtime.runtime_manager.current", return_value=RuntimeWithBreaker()),
-        patch("penhin_code.cli.commands.runtime.ui.print_json") as mocked_print_json,
-    ):
-        assert router.CommandRouter().dispatch("/circuit") is True
-
-    status = mocked_print_json.call_args.args[0]
-    assert status["main"]["enabled"] is True
-    assert status["main"]["state"] == "closed"
-    assert status["main"]["failure_count"] == 1
-    assert status["compact"]["enabled"] is True
-    assert status["compact"]["failure_count"] == 1
-
-
 def test_handle_compact_command_requires_context() -> None:
     with patch("penhin_code.cli.commands.session.ui.print_error") as mocked_print_error:
         assert router.CommandRouter().dispatch("/compact keep decisions") is True
@@ -221,16 +171,13 @@ def test_handle_compact_command_requires_context() -> None:
 
 def test_handle_model_command_updates_config_and_runtime() -> None:
     with (
-        patch("penhin_code.cli.commands.runtime.runtime_manager.set_model") as mocked_set_runtime_model,
-        patch("penhin_code.cli.commands.runtime.runtime_manager.set_thinking_level"),
-        patch("penhin_code.cli.commands.runtime.set_provider_model") as mocked_set_provider_model,
+        patch("penhin_code.cli.commands.runtime.runtime_manager.switch_provider") as switch,
         patch("penhin_code.cli.commands.runtime.runtime_manager.configured_provider", return_value="anthropic"),
         patch("penhin_code.cli.commands.runtime.ui.print_info") as mocked_print_info,
     ):
         assert router.CommandRouter().dispatch("/model claude-test") is True
 
-    mocked_set_runtime_model.assert_called_once_with("claude-test")
-    mocked_set_provider_model.assert_called_once_with("anthropic", "claude-test")
+    switch.assert_called_once_with("anthropic", "claude-test", thinking_level=None, persist=True)
     mocked_print_info.assert_called_once_with("model: anthropic/claude-test")
 
 
@@ -410,8 +357,8 @@ def test_model_command_without_argument_opens_unified_model_selector() -> None:
     with (
         patch("penhin_code.cli.commands.runtime.runtime_manager.configured_provider", return_value="anthropic"),
         patch("penhin_code.cli.commands.runtime._select_authenticated_model", return_value=("anthropic", "claude-sonnet-5")) as select_model,
-        patch("penhin_code.cli.commands.runtime.runtime_manager.set_model"),
-        patch("penhin_code.cli.commands.runtime.set_provider_model"),
+        patch("penhin_code.cli.commands.runtime.runtime_manager.switch_provider"),
+        patch("penhin_code.cli.commands.runtime.ui.prompt_select", return_value="high"),
         patch("penhin_code.cli.commands.runtime.ui.print_info"),
     ):
         assert router.CommandRouter().dispatch("/model") is True
@@ -444,8 +391,8 @@ def test_unified_model_selector_only_includes_authenticated_providers() -> None:
 
 def test_setup_command_completion_returns_completer() -> None:
     completer = router.LocalCommandCompleter(router.CommandRouter())
-    completions = list(completer.get_completions(Document("/wo"), None))
-    assert [completion.text for completion in completions] == ["/workspace"]
+    completions = list(completer.get_completions(Document("/modu"), None))
+    assert [completion.text for completion in completions] == ["/module"]
 
 
 def test_command_completion_ranks_exact_then_prefix_then_fuzzy(tmp_path, monkeypatch):
@@ -496,7 +443,23 @@ def test_skill_completion_is_dynamic_and_keeps_builtin_commands_distinct(tmp_pat
 
 
 
-def test_workspace_lists_only_current_model_tools():
-    with patch("penhin_code.cli.commands.workspace.workspace_info", return_value={}) as workspace, patch("penhin_code.cli.ui.print_json"):
-        router.CommandRouter().dispatch("/workspace", empty_context())
-    workspace.assert_called_once_with(["read", "edit", "bash", "ask_user"])
+
+
+def test_retired_commands_are_not_executable_or_completable():
+    commands = router.CommandRouter()
+    retired = {"/workspace", "/circuit", "/session", "/auth", "/plugin", "/capability"}
+    completions = {item.text for item in router.LocalCommandCompleter(commands).get_completions(Document("/"), None)}
+    assert not retired.intersection(completions)
+    with patch("penhin_code.cli.ui.print_error") as error:
+        for name in sorted(retired):
+            assert commands.dispatch(name)
+    assert [call.args[0] for call in error.call_args_list] == [f"Unknown command: {name}" for name in sorted(retired)]
+
+
+def test_status_includes_other_authenticated_providers():
+    with (
+        patch("penhin_code.cli.commands.runtime.runtime_manager.configured_provider", return_value="anthropic"),
+        patch("penhin_code.cli.commands.runtime.provider_auth_ids", return_value=("anthropic", "gemini")),
+        patch("penhin_code.cli.commands.runtime.auth_resolver", return_value=SimpleNamespace(status=lambda provider: {"configured": provider == "gemini", "type": None, "source": "not set"})),
+    ):
+        assert "Authenticated providers: Gemini API" in runtime.build_status_lines()

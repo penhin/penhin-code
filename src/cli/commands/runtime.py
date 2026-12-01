@@ -2,10 +2,10 @@
 import os
 from pathlib import Path
 from penhin_code.cli import ui
-from penhin_code.infrastructure.config import CONFIG_FILE, ENV_FILE, get_permission_mode, get_provider_model, get_provider_thinking_level, get_version, set_active_provider, set_provider_model, set_provider_thinking_level
+from penhin_code.cli.i18n import tr
+from penhin_code.infrastructure.config import CONFIG_FILE, ENV_FILE, get_permission_mode, get_provider_model, get_provider_thinking_level, get_version
 from penhin_code.auth import auth_resolver
-from penhin.auth.providers import provider_auth_ids
-from penhin.auth.storage import CredentialStoreUnavailable
+from penhin.auth import provider_auth_ids, CredentialStoreUnavailable
 from penhin_code.agent.session import Session
 from penhin_code.runtime.manager import runtime_manager
 from penhin_code.runtime.models import model_options, model_thinking_levels, parse_model_reference, supports_custom_model, validate_model
@@ -25,14 +25,14 @@ def provider_label(provider: str) -> str:
 
 def provider_base_url(provider: str) -> tuple[str, str] | None:
     env_names = {
-        "anthropic": ("ANTHROPIC_BASE_URL", "Anthropic base URL"),
-        "openai": ("OPENAI_BASE_URL", "OpenAI base URL"),
-        "openai-codex": ("PENHIN_OPENAI_CODEX_BASE_URL", "OpenAI Codex base URL"),
-        "deepseek": ("DEEPSEEK_BASE_URL", "DeepSeek base URL"),
+        "anthropic": ("ANTHROPIC_BASE_URL", tr("Anthropic base URL", "Anthropic 接口地址")),
+        "openai": ("OPENAI_BASE_URL", tr("OpenAI base URL", "OpenAI 接口地址")),
+        "openai-codex": ("PENHIN_OPENAI_CODEX_BASE_URL", tr("OpenAI Codex base URL", "OpenAI Codex 接口地址")),
+        "deepseek": ("DEEPSEEK_BASE_URL", tr("DeepSeek base URL", "DeepSeek 接口地址")),
     }
     env_name, label = env_names.get(
         provider,
-        (f"{provider.upper()}_BASE_URL", f"{provider} base URL"),
+        (f"{provider.upper()}_BASE_URL", tr("{provider} base URL", "{provider} 接口地址", provider=provider)),
     )
     value = os.getenv(env_name, "")
     if not value:
@@ -51,11 +51,11 @@ def proxy_url() -> str:
 def setting_sources() -> str:
     sources = []
     if CONFIG_FILE.exists():
-        sources.append("User config")
+        sources.append(tr("User config", "用户配置"))
     if ENV_FILE.exists():
-        sources.append("User env")
+        sources.append(tr("User env", "用户环境变量"))
     if Path(".env").exists():
-        sources.append("Project env")
+        sources.append(tr("Project env", "项目环境变量"))
     return ", ".join(sources) if sources else "-"
 
 def session_id(context: Session | None) -> str:
@@ -72,17 +72,17 @@ def _select_provider_model(provider: str) -> str:
     options = tuple(
         (
             item.id,
-            f"{item.name}  ·  {item.id}" + ("  (current)" if item.id == current else ""),
+            f"{item.name}  ·  {item.id}" + (tr("  (current)", "  （当前）") if item.id == current else ""),
         )
         for item in model_options(provider)
     )
     if supports_custom_model(provider):
-        options += (("__custom__", "Custom model ID"),)
+        options += (("__custom__", tr("Custom model ID", "自定义模型 ID")),)
     if not options:
-        raise ValueError(f"No model catalog is available for {provider}")
-    selected = ui.prompt_select(f"Choose a model for {provider}", options)
+        raise ValueError(tr("No model catalog is available for {provider}", "{provider} 没有可用的模型目录", provider=provider))
+    selected = ui.prompt_select(tr("Choose a model for {provider}", "选择 {provider} 的模型", provider=provider), options)
     if selected == "__custom__":
-        selected = ui.prompt_text(f"Custom model ID for {provider}")
+        selected = ui.prompt_text(tr("Custom model ID for {provider}", "{provider} 的自定义模型 ID", provider=provider))
     validate_model(provider, selected)
     return selected
 
@@ -100,8 +100,8 @@ def _select_authenticated_model() -> tuple[str, str]:
             for item in model_options(provider)
         )
     if not choices:
-        raise ValueError("No authenticated provider is available. Use /login first.")
-    provider, model = ui.prompt_select("Choose a model", tuple(choices)).split("/", 1)
+        raise ValueError(tr("No authenticated provider is available. Use /login first.", "没有已登录的服务商，请先使用 /login 登录。"))
+    provider, model = ui.prompt_select(tr("Choose a model", "选择模型"), tuple(choices)).split("/", 1)
     return provider, model
 
 def _effective_thinking_level(provider: str, model: str, requested: str | None = None) -> str | None:
@@ -111,7 +111,7 @@ def _effective_thinking_level(provider: str, model: str, requested: str | None =
     saved = get_provider_thinking_level(provider)
     level = requested or (saved if saved in levels else "high" if "high" in levels else levels[0])
     if level not in levels:
-        raise ValueError(f"Thinking level {level!r} is not supported; choose {', '.join(levels)}")
+        raise ValueError(tr("Thinking level {level!r} is not supported; choose {levels}", "不支持推理级别 {level!r}；可选：{levels}", level=level, levels=", ".join(levels)))
     return level
 
 def build_status_lines(context: Session | None = None) -> list[str]:
@@ -122,37 +122,94 @@ def build_status_lines(context: Session | None = None) -> list[str]:
     except CredentialStoreUnavailable as error:
         auth_status = {"configured": False, "type": None, "source": str(error), "backend": None}
     session_name = context.core.state.metadata.get("name", "") if context is not None else ""
+    configured_label = tr("configured", "已配置") if auth_status["configured"] else tr("not configured", "未配置")
     lines = [
-        f"Version: {get_version()}",
-        f"Session name: {session_name or '/rename to add a name'}",
-        f"Session ID: {session_id(context)}",
-        f"cwd: {workspace_info().get('cwd', '-')}",
-        f"API provider: {provider_label(provider)}",
-        f"Authentication: {'configured' if auth_status['configured'] else 'not configured'} "
-        f"({auth_status.get('type') or '-'}; {auth_status.get('source') or 'not set'})",
+        tr("Version: {version}", "版本：{version}", version=get_version()),
+        tr("Session name: {name}", "会话名称：{name}", name=session_name or tr("/rename to add a name", "使用 /rename 设置名称")),
+        tr("Session ID: {id}", "会话 ID：{id}", id=session_id(context)),
+        tr("cwd: {path}", "工作目录：{path}", path=workspace_info().get("cwd", "-")),
+        tr("API provider: {provider}", "API 服务商：{provider}", provider=provider_label(provider)),
+        tr(
+            "Authentication: {configured} ({kind}; {source})",
+            "认证：{configured}（{kind}；{source}）",
+            configured=configured_label,
+            kind=auth_status.get("type") or "-",
+            source=auth_status.get("source") or tr("not set", "未设置"),
+        ),
     ]
     if base_url:
         label, value = base_url
         lines.append(f"{label}: {value}")
     lines.extend([
-        f"Proxy: {proxy_url()}",
+        tr("Proxy: {url}", "代理：{url}", url=proxy_url()),
         "",
-        f"Model: {runtime_model()}",
-        f"Thinking: {get_provider_thinking_level(provider) or '-'}",
+        tr("Model: {model}", "模型：{model}", model=runtime_model()),
+        tr("Thinking: {level}", "推理级别：{level}", level=get_provider_thinking_level(provider) or "-"),
         model_compatibility_line(provider),
-        "IDE: Not connected",
-        "MCP servers: none",
-        f"Permission mode: {get_permission_mode()}",
-        f"Setting sources: {setting_sources()}",
+        tr("Permission mode: {mode}", "权限模式：{mode}", mode=get_permission_mode()),
+        tr("Setting sources: {sources}", "配置来源：{sources}", sources=setting_sources()),
     ])
+    if context is not None:
+        view = context.core.inspect()
+        lines.extend([
+            tr("Session status: {status}", "会话状态：{status}", status=view.status),
+            tr("Checkpoint: {revision}", "检查点：{revision}", revision=view.revision),
+        ])
+    configured = []
+    for candidate in provider_auth_ids():
+        try:
+            status = auth_status if candidate == provider else auth_resolver().status(candidate)
+        except CredentialStoreUnavailable:
+            continue
+        if status.get("configured"):
+            configured.append(provider_label(candidate))
+    lines.append(tr("Authenticated providers: {providers}", "已登录服务商：{providers}", providers=", ".join(configured) or tr("none", "无")))
+    if context is not None and context.runner is not None:
+        lines.extend(_context_status_lines(context))
+    return lines
+
+def _context_status_lines(context: Session) -> list[str]:
+    usage = context.runner.refresh_context_usage()
+    window = usage["context_window"]
+    lines = [
+        tr(
+            "Context: ~{input_tokens:,} input tokens + {output_tokens:,} reserved for output; window: {window} tokens.",
+            "上下文：输入约 {input_tokens:,} token，预留输出 {output_tokens:,} token；窗口：{window} token。",
+            input_tokens=usage["estimated_input_tokens"],
+            output_tokens=usage["reserve_output_tokens"],
+            window=window if window is not None else tr("unknown", "未知"),
+        ),
+        tr(
+            "Use /compact [hint] to summarize history. Plugin instructions may add context.",
+            "使用 /compact [提示] 压缩历史。插件指令可能增加上下文用量。",
+        ) if context.messages else tr(
+            "No conversation history yet; the estimate includes instructions and tool definitions.",
+            "暂无对话历史；估算已包含指令和工具定义。",
+        ),
+    ]
+    report = context.runner.report.summary()
+    if report.get("usage"):
+        latest = report["usage"][-1]
+        lines.append(tr(
+            "Last model usage: {input_tokens:,} input / {output_tokens:,} output tokens.",
+            "最近模型用量：输入 {input_tokens:,} / 输出 {output_tokens:,} token。",
+            input_tokens=latest["input_tokens"], output_tokens=latest["output_tokens"],
+        ))
+    if report.get("compactions"):
+        latest = report["compactions"][-1]
+        lines.append(tr(
+            "Last compaction: ~{before:,} → ~{after:,} input tokens.",
+            "最近压缩：输入 token 约 {before:,} → {after:,}。",
+            before=latest["before_tokens"], after=latest["after_tokens"],
+        ))
     return lines
 
 def model_compatibility_line(provider: str) -> str:
     try:
         validate_model(provider, runtime_model())
     except ValueError as error:
-        return f"Model compatibility: incompatible ({error})"
-    return "Model compatibility: compatible"
+        return tr("Model compatibility: incompatible ({error})", "模型兼容性：不兼容（{error}）", error=error)
+    return tr("Model compatibility: compatible", "模型兼容性：兼容")
 
 def handle_status_command(args: list[str], context: Session | None = None):
     for line in build_status_lines(context):
@@ -173,84 +230,33 @@ def handle_model_command(args: list[str], context: Session | None = None):
                 provider, model, requested_level = current_provider, reference, None
         else:
             provider, model = _select_authenticated_model()
-            requested_level = None
+            requested_level = _effective_thinking_level(provider, model)
+            if requested_level is not None:
+                requested_level = ui.prompt_select(
+                    tr("Choose a thinking level", "选择推理级别"),
+                    tuple((level, level) for level in model_thinking_levels(provider, model)),
+                    initial_value=requested_level,
+                    group_by_prefix=False,
+                )
         thinking_level = _effective_thinking_level(provider, model, requested_level)
-    except (ValueError, KeyboardInterrupt) as error:
-        if not isinstance(error, KeyboardInterrupt):
+    except (ValueError, EOFError, KeyboardInterrupt) as error:
+        if isinstance(error, ValueError):
             ui.print_error(str(error))
         return
 
     try:
-        if provider == current_provider:
-            runtime_manager.set_model(model)
-            runtime_manager.set_thinking_level(thinking_level)
-            set_provider_model(provider, model)
-            if thinking_level is not None:
-                set_provider_thinking_level(provider, thinking_level)
-        else:
-            _apply_provider_selection(provider, model, thinking_level)
-    except (ValueError, RuntimeError) as error:
+        _apply_provider_selection(provider, model, thinking_level)
+    except (ValueError, RuntimeError, OSError) as error:
         ui.print_error(str(error))
         return
-    suffix = f" · thinking {thinking_level}" if thinking_level else ""
-    ui.print_info(f"model: {provider}/{model}{suffix}")
-
-def handle_thinking_command(args: list[str], context: Session | None = None):
-    provider = runtime_manager.configured_provider()
-    model = runtime_model()
-    levels = model_thinking_levels(provider, model)
-    if not levels:
-        ui.print_error(f"{provider}/{model} does not expose configurable thinking levels")
-        return
-    try:
-        level = args[0].lower() if args else ui.prompt_select(
-            "Choose a thinking level",
-            tuple((item, item + ("  (current)" if item == get_provider_thinking_level(provider) else "")) for item in levels),
-        )
-        if level not in levels:
-            raise ValueError(f"Unsupported thinking level: {level}; choose {', '.join(levels)}")
-    except (ValueError, KeyboardInterrupt) as error:
-        ui.print_error("thinking selection cancelled" if isinstance(error, KeyboardInterrupt) else str(error))
-        return
-    runtime_manager.set_thinking_level(level)
-    set_provider_thinking_level(provider, level)
-    ui.print_info(f"thinking: {level}")
+    suffix = tr(" · thinking {level}", " · 推理 {level}", level=thinking_level) if thinking_level else ""
+    ui.print_info(tr("model: {provider}/{model}{suffix}", "模型：{provider}/{model}{suffix}", provider=provider, model=model, suffix=suffix))
 
 def _apply_provider_selection(provider: str, model: str, thinking_level: str | None = None) -> None:
-    runtime_manager.switch_provider(provider, model)
     level = _effective_thinking_level(provider, model, thinking_level)
-    runtime_manager.set_thinking_level(level)
-    set_active_provider(provider)
-    set_provider_model(provider, model)
-    if level is not None:
-        set_provider_thinking_level(provider, level)
-
-def handle_circuit_command(args: list[str], context: Session | None = None):
-    try:
-        runtime = runtime_manager.current()
-    except RuntimeError as error:
-        ui.print_error(str(error))
-        return
-
-    ui.print_json(
-        {
-            "main": circuit_status(runtime.circuit_breaker),
-            "compact": circuit_status(runtime.compact_circuit_breaker),
-        }
-    )
-
-def circuit_status(breaker):
-    if breaker is None:
-        return {"enabled": False}
-
-    status = {"enabled": True}
-    status.update(breaker.snapshot())
-    return status
-
+    runtime_manager.switch_provider(provider, model, thinking_level=level, persist=True)
 
 COMMANDS = (
-    CommandSpec("/status", "Show session and runtime status", handle_status_command),
-    CommandSpec("/model", "Select a model", handle_model_command),
-    CommandSpec("/thinking", "Select model thinking level", handle_thinking_command),
-    CommandSpec("/circuit", "Show circuit breaker status", handle_circuit_command),
+    CommandSpec("/status", "Show session, runtime and context status", handle_status_command, description_zh="查看会话、运行和上下文状态"),
+    CommandSpec("/model", "Select model and thinking level", handle_model_command, description_zh="选择模型和推理级别"),
 )

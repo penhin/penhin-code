@@ -221,8 +221,44 @@ def test_manual_compaction_cancel_drains_without_committing(make_runner):
     assert runner.session.core.state == state
 
 
+def test_status_refreshes_current_context_and_compact_updates_it(make_runner, monkeypatch):
+    from penhin_code.cli.commands.runtime import handle_status_command
+    from penhin_code.cli.commands.session import handle_compact_command
+    from penhin_code.cli import ui
+
+    runner, provider = make_runner(text("long answer " * 1000), text("summary"))
+    info = []
+    monkeypatch.setattr(ui, "print_info", info.append)
+    handle_status_command([], runner.session)
+    assert any("No conversation history" in value for value in info)
+    initial_tokens = runner.context_usage["estimated_input_tokens"]
+    runner.run("Investigate this task")
+
+    handle_status_command([], runner.session)
+    before = runner.context_usage["estimated_input_tokens"]
+    assert before > initial_tokens + 1000
+    handle_compact_command(["Preserve decisions"], runner.session)
+
+    assert runner.context_usage["estimated_input_tokens"] < before
+    assert "Preserve decisions" in provider.requests[-1].system
+    assert "input tokens" in info[-1] and "→" in info[-1]
+    handle_status_command([], runner.session)
+    assert any("Last model usage:" in value for value in info)
+    assert any("Last compaction:" in value for value in info)
 
 
+def test_status_context_works_before_model_login(make_runner, monkeypatch):
+    from penhin_code.cli.commands.runtime import handle_status_command
+    from penhin_code.cli import ui
+
+    runner, provider = make_runner()
+    runner.model = None
+    info = []
+    monkeypatch.setattr(ui, "print_info", info.append)
+    handle_status_command([], runner.session)
+    assert any("window: unknown" in value for value in info)
+    assert any("No conversation history" in value for value in info)
+    assert provider.requests == []
 
 
 def test_compaction_uses_core_store_and_preserves_history(make_runner):

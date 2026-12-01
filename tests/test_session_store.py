@@ -35,7 +35,7 @@ def test_fork_restore_rename_and_snip_use_core_checkpoints(make_runner):
     commands.handle_rename_command(["alternate"], runner.session)
     assert runner.session.core.state.metadata["name"] == "alternate"
     runner.run("third")
-    commands.handle_force_snip_command(["1"], runner.session)
+    runner.session.force_snip_turns([1])
     assert runner.session.messages[0]["_meta"]["snipped"]
     commands.handle_tree_command(["0"], runner.session)
     assert len(runner.session.messages) == 2

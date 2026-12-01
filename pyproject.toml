@@ -32,6 +32,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+audio = ["sounddevice>=0.5.3,<0.6"]
 
 [project.scripts]
 penhin = "penhin_code.cli.main:run_cli"

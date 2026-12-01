@@ -1,0 +1,90 @@
+from unittest.mock import Mock
+
+import pytest
+
+from penhin_code.agent.runner import InputRequest
+from penhin_code.cli import agent_adapter, i18n
+
+
+@pytest.mark.parametrize(
+    "language, expected",
+    [
+        ("en", ("allow once", "allow this invocation for this session", "allow command prefix this session: git status", "reject")),
+        ("zh", ("允许一次", "本会话允许此调用", "本会话允许命令前缀：git status", "拒绝")),
+    ],
+)
+def test_tool_approval_localizes_only_display_labels(monkeypatch, language, expected):
+    monkeypatch.setattr(i18n, "get_language", lambda: language)
+    prompt = Mock(return_value="3")
+    monkeypatch.setattr(agent_adapter.ui, "prompt_select", prompt)
+    options = (
+        ("1", "allow once"),
+        ("2", "allow this invocation for this session"),
+        ("3", "allow command prefix this session: git status"),
+        ("4", "reject"),
+    )
+    request = InputRequest("unchanged-request", "tool_approval", "git status --short", options)
+
+    assert agent_adapter.TerminalAgentAdapter().answer(request) == "3"
+
+    prompt.assert_called_once_with(
+        "git status --short",
+        tuple((str(index), label) for index, label in enumerate(expected, 1)),
+        group_by_prefix=False,
+    )
+    assert request == InputRequest("unchanged-request", "tool_approval", "git status --short", options)
+
+
+@pytest.mark.parametrize("language, labels", [("en", ("Implement plan", "Revise plan")), ("zh", ("实施计划", "计划有问题"))])
+def test_plan_approval_localizes_labels_without_changing_plan(monkeypatch, language, labels):
+    monkeypatch.setattr(i18n, "get_language", lambda: language)
+    prompt = Mock(return_value="2")
+    monkeypatch.setattr(agent_adapter.ui, "prompt_plan_choice", prompt)
+    request = InputRequest("plan-request", "plan_review", "Keep this model-generated plan 原样", (("1", "实施计划"), ("2", "计划有问题")))
+
+    assert agent_adapter.TerminalAgentAdapter().answer(request) == "2"
+
+    prompt.assert_called_once_with(request.message, (("1", labels[0]), ("2", labels[1])))
+    assert request.options == (("1", "实施计划"), ("2", "计划有问题"))
+
+
+@pytest.mark.parametrize("language, other", [("en", "Other"), ("zh", "其它")])
+def test_question_keeps_model_options_and_localizes_host_other(monkeypatch, language, other):
+    monkeypatch.setattr(i18n, "get_language", lambda: language)
+    prompt = Mock(return_value="4")
+    monkeypatch.setattr(agent_adapter.ui, "prompt_plan_choice", prompt)
+    request = InputRequest("question-request", "question", "Which choice 哪一个？", (("1", "Keep English"), ("2", "保留中文"), ("4", "其它")))
+
+    assert agent_adapter.TerminalAgentAdapter().answer(request) == "4"
+
+    prompt.assert_called_once_with(request.message, (("1", "Keep English"), ("2", "保留中文"), ("4", other)))
+    assert request.options[-1] == ("4", "其它")
+
+
+def test_login_menu_reads_language_on_each_call(monkeypatch):
+    from penhin_code.cli.commands import auth
+
+    prompt = Mock(return_value="oauth")
+    monkeypatch.setattr(auth.ui, "prompt_select", prompt)
+    for language, title, account, key in (
+        ("en", "Choose authentication type", "Account", "API key"),
+        ("zh", "选择认证方式", "账号", "API 密钥"),
+    ):
+        monkeypatch.setattr(i18n, "get_language", lambda: language)
+        assert auth._choose_login_auth_type() == "oauth"
+        prompt.assert_called_with(title, (("oauth", account), ("api_key", key)))
+
+
+def test_report_translation_keeps_command_and_tool_diagnostics(monkeypatch):
+    monkeypatch.setattr(i18n, "get_language", lambda: "zh")
+    report = agent_adapter.report_text({
+        "status": "failed",
+        "commands": [{"command": "git status --short", "cancelled": False, "timeout": False, "returncode": 0}],
+        "failures": [{"tool": "example", "error": "raw provider diagnostic"}],
+        "usage": [{"input_tokens": 100, "output_tokens": 20}],
+    })
+
+    assert "任务：failed" in report
+    assert "命令 [退出码 0]：git status --short" in report
+    assert "工具失败：example — raw provider diagnostic" in report
+    assert "模型用量：输入 100 / 输出 20 token" in report

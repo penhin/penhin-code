@@ -6,7 +6,6 @@ from penhin import Plugin, ToolResult, tool
 
 from penhin_code.agent.session import Session
 from penhin_code.agent.session_store import open_session
-from penhin_code.cli.commands import session as commands
 from tests.helpers import call, text
 
 
@@ -139,20 +138,6 @@ def test_snipping_is_host_metadata_and_does_not_rewrite_execution_history(
     assert restored.messages[0]["_meta"]["snipped"]
     assert not restored.messages[2].get("_meta", {}).get("snipped")
     runner.run("continue")
-
-
-def test_recover_can_leave_uncertain_execution_unresolved(make_runner, monkeypatch):
-    runner, _ = make_runner(text())
-    monkeypatch.setattr(
-        runner, "recovery_info", lambda: {"call_id": "call", "arguments": {}}
-    )
-    monkeypatch.setattr(commands.ui, "prompt_select", lambda *_: "later")
-    monkeypatch.setattr(
-        runner,
-        "resolve",
-        lambda *_: (_ for _ in ()).throw(AssertionError("must not resolve")),
-    )
-    commands.handle_recover_command([], runner.session)
 
 
 def test_stale_owner_cannot_replace_active_task_report(make_runner, tmp_path):

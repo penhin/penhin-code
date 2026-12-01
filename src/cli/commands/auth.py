@@ -1,12 +1,13 @@
 """Auth commands and their terminal interaction."""
 import os
 from penhin_code.cli import ui
+from penhin_code.cli.i18n import tr
 from penhin_code.infrastructure.config import set_credential_backend
-from penhin_code.auth import auth_resolver, credential_store
-from penhin.auth.providers import provider_auth, provider_auth_ids, provider_key_name
-from penhin.auth.browser import open_browser
-from penhin.auth.interaction import AuthInteraction
-from penhin.auth.storage import CredentialStoreUnavailable
+from penhin_code.auth import credential_store
+from penhin.auth import (
+    provider_auth, provider_auth_ids, provider_key_name, open_browser,
+    AuthInteraction, CredentialStoreUnavailable,
+)
 from penhin_code.agent.session import Session
 from penhin_code.runtime.manager import runtime_manager
 from .runtime import _apply_provider_selection, _select_provider_model, provider_label
@@ -39,11 +40,15 @@ class TerminalAuthInteraction(AuthInteraction):
 
 def _file_fallback(error: CredentialStoreUnavailable):
     ui.print_info(
-        "The system keyring is unavailable. Penhin can use ~/.penhin/auth.json instead; "
-        "the file is not encrypted, but its directory and file are restricted to your user."
+        tr(
+            "The system keyring is unavailable. Penhin can use ~/.penhin/auth.json instead; "
+            "the file is not encrypted, but its directory and file are restricted to your user.",
+            "系统密钥环不可用。Penhin 可改用 ~/.penhin/auth.json；"
+            "此文件未加密，但目录和文件仅允许当前用户访问。",
+        )
     )
-    if not ui.prompt_confirm("Use the protected file credential store (mode 0600)?"):
-        raise CredentialStoreUnavailable("login cancelled: no credential storage backend was selected") from error
+    if not ui.prompt_confirm(tr("Use the protected file credential store (mode 0600)?", "使用受保护的文件凭据存储（权限 0600）？")):
+        raise CredentialStoreUnavailable(tr("login cancelled: no credential storage backend was selected", "登录已取消：未选择凭据存储方式")) from error
     set_credential_backend("file")
     return credential_store("file")
 
@@ -57,22 +62,22 @@ def _save_login(provider: str, credential, store=None) -> None:
     store = store or _writable_store()
     model = _select_provider_model(provider)
     try:
-        from penhin.auth.service import AuthService
+        from penhin import AuthService
         AuthService(store=store).save(provider, credential)
     except CredentialStoreUnavailable as error:
         if store.backend_name != "keyring":
             raise
         store = _file_fallback(error)
-        from penhin.auth.service import AuthService
+        from penhin import AuthService
         AuthService(store=store).save(provider, credential)
     _apply_provider_selection(provider, model)
     ui.clear_temporary_surface()
-    ui.print_info(f"login: {provider} authenticated via {credential.type}")
+    ui.print_info(tr("login: {provider} authenticated via {kind}", "登录：{provider} 已通过 {kind} 认证", provider=provider, kind=credential.type))
 
 def _login_api_key(provider: str) -> None:
     key_name = provider_key_name(provider)
     if key_name is None:
-        ui.print_error(f"{provider} does not support API key login")
+        ui.print_error(tr("{provider} does not support API key login", "{provider} 不支持 API 密钥登录", provider=provider))
         return
     try:
         store = _writable_store()
@@ -84,21 +89,21 @@ def _login_api_key(provider: str) -> None:
 
 _LOGIN_PROVIDER_LABELS = {
     "api_key": {
-        "anthropic": "Anthropic API key",
-        "openai": "OpenAI API key",
-        "gemini": "Google Gemini API key",
-        "deepseek": "DeepSeek API key",
+        "anthropic": ("Anthropic API key", "Anthropic API 密钥"),
+        "openai": ("OpenAI API key", "OpenAI API 密钥"),
+        "gemini": ("Google Gemini API key", "Google Gemini API 密钥"),
+        "deepseek": ("DeepSeek API key", "DeepSeek API 密钥"),
     },
     "oauth": {
-        "anthropic": "Claude Pro/Max account",
-        "openai-codex": "ChatGPT Plus/Pro account",
+        "anthropic": ("Claude Pro/Max account", "Claude Pro/Max 账号"),
+        "openai-codex": ("ChatGPT Plus/Pro account", "ChatGPT Plus/Pro 账号"),
     },
 }
 
 def _login_provider_options(auth_type: str) -> tuple[tuple[str, str], ...]:
     labels = _LOGIN_PROVIDER_LABELS[auth_type]
     return tuple(
-        (provider, labels.get(provider, provider_label(provider)))
+        (provider, tr(*labels[provider]) if provider in labels else provider_label(provider))
         for provider in provider_auth_ids()
         if auth_type in provider_auth(provider).methods()
     )
@@ -107,14 +112,14 @@ def _choose_login_auth_type(provider: str = "") -> str:
     methods = provider_auth(provider).methods() if provider else ("api_key", "oauth")
     options = tuple(
         option for option in (
-            ("oauth", "Account"),
-            ("api_key", "API key"),
+            ("oauth", tr("Account", "账号")),
+            ("api_key", tr("API key", "API 密钥")),
         )
         if option[0] in methods
     )
     if len(options) == 1:
         return options[0][0]
-    return ui.prompt_select("Choose authentication type", options)
+    return ui.prompt_select(tr("Choose authentication type", "选择认证方式"), options)
 
 def _login_oauth(provider: str) -> None:
 
@@ -124,8 +129,8 @@ def _login_oauth(provider: str) -> None:
         store = _writable_store()
         if provider == "openai-codex":
             method = ui.prompt_select(
-                "Choose account login method",
-                (("browser", "Browser login"), ("device_code", "Device code login (headless)")),
+                tr("Choose account login method", "选择账号登录方式"),
+                (("browser", tr("Browser login", "浏览器登录")), ("device_code", tr("Device code login (headless)", "设备码登录（无浏览器）"))),
             )
         credential = provider_auth(provider).login("oauth", interaction, oauth_method=method)
         if ui.temporary_surface_cancelled():
@@ -138,16 +143,16 @@ def _login_oauth(provider: str) -> None:
 
 def handle_login_command(args: list[str], context: Session | None = None):
     if len(args) > 1:
-        ui.print_error("Usage: /login [provider]")
+        ui.print_error(tr("Usage: /login [provider]", "用法：/login [服务商]"))
         return
     provider = args[0].lower() if args else ""
     if provider and provider not in provider_auth_ids():
-        ui.print_error(f"Unsupported provider: {provider}")
+        ui.print_error(tr("Unsupported provider: {provider}", "不支持的服务商：{provider}", provider=provider))
         return
     try:
         auth_type = _choose_login_auth_type(provider)
         if not provider:
-            provider = ui.prompt_select("Choose a provider", _login_provider_options(auth_type))
+            provider = ui.prompt_select(tr("Choose a provider", "选择服务商"), _login_provider_options(auth_type))
     except (ValueError, KeyboardInterrupt) as error:
         if not isinstance(error, KeyboardInterrupt):
             ui.print_error(str(error))
@@ -164,7 +169,7 @@ def handle_login_command(args: list[str], context: Session | None = None):
 
 def handle_logout_command(args: list[str], context: Session | None = None):
     if len(args) > 1:
-        ui.print_error("Usage: /logout [provider]")
+        ui.print_error(tr("Usage: /logout [provider]", "用法：/logout [服务商]"))
         return
     try:
         store = credential_store()
@@ -172,42 +177,27 @@ def handle_logout_command(args: list[str], context: Session | None = None):
         provider = args[0].lower() if args else ""
         if not provider:
             if not values:
-                ui.print_info("logout: no stored credentials")
+                ui.print_info(tr("logout: no stored credentials", "退出登录：没有已保存的凭据"))
                 return
-            provider = ui.prompt_select("Choose a provider to log out", tuple((item, provider_label(item)) for item in values))
+            provider = ui.prompt_select(tr("Choose a provider to log out", "选择要退出登录的服务商"), tuple((item, provider_label(item)) for item in values))
         if provider not in provider_auth_ids():
-            ui.print_error(f"Unsupported provider: {provider}")
+            ui.print_error(tr("Unsupported provider: {provider}", "不支持的服务商：{provider}", provider=provider))
             return
         if provider not in values:
-            ui.print_info(f"logout: no stored credential for {provider}")
+            ui.print_info(tr("logout: no stored credential for {provider}", "退出登录：没有 {provider} 的已保存凭据", provider=provider))
             return
-        from penhin.auth.service import AuthService
+        from penhin import AuthService
         AuthService(store=store).logout(provider)
+        runtime_manager.close()
         runtime_manager.initialize(required=False)
-        ui.print_info(f"logout: removed local {provider} credential")
+        ui.print_info(tr("logout: removed local {provider} credential", "退出登录：已移除本地 {provider} 凭据", provider=provider))
         key_name = provider_key_name(provider)
         if key_name and os.getenv(key_name):
-            ui.print_info(f"warning: {key_name} is still configured in {runtime_manager.setting_source(key_name)}")
+            ui.print_info(tr("warning: {key_name} is still configured in {source}", "提示：{source} 中仍配置了 {key_name}", key_name=key_name, source=runtime_manager.setting_source(key_name)))
     except Exception as error:
         ui.print_error(str(error))
 
-def _auth_status() -> None:
-    for provider in provider_auth_ids():
-        try:
-            status = auth_resolver().status(provider)
-        except CredentialStoreUnavailable as error:
-            status = {"provider": provider, "configured": False, "type": None, "source": str(error), "backend": None, "expired": None}
-        ui.print_json(status)
-
-def handle_auth_command(args: list[str], context: Session | None = None):
-    if not args or args == ["status"]:
-        _auth_status()
-    else:
-        ui.print_error(f"Unknown auth command: {' '.join(args)}")
-
-
 COMMANDS = (
-    CommandSpec("/login", "Configure provider authentication", handle_login_command),
-    CommandSpec("/logout", "Remove a stored provider credential", handle_logout_command),
-    CommandSpec("/auth", "Show authentication status", handle_auth_command),
+    CommandSpec("/login", "Configure provider authentication", handle_login_command, description_zh="配置服务商登录凭据"),
+    CommandSpec("/logout", "Remove a stored provider credential", handle_logout_command, description_zh="移除已保存的服务商凭据"),
 )

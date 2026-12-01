@@ -6,8 +6,13 @@ from shutil import get_terminal_size
 from threading import Event, Lock
 from typing import Callable
 
+from penhin.capabilities import CapabilityUnavailable
+from penhin_code.cli.drafts import BoundDraftEditor, DraftTarget, UiDispatcher
+from penhin_code.cli.i18n import tr
+
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import ConditionalCompleter
+from prompt_toolkit.document import Document
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.application import Application, get_app
 from prompt_toolkit.formatted_text import FormattedText
@@ -129,7 +134,11 @@ def _tool_card_content(tool_input: object) -> str:
 def _card_header_parts(card: "MessageCard", width: int) -> tuple[str, str, str, str]:
     """Build a fieldset-like header with the title breaking the top border."""
     usage = " " + (f"{card.tokens} tok  " if card.tokens is not None else "") + card.created_at
-    name = terminal_text(card.name, multiline=False)
+    name = {
+        "user": tr("You", "你"), "system": tr("System", "系统"),
+        "error": tr("Error", "错误"), "warning": tr("Warning", "警告"),
+    }.get(card.kind, card.name)
+    name = terminal_text(name, multiline=False)
     if _terminal_width(usage) + 12 > width:
         usage = ""
     prefix = f"╭──╴ {_clip_terminal_width(name, width - _terminal_width(usage) - 11)} ╶"
@@ -197,7 +206,9 @@ class Transcript:
 
     def add_message(self, kind: str, name: str, content: str, *, tokens: int | None = None) -> MessageCard:
         with self._lock:
-            card = MessageCard(kind, name, content, self.message_color(name), tokens=tokens)
+            identity = "you" if kind == "user" else kind
+            color = IDENTITY_COLORS.get(identity) if kind in {"user", "system", "error", "warning"} else None
+            card = MessageCard(kind, name, content, color or self.message_color(name), tokens=tokens)
             self.cards.append(card)
         self.changed()
         return card
@@ -209,8 +220,8 @@ class Transcript:
         try:
             content = _tool_card_content(tool_input)
         except Exception:
-            content = "(input unavailable)"
-        name = terminal_text(name[:100], multiline=False) if type(name) is str else "(tool unavailable)"
+            content = tr("(input unavailable)", "（无法显示输入）")
+        name = terminal_text(name[:100], multiline=False) if type(name) is str else tr("(tool unavailable)", "（工具不可用）")
         with self._lock:
             card = MessageCard("tool", name, content, "#94a3b8", status="running", _owner=self)
             self.cards.append(card)
@@ -242,27 +253,28 @@ class Transcript:
         with self._lock:
             cards = [replace(card) for card in self.cards]
         result = FormattedText()
-        width = max(1, min(60, width))
+        width = max(1, width)
         for card in cards:
+            card_width = width if card.kind == "list" else min(60, width)
             try:
-                result.extend(self._format_card(card, width))
+                result.extend(self._format_card(card, card_width))
             except Exception:
                 # Do not interpolate the exception or untrusted card into this
                 # fallback: either can contain credentials or terminal controls.
-                result.extend(_diagnostic_card(width))
+                result.extend(_diagnostic_card(card_width))
         return result
 
     @staticmethod
     def _format_card(card: MessageCard, width: int) -> FormattedText:
         result = FormattedText()
         content = terminal_text(card.content)
-        if width < 12:
+        if width < 12 or card.kind == "list":
             for line in content.splitlines():
                 result.append(("class:card-content", _clip_terminal_width(line, width) + "\n"))
             return result
         if card.kind == "tool":
-            status = {"running": "… running", "done": "✓ done", "failed": "✗ failed"}[card.status]
-            heading = _clip_terminal_width(f"╭─ tool · {card.name}", width)
+            status = {"running": tr("… running", "… 运行中"), "done": tr("✓ done", "✓ 完成"), "failed": tr("✗ failed", "✗ 失败")}[card.status]
+            heading = _clip_terminal_width(f"╭─ {tr('tool', '工具')} · {card.name}", width)
             result.append(("class:prompt-label", heading + "\n"))
             lines = [wrapped for line in content.splitlines() or [""]
                      for wrapped in _wrap_terminal_width(line, width - 2)]
@@ -304,7 +316,7 @@ class Transcript:
 def _diagnostic_card(width: int) -> FormattedText:
     return FormattedText([
         ("class:prompt-label", _clip_terminal_width(line, width) + "\n")
-        for line in ("╭─ diagnostic", "│ Rendering unavailable", "╰─ failed", "")
+        for line in (tr("╭─ diagnostic", "╭─ 诊断"), tr("│ Rendering unavailable", "│ 无法显示内容"), tr("╰─ failed", "╰─ 失败"), "")
     ])
 
 
@@ -319,6 +331,7 @@ class SelectionSurface:
     selected: int = 0
     group_by_prefix: bool = True
     inline: bool = False
+    draft: Document = field(default_factory=Document)
 
     def matching_options(self, query: str) -> list[tuple[str, str]]:
         normalized = "" if self.inline else query.casefold()
@@ -357,10 +370,16 @@ def _status_line(width: int | None = None) -> str:
     left = f"{used / context_window:.1%} · {used / 1000:.1f}k / {context_window / 1000:.0f}k"
     # Penhin does not yet have an OS-enforced command sandbox. Keep the status
     # honest until that execution boundary exists instead of exposing a UI-only toggle.
-    middle = f"permissions:{mode}"
+    permission_label = {
+        "default": tr("default", "默认"),
+        "auto-review": tr("auto-review", "自动审核"),
+        "full-access": tr("full-access", "完全访问"),
+    }.get(mode, mode)
+    middle = tr("permissions:{mode}", "权限:{mode}", mode=permission_label)
     right = terminal_text(_runtime_identity(provider, model), multiline=False)
-    if _terminal_width(left + middle + right + "  sandbox:off") + 4 <= width:
-        middle += "  sandbox:off"
+    sandbox = tr("  sandbox:off", "  沙箱:关闭")
+    if _terminal_width(left + middle + right + sandbox) + 4 <= width:
+        middle += sandbox
     # Drop the optional isolation label, then shorten identity. At widths too
     # small for context + permissions, preserve the permission field first.
     left = _clip_terminal_width(left, max(0, width - _terminal_width(middle) - 1))
@@ -379,7 +398,7 @@ def _status_line(width: int | None = None) -> str:
 def _runtime_identity(provider: str, model: str) -> str:
     """Keep the provider explicit while removing a redundant provider model prefix."""
     if provider == "not configured" and model == "not configured":
-        return "not configured"
+        return tr("not configured", "未配置")
     short_model = model
     slash_prefix = f"{provider}/"
     if short_model.startswith(slash_prefix):
@@ -539,11 +558,16 @@ class TerminalInterface:
         self._cycle_permission = cycle_permission
         self._cancel_run = cancel_run
         self._input_request: Queue[str | None] | None = None
+        self._input_draft = Document()
         self._input_request_lock = Lock()
         self._quiet_input = False
         self._startup_hint_visible = True
         self._transcript_changed = Event()
         self._closed = False
+        self._draft_identity = object()
+        self._draft_revision = 0
+        self._recording_stop: Event | None = None
+        self._recording_seconds = 0
         self._selection: SelectionSurface | None = None
         self._waiting: str | None = None
         self._waiting_cancelled = False
@@ -558,6 +582,7 @@ class TerminalInterface:
         completion_enabled = Condition(lambda: (
             not self._quiet_input and self._selection is None
             and self._input_request is None and self._waiting is None
+            and self._recording_stop is None
         ))
         self.composer = TextArea(
             multiline=False,
@@ -568,7 +593,7 @@ class TerminalInterface:
             style="class:composer",
         )
         self._placeholder_processor = ConditionalProcessor(
-            BeforeInput("ask or /command", style="class:prompt-label"),
+            BeforeInput(lambda: tr("ask or /command", "提问或输入 /命令"), style="class:prompt-label"),
             Condition(lambda: self._startup_hint_visible and not self.composer.text),
         )
         self._configure_composer()
@@ -601,8 +626,9 @@ class TerminalInterface:
             if selection is None:
                 return
             self._selection = None
+            self._new_draft()
             self.output.vertical_scroll = selection.scroll_position
-            self.composer.buffer.reset()
+            self.composer.buffer.reset(document=selection.draft)
             self._configure_composer()
             self.app.layout.focus(self.composer)
             selection.reply.put(value)
@@ -622,7 +648,9 @@ class TerminalInterface:
             if request is None:
                 return
             self._quiet_input = False
-            self.composer.buffer.reset()
+            self._new_draft()
+            self.composer.buffer.reset(document=self._input_draft)
+            self._input_draft = Document()
             self._configure_composer()
             request.put(value)
             self.app.invalidate()
@@ -635,6 +663,9 @@ class TerminalInterface:
 
         @bindings.add("enter")
         def submit_prompt(event) -> None:
+            if self._recording_stop is not None:
+                self._recording_stop.set()
+                return
             if self._selection is not None:
                 options = selection_options()
                 if options:
@@ -649,6 +680,7 @@ class TerminalInterface:
             value = self.composer.text.strip()
             if not value:
                 return
+            self._new_draft()
             self.composer.buffer.reset()
             if self._input_request is not None:
                 finish_input(value)
@@ -742,6 +774,7 @@ class TerminalInterface:
                 self._cancel_run()
 
         def composer_changed(buffer) -> None:
+            self._draft_revision += 1
             if buffer.text:
                 self._startup_hint_visible = False
             if self._selection is not None and not self._selection.inline:
@@ -781,7 +814,7 @@ class TerminalInterface:
             layout=Layout(
                 HSplit([
                     self.output,
-                    ConditionalContainer(Window(FormattedTextControl(self._inline_choices), wrap_lines=True, dont_extend_height=True),
+                    ConditionalContainer(Window(TranscriptControl(self._inline_choices), wrap_lines=True, dont_extend_height=True),
                                          filter=Condition(self._inline_selection)),
                     ConditionalContainer(Frame(self.composer, style="class:composer-frame", height=3),
                                          filter=Condition(lambda: not self._inline_selection())),
@@ -797,8 +830,63 @@ class TerminalInterface:
             mouse_support=True,
             before_render=lambda _app: self._apply_transcript_refresh(),
         )
+        self._ui = UiDispatcher(lambda: self.app.loop)
 
-    def _configure_composer(self, prompt: str = "❯ ", *, placeholder: bool = True, secret: bool = False) -> None:
+    def _new_draft(self) -> None:
+        if self._recording_stop is not None:
+            self._recording_stop.set()
+        self._draft_identity = object()
+        self._draft_revision = 0
+
+    def invalidate_draft(self) -> None:
+        self._ui.call(self._new_draft)
+
+    def restore_prompt(self, text: str) -> bool:
+        """Return an unsent query without overwriting newer input or a dialog."""
+        if self._closed:
+            return False
+
+        def restore():
+            if (
+                self._closed or self._selection is not None or self._input_request is not None
+                or self._quiet_input or self._waiting is not None or self._recording_stop is not None
+            ):
+                return False
+            current = self.composer.text
+            self._new_draft()
+            self.composer.text = text + ("\n\n" + current if current else "")
+            self.composer.buffer.cursor_position = len(self.composer.text)
+            self.app.invalidate()
+            return True
+
+        try:
+            return self._ui.call(restore)
+        except CapabilityUnavailable:
+            return False
+
+    def _check_draft(self, target: DraftTarget) -> None:
+        if (
+            self._closed or self._input_request is not None or self._selection is not None
+            or self._waiting is not None or self._quiet_input
+        ):
+            raise CapabilityUnavailable("An ordinary editable draft is not available")
+        if target.identity is not self._draft_identity or (
+            target.session is not None and target.session.core is not target.core
+        ):
+            raise CapabilityUnavailable("The original draft was submitted or its session changed")
+
+    def capture_draft(self, session=None) -> DraftTarget:
+        def capture():
+            target = DraftTarget(self._draft_identity, session, session.core if session else None)
+            self._check_draft(target)
+            return target
+
+        return self._ui.call(capture)
+
+    def bind_draft(self, target: DraftTarget, scope) -> BoundDraftEditor:
+        return BoundDraftEditor(self, target, scope)
+
+    def _configure_composer(self, prompt: str | Callable[[], str] = "❯ ", *, placeholder: bool = True, secret: bool = False) -> None:
         processors = self.composer.control.input_processors = []
         if secret:
             processors.append(PasswordProcessor())
@@ -806,21 +894,25 @@ class TerminalInterface:
             processors.append(self._placeholder_processor)
         else:
             self._startup_hint_visible = False
-        processors.append(BeforeInput(FormattedText([("class:prompt", prompt)])))
+        processors.append(BeforeInput(lambda: FormattedText([("class:prompt", prompt() if callable(prompt) else prompt)])))
 
-    def run(self) -> None:
+    def run(self, *, on_start=None) -> None:
         try:
-            self.app.run()
+            self.app.run(pre_run=on_start)
         finally:
             self.close()
             self._cancel_requests()
 
     def close(self) -> None:
         self._closed = True
+        self._new_draft()
+        self._recording_stop = None
+        self._ui.close()
+        self._cancel_requests()
         self.transcript.on_change = None
 
     def append(self, text: str) -> None:
-        self.add_message("system", "System", text.rstrip())
+        self.add_message("system", tr("System", "系统"), text.rstrip())
 
     @property
     def cards(self) -> list[MessageCard]:
@@ -879,20 +971,22 @@ class TerminalInterface:
                 rows = _diagnostic_card(width)
         else:
             options = self._selection.matching_options(self.composer.text)
-            rows = FormattedText([("class:heading", self._selection.title + "\n\n")])
+            title = terminal_text(self._selection.title, multiline=False)
+            rows = FormattedText([("class:heading", _clip_terminal_width(title, width) + "\n\n")])
             if not options:
-                rows.append(("class:prompt-label", "No matching choices\n"))
+                rows.append(("class:prompt-label", _clip_terminal_width(tr("No matching choices", "没有匹配选项"), width) + "\n"))
             last_provider = ""
             for index, (value, label) in enumerate(options):
                 provider = value.partition("/")[0] if self._selection.group_by_prefix else ""
                 if provider and provider != last_provider:
-                    rows.append(("class:prompt-label", f"\n{provider}\n"))
+                    rows.append(("class:prompt-label", "\n" + _clip_terminal_width(terminal_text(provider, multiline=False), width) + "\n"))
                     last_provider = provider
                 marker = "› " if index == self._selection.selected else "  "
                 style = "class:completion-menu.completion.current" if index == self._selection.selected else "class:composer"
                 if index == self._selection.selected:
                     selected_cursor_line = sum(text.count("\n") for _style, text, *_ in rows)
-                rows.append((style, marker + label + "\n"))
+                label = terminal_text(label, multiline=False)
+                rows.append((style, _clip_terminal_width(marker + label, width) + "\n"))
 
         self._output_cursor_line = max(
             0,
@@ -903,24 +997,32 @@ class TerminalInterface:
     def _inline_selection(self) -> bool:
         return self._selection is not None and self._selection.inline
 
-    def _inline_choices(self) -> FormattedText:
+    def _inline_choices(self, width: int = 60) -> FormattedText:
         if not self._inline_selection() or self._selection is None:
             return FormattedText()
         return FormattedText([("class:prompt" if i == self._selection.selected else "class:composer",
-                 f"{'❯' if i == self._selection.selected else ' '} {i + 1}. {label}\n")
+                 _clip_terminal_width(f"{'❯' if i == self._selection.selected else ' '} {i + 1}. {terminal_text(label, multiline=False)}", width) + "\n")
                 for i, (_value, label) in enumerate(self._selection.options)])
 
     def _bottom_toolbar(self) -> FormattedText:
         width = self.app.output.get_size().columns
+        if self._recording_stop is not None:
+            return FormattedText([("class:bottom-toolbar", _clip_terminal_width(
+                tr("  Recording · Enter finish · Esc cancel · {seconds:g}s limit  ",
+                   "  录音中 · Enter 完成 · Esc 取消 · 最长 {seconds:g} 秒  ", seconds=self._recording_seconds), width,
+            ))])
         padding = "  " if width >= 60 else ""
         if self._inline_selection() or self._quiet_input:
             return FormattedText()
         if self._selection is not None:
-            return FormattedText([("class:bottom-toolbar", _clip_terminal_width("  ↑/↓ move · Enter confirm · Esc cancel · type to filter  ", width))])
+            help_text = tr("  ↑/↓ move · Enter confirm · Esc cancel · type to filter  ", "  ↑/↓ 移动 · Enter 确认 · Esc 取消 · 输入筛选  ")
+            if _terminal_width(help_text) > width:
+                help_text = tr("↑/↓ move · Enter select · Esc cancel", "↑/↓ 移动 · Enter 确认 · Esc 取消")
+            return FormattedText([("class:bottom-toolbar", _clip_terminal_width(help_text, width))])
         try:
             text = _status_line(max(0, width - len(padding) * 2))
         except Exception:
-            text = _clip_terminal_width("Runtime status unavailable", width - len(padding) * 2)
+            text = _clip_terminal_width(tr("Runtime status unavailable", "无法获取运行状态"), width - len(padding) * 2)
         return FormattedText([("class:bottom-toolbar", padding + text + padding)])
 
     def request_select(
@@ -937,21 +1039,25 @@ class TerminalInterface:
             raise ValueError("selection requires at least one option")
         reply: Queue[str | None] = Queue(maxsize=1)
         selected = next((index for index, (value, _label) in enumerate(options) if value == initial_value), 0)
-        self.composer.buffer.reset()
-        self._selection = SelectionSurface(
-            message,
-            options,
-            reply,
-            self.output.vertical_scroll,
-            selected=selected,
-            group_by_prefix=group_by_prefix,
-            inline=inline,
-        )
-        if inline:
-            self.add_message("planning", "Penhin", message)
-            self.app.layout.focus(self.output)
-        self._configure_composer("Filter: ", placeholder=False)
-        self.app.invalidate()
+        def begin():
+            draft = self.composer.buffer.document
+            self._new_draft()
+            self.composer.buffer.reset()
+            self._selection = SelectionSurface(
+                message, options, reply, self.output.vertical_scroll,
+                selected=selected, group_by_prefix=group_by_prefix, inline=inline,
+                draft=draft,
+            )
+            if inline:
+                self.add_message("planning", "Penhin", message)
+                self.app.layout.focus(self.output)
+            self._configure_composer(lambda: tr("Filter: ", "筛选: "), placeholder=False)
+            self.app.invalidate()
+
+        try:
+            self._ui.call(begin)
+        except CapabilityUnavailable:
+            raise KeyboardInterrupt from None
         value = reply.get()
         if value is None:
             raise KeyboardInterrupt
@@ -959,13 +1065,21 @@ class TerminalInterface:
 
     def show_waiting(self, message: str) -> None:
         """Keep browser-auth progress out of the transcript."""
-        self._waiting_cancelled = False
-        self._waiting = message
-        self.app.invalidate()
+        def begin():
+            self._new_draft()
+            self._waiting_cancelled = False
+            self._waiting = message
+            self.app.invalidate()
+
+        self._ui.call(begin)
 
     def clear_temporary_surface(self) -> None:
-        self._waiting = None
-        self.app.invalidate()
+        def clear():
+            self._waiting = None
+            self.app.invalidate()
+
+        if not self._closed:
+            self._ui.call(clear)
 
     @property
     def temporary_surface_cancelled(self) -> bool:
@@ -975,12 +1089,20 @@ class TerminalInterface:
         """Request a value through the pinned composer from a command worker."""
         with self._input_request_lock:
             request: Queue[str | None] = Queue(maxsize=1)
-            self._input_request = request
-            self._quiet_input = not message
-            self.composer.buffer.reset()
-            suffix = " (hidden)" if secret else ""
-            self._configure_composer(f"{message}{suffix}: " if message else "❯ ", placeholder=False, secret=secret)
-            self.app.invalidate()
+            def begin():
+                self._input_draft = self.composer.buffer.document
+                self._new_draft()
+                self._input_request = request
+                self._quiet_input = not message
+                self.composer.buffer.reset()
+                suffix = tr(" (hidden)", "（隐藏输入）") if secret else ""
+                self._configure_composer(f"{message}{suffix}: " if message else "❯ ", placeholder=False, secret=secret)
+                self.app.invalidate()
+
+            try:
+                self._ui.call(begin)
+            except CapabilityUnavailable:
+                raise KeyboardInterrupt from None
             value = request.get()
             if value is None:
                 raise KeyboardInterrupt
@@ -1024,7 +1146,7 @@ def _add_terminal(kind: str, name: str, text: str, *, tokens: int | None = None)
 def start_tool_call(name: str, tool_input: object) -> MessageCard | None:
     terminal = active_terminal
     if terminal is None:
-        console.print(Text(f"tool · {name}", style="bold cyan"))
+        console.print(Text(f"{tr('tool', '工具')} · {name}", style="bold cyan"))
         content = _tool_card_content(tool_input)
         if content and content != "(no input)":
             console.print(Text(content, style="dim"))
@@ -1116,14 +1238,14 @@ def prompt_text(message: str) -> str:
 
 
 def prompt_confirm(message: str, default: bool = False) -> bool:
-    suffix = "[Y/n]" if default else "[y/N]"
+    suffix = tr("[Y/n]", "[Y 是/n 否]") if default else tr("[y/N]", "[y 是/N 否]")
     terminal_value = _request_terminal_input(f"{message} {suffix}")
     answer = (
         terminal_value
         if terminal_value is not None
         else get_prompt_session().prompt(f"{message} {suffix} ", is_password=False)
     ).strip().lower()
-    return answer in ({"", "y", "yes"} if default else {"y", "yes"})
+    return answer in ({"", "y", "yes", "是", "确认"} if default else {"y", "yes", "是", "确认"})
 
 
 def _prompt_planning_input() -> str:
@@ -1168,7 +1290,7 @@ def prompt_select(
         for index, (_value, label) in enumerate(options, 1):
             console.print(f"  {index}. {label}")
         console.print()
-        answer = get_prompt_session().prompt("Choose (number or search): ", is_password=False).strip()
+        answer = get_prompt_session().prompt(tr("Choose (number or search): ", "选择（编号或搜索）: "), is_password=False).strip()
     try:
         index = int(answer) - 1
     except ValueError:
@@ -1180,11 +1302,11 @@ def prompt_select(
         if len(matches) == 1:
             return matches[0]
         if len(matches) > 1:
-            raise ValueError("ambiguous selection; enter a more specific search or its number")
-        raise ValueError("invalid selection")
+            raise ValueError(tr("ambiguous selection; enter a more specific search or its number", "多个选项匹配，请输入更具体的关键词或编号"))
+        raise ValueError(tr("invalid selection", "无效选项"))
     if 0 <= index < len(options):
         return options[index][0]
-    raise ValueError("invalid selection")
+    raise ValueError(tr("invalid selection", "无效选项"))
 
 
 def print_welcome(*, version: str, api: str, model: str, workspace: str) -> None:
@@ -1275,28 +1397,31 @@ def finish_stream(stream: AssistantStream | None = None, *, tokens: int | None =
 
 
 def print_user_message(message: str) -> None:
-    if _add_terminal("user", "You", message):
+    if _add_terminal("user", tr("You", "你"), message):
         return
     console.print()
-    console.print(_message_panel("You", message, "cyan"))
+    console.print(_message_panel(tr("You", "你"), message, "cyan"))
 
 
 def print_auth_url(url: str, instructions: str = "") -> None:
     if active_terminal is not None:
-        active_terminal.show_waiting("Waiting for browser authorization…\n\nBrowser opened. Press Esc to cancel.\n" + (instructions or "Complete authorization in your browser."))
+        active_terminal.show_waiting(tr(
+            "Waiting for browser authorization…\n\nBrowser opened. Press Esc to cancel.\n",
+            "等待浏览器授权…\n\n已打开浏览器，按 Esc 取消。\n",
+        ) + (instructions or tr("Complete authorization in your browser.", "请在浏览器中完成授权。")))
         return
     if _append_terminal(
-        "\nOpen this link to continue authentication:\n"
-        f"{url}\nCtrl/Cmd+click to open, or copy it into a browser.\n"
-        f"{instructions}\n"
+        tr("\nOpen this link to continue authentication:\n", "\n打开以下链接继续授权:\n")
+        + f"{url}\n" + tr("Ctrl/Cmd+click to open, or copy it into a browser.\n", "Ctrl/Cmd+点击打开，或将链接复制到浏览器。\n")
+        + f"{instructions}\n"
     ):
         return
     console.print()
-    console.print(Text("Open this link to continue authentication:", style="bold cyan"))
+    console.print(Text(tr("Open this link to continue authentication:", "打开以下链接继续授权:"), style="bold cyan"))
     link = Text(url, style="bright_blue")
     link.stylize(f"link {url}")
     console.print(link)
-    console.print(Text("Ctrl/Cmd+click to open, or copy it into a browser.", style="dim"))
+    console.print(Text(tr("Ctrl/Cmd+click to open, or copy it into a browser.", "Ctrl/Cmd+点击打开，或将链接复制到浏览器。"), style="dim"))
     if instructions:
         console.print(Text(instructions, style="yellow"))
     console.print()
@@ -1304,20 +1429,24 @@ def print_auth_url(url: str, instructions: str = "") -> None:
 
 def print_device_code(verification_uri: str, user_code: str) -> None:
     if active_terminal is not None:
-        active_terminal.show_waiting(f"Waiting for device authorization…\n\nCode: {user_code}")
+        active_terminal.show_waiting(tr("Waiting for device authorization…\n\nCode: {code}", "等待设备授权…\n\n验证码: {code}", code=user_code))
         return
     if _append_terminal(
-        "\nOpen this link to continue authentication:\n"
-        f"{verification_uri}\nEnter code: {user_code}\n"
+        tr("\nOpen this link to continue authentication:\n", "\n打开以下链接继续授权:\n")
+        + f"{verification_uri}\n" + tr("Enter code: {code}\n", "输入验证码: {code}\n", code=user_code)
     ):
         return
     console.print()
-    console.print(Text("Open this link to continue authentication:", style="bold cyan"))
+    console.print(Text(tr("Open this link to continue authentication:", "打开以下链接继续授权:"), style="bold cyan"))
     link = Text(verification_uri, style="bright_blue")
     link.stylize(f"link {verification_uri}")
     console.print(link)
-    console.print(Text(f"Enter code: {user_code}", style="bold yellow"))
+    console.print(Text(tr("Enter code: {code}", "输入验证码: {code}", code=user_code), style="bold yellow"))
     console.print()
+
+
+def restore_prompt(text: str) -> bool:
+    return active_terminal.restore_prompt(text) if active_terminal is not None else False
 
 
 def print_info(message: str) -> None:
@@ -1325,15 +1454,26 @@ def print_info(message: str) -> None:
     text = redact_text(message)
     if not text.strip():
         return
-    if _add_terminal("system", "System", text):
+    if _add_terminal("system", tr("System", "系统"), text):
         return
     console.print(Text(text, style="cyan"))
+
+
+def print_list(rows: list[str]) -> None:
+    """Keep each list entry on one line, fitting the current display width."""
+    from penhin.auth.secrets import redact_text
+    text = "\n".join(terminal_text(redact_text(row), multiline=False) for row in rows)
+    if not text:
+        return
+    if _add_terminal("list", "", text):
+        return
+    console.print(Text(text, style="cyan"), no_wrap=True, overflow="ellipsis")
 
 
 def print_error(message: str) -> None:
     from penhin.auth.secrets import redact_text
     text = redact_text(message)
-    if _add_terminal("error", "Error", text):
+    if _add_terminal("error", tr("Error", "错误"), text):
         return
     console.print(Text(text, style="red"))
 
@@ -1341,7 +1481,7 @@ def print_error(message: str) -> None:
 def print_warning(message: str) -> None:
     from penhin.auth.secrets import redact_text
     text = redact_text(message)
-    if _add_terminal("warning", "Warning", text):
+    if _add_terminal("warning", tr("Warning", "警告"), text):
         return
     console.print(Text(text, style="yellow"))
 
@@ -1377,6 +1517,6 @@ def format_terminal_data(data: object, *, indent: int = 0) -> str:
 
 
 def print_json(data: object) -> None:
-    if _add_terminal("system", "System", format_terminal_data(data)):
+    if _add_terminal("system", tr("System", "系统"), format_terminal_data(data)):
         return
     console.print_json(json.dumps(data, ensure_ascii=False, indent=2))

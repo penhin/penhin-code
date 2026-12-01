@@ -64,11 +64,15 @@ def test_interactive_skill_submission_runs_in_workspace(tmp_path, monkeypatch):
         def __init__(self, submit, **kwargs):
             self.submit = submit
 
-        def run(self):
+        def run(self, *, on_start):
+            on_start()
             self.submit("/skill:missing")
             assert rejected.wait(3)
             self.submit("/skill:review inspect this project")
             assert completed.wait(3)
+
+        def close(self):
+            pass
 
     monkeypatch.setattr(main_module.runtime_manager, "initialize", lambda **_: None)
     monkeypatch.setattr(main_module.runtime_manager, "current", lambda: model)
