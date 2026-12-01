@@ -5,10 +5,10 @@ import pytest
 
 from penhin import ModelClient
 from penhin_code.cli import ui
-from penhin_code.cli.commands import runtime as commands
+from penhin_code.cli.commands import providers as commands
 from penhin_code.cli.commands.router import CommandRouter, LocalCommandCompleter
 from penhin_code.infrastructure import config
-from penhin_code.runtime import manager as runtime
+from penhin_code.runtime import models as runtime
 from prompt_toolkit.document import Document
 from tests.helpers import text
 

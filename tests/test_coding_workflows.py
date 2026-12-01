@@ -5,7 +5,7 @@ import pytest
 from penhin import Plugin, ToolResult, tool
 
 from penhin_code.agent.session import Session
-from penhin_code.agent.session_store import open_session
+from penhin_code.agent.session import open_session
 from tests.helpers import call, text
 
 

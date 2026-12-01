@@ -356,7 +356,7 @@ def _status_line(width: int | None = None) -> str:
         used = sum(estimate_message_tokens(message) for message in status_context.messages)
     from penhin_code.infrastructure.config import get_permission_mode
     from penhin.auth.models import AuthenticationRequired
-    from penhin_code.runtime.manager import runtime_manager
+    from penhin_code.runtime.models import runtime_manager
     provider = runtime_manager.configured_provider() or "not configured"
     model = runtime_manager.status().model or "not configured"
     try:
@@ -1351,7 +1351,7 @@ class AssistantStream:
 
     def start(self) -> None:
         if active_terminal is not None:
-            from penhin_code.runtime.manager import runtime_manager
+            from penhin_code.runtime.models import runtime_manager
             provider = runtime_manager.configured_provider() if runtime_manager.available() else "penhin"
             name = {
                 "openai": "ChatGPT", "openai-codex": "ChatGPT", "anthropic": "Claude Code",

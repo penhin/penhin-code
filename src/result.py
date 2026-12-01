@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from penhin import ToolResult
+
 
 MAX_RESULT_CHARS = 50000
 
@@ -74,3 +76,10 @@ class Result:
 
     def to_json(self) -> str:
         return json.dumps(self._to_dict(), ensure_ascii=False, indent=2)
+
+    def to_tool_result(self) -> ToolResult:
+        """Keep native tool results identical to the bounded JSON representation."""
+        return ToolResult(
+            value=json.loads(self.to_json()),
+            error=None if self.ok else self.meta.get("code", "tool_failed"),
+        )

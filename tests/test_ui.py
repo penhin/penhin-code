@@ -12,7 +12,7 @@ from penhin_code.cli import ui
 
 
 def test_status_line_uses_the_active_runtime_context_window(monkeypatch) -> None:
-    from penhin_code.runtime.manager import runtime_manager
+    from penhin_code.runtime.models import runtime_manager
 
     monkeypatch.setattr(ui, "status_context", SimpleNamespace(messages=[]))
     monkeypatch.setattr(runtime_manager, "current", lambda: SimpleNamespace(context_window=200_000))
@@ -24,7 +24,7 @@ def test_status_line_uses_the_active_runtime_context_window(monkeypatch) -> None
 
 
 def test_status_line_keeps_runtime_identity_rightmost_and_within_the_toolbar(monkeypatch) -> None:
-    from penhin_code.runtime.manager import runtime_manager
+    from penhin_code.runtime.models import runtime_manager
 
     monkeypatch.setattr(ui, "status_context", SimpleNamespace(messages=[]))
     monkeypatch.setattr(runtime_manager, "current", lambda: SimpleNamespace(context_window=200_000))
@@ -43,7 +43,7 @@ def test_status_line_keeps_runtime_identity_rightmost_and_within_the_toolbar(mon
 
 def test_status_line_allows_starting_before_runtime_authentication(monkeypatch) -> None:
     from penhin.auth.models import AuthenticationRequired
-    from penhin_code.runtime.manager import runtime_manager
+    from penhin_code.runtime.models import runtime_manager
 
     monkeypatch.setattr(ui, "status_context", SimpleNamespace(messages=[]))
     monkeypatch.setattr(runtime_manager, "current", lambda: (_ for _ in ()).throw(AuthenticationRequired("login required")))

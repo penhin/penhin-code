@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin_code.cli.commands import auth, runtime
+from penhin_code.cli.commands import providers
 from penhin_code.cli.commands import router
 from penhin.auth import ApiKeyCredential, InMemoryCredentialStore
 from penhin import Session as CoreSession
@@ -22,7 +22,7 @@ def test_handle_local_command_ignores_normal_input() -> None:
 
 
 def test_handle_local_command_shows_help() -> None:
-    with patch("penhin_code.cli.commands.runtime.ui.print_info") as mocked_print_info:
+    with patch("penhin_code.cli.commands.providers.ui.print_info") as mocked_print_info:
         assert router.CommandRouter().dispatch("/help") is True
 
     mocked_print_info.assert_any_call("/permission Show or set permission mode")
@@ -45,7 +45,7 @@ def test_handle_local_command_shows_status() -> None:
 
     with (
         patch.dict(
-            "penhin_code.cli.commands.runtime.os.environ",
+            "penhin_code.cli.commands.providers.os.environ",
             {
                 "PENHIN_VERSION": "2.6.11",
                 "LLM_PROVIDER": "anthropic",
@@ -54,12 +54,12 @@ def test_handle_local_command_shows_status() -> None:
             },
             clear=True,
         ),
-        patch("penhin_code.cli.commands.runtime.workspace_info", return_value={"cwd": "/tmp/project"}),
-        patch("penhin_code.cli.commands.runtime.runtime_manager.current", return_value=Runtime()),
-        patch("penhin_code.cli.commands.runtime.get_permission_mode", return_value="default"),
-        patch("penhin_code.cli.commands.runtime.auth_resolver", return_value=SimpleNamespace(status=lambda _provider: {"configured": False, "type": None, "source": "not set", "backend": None})),
-        patch("penhin_code.cli.commands.runtime.setting_sources", return_value="User config, Project env"),
-        patch("penhin_code.cli.commands.runtime.ui.print_info") as mocked_print_info,
+        patch("penhin_code.cli.commands.providers.workspace_info", return_value={"cwd": "/tmp/project"}),
+        patch("penhin_code.cli.commands.providers.runtime_manager.current", return_value=Runtime()),
+        patch("penhin_code.cli.commands.providers.get_permission_mode", return_value="default"),
+        patch("penhin_code.cli.commands.providers.auth_resolver", return_value=SimpleNamespace(status=lambda _provider: {"configured": False, "type": None, "source": "not set", "backend": None})),
+        patch("penhin_code.cli.commands.providers.setting_sources", return_value="User config, Project env"),
+        patch("penhin_code.cli.commands.providers.ui.print_info") as mocked_print_info,
     ):
         assert router.CommandRouter().dispatch("/status", context) is True
 
@@ -87,14 +87,14 @@ def test_handle_local_command_shows_status() -> None:
 
 def test_status_uses_openai_compatible_base_url() -> None:
     with patch.dict(
-        "penhin_code.cli.commands.runtime.os.environ",
+        "penhin_code.cli.commands.providers.os.environ",
         {
             "LLM_PROVIDER": "openai",
             "OPENAI_BASE_URL": "https://api.deepseek.com/v1",
         },
         clear=True,
-    ), patch("penhin_code.cli.commands.runtime.auth_resolver", return_value=SimpleNamespace(status=lambda _provider: {"configured": False, "type": None, "source": "not set", "backend": None})):
-        assert runtime.build_status_lines()[4:7] == [
+    ), patch("penhin_code.cli.commands.providers.auth_resolver", return_value=SimpleNamespace(status=lambda _provider: {"configured": False, "type": None, "source": "not set", "backend": None})):
+        assert providers.build_status_lines()[4:7] == [
             "API provider: OpenAI API",
         "Authentication: not configured (-; not set)",
             "OpenAI base URL: https://api.deepseek.com/v1",
@@ -104,14 +104,14 @@ def test_status_uses_openai_compatible_base_url() -> None:
 
 
 def test_handle_local_command_reports_unknown_command() -> None:
-    with patch("penhin_code.cli.commands.runtime.ui.print_error") as mocked_print_error:
+    with patch("penhin_code.cli.commands.providers.ui.print_error") as mocked_print_error:
         assert router.CommandRouter().dispatch("/missing") is True
 
     mocked_print_error.assert_called_once_with("Unknown command: /missing")
 
 
 def test_removed_auth_compatibility_commands_are_unknown() -> None:
-    with patch("penhin_code.cli.commands.auth.ui.print_error") as mocked_print_error:
+    with patch("penhin_code.cli.commands.providers.ui.print_error") as mocked_print_error:
         assert router.CommandRouter().dispatch("/api-key") is True
         assert router.CommandRouter().dispatch("/auth migrate") is True
 
@@ -123,9 +123,9 @@ def test_removed_auth_compatibility_commands_are_unknown() -> None:
 
 def test_handle_permission_command_shows_current_mode() -> None:
     with (
-        patch("penhin_code.cli.commands.permissions.get_permission_mode", return_value="auto-review"),
-        patch("penhin_code.cli.commands.permissions.ui.prompt_select", return_value="auto-review") as prompt_select,
-        patch("penhin_code.cli.commands.permissions.ui.print_info") as mocked_print_info,
+        patch("penhin_code.cli.commands.settings.get_permission_mode", return_value="auto-review"),
+        patch("penhin_code.cli.commands.settings.ui.prompt_select", return_value="auto-review") as prompt_select,
+        patch("penhin_code.cli.commands.settings.ui.print_info") as mocked_print_info,
     ):
         assert router.CommandRouter().dispatch("/permission") is True
 
@@ -137,8 +137,8 @@ def test_handle_permission_command_updates_config_and_context() -> None:
     context = empty_context()
 
     with (
-        patch("penhin_code.cli.commands.permissions.set_permission_mode") as mocked_set_permission_mode,
-        patch("penhin_code.cli.commands.permissions.ui.print_info") as mocked_print_info,
+        patch("penhin_code.cli.commands.settings.set_permission_mode") as mocked_set_permission_mode,
+        patch("penhin_code.cli.commands.settings.ui.print_info") as mocked_print_info,
     ):
         assert router.CommandRouter().dispatch("/permission full-access", context) is True
 
@@ -150,8 +150,8 @@ def test_handle_permission_command_updates_config_and_context() -> None:
 
 def test_handle_permission_command_rejects_unknown_mode() -> None:
     with (
-        patch("penhin_code.cli.commands.permissions.ui.print_error") as mocked_print_error,
-        patch("penhin_code.cli.commands.permissions.ui.print_info") as mocked_print_info,
+        patch("penhin_code.cli.commands.settings.ui.print_error") as mocked_print_error,
+        patch("penhin_code.cli.commands.settings.ui.print_info") as mocked_print_info,
     ):
         assert router.CommandRouter().dispatch("/permission unsafe") is True
 
@@ -171,9 +171,9 @@ def test_handle_compact_command_requires_context() -> None:
 
 def test_handle_model_command_updates_config_and_runtime() -> None:
     with (
-        patch("penhin_code.cli.commands.runtime.runtime_manager.switch_provider") as switch,
-        patch("penhin_code.cli.commands.runtime.runtime_manager.configured_provider", return_value="anthropic"),
-        patch("penhin_code.cli.commands.runtime.ui.print_info") as mocked_print_info,
+        patch("penhin_code.cli.commands.providers.runtime_manager.switch_provider") as switch,
+        patch("penhin_code.cli.commands.providers.runtime_manager.configured_provider", return_value="anthropic"),
+        patch("penhin_code.cli.commands.providers.ui.print_info") as mocked_print_info,
     ):
         assert router.CommandRouter().dispatch("/model claude-test") is True
 
@@ -183,9 +183,9 @@ def test_handle_model_command_updates_config_and_runtime() -> None:
 
 def test_handle_model_command_switches_provider_with_pi_style_reference() -> None:
     with (
-        patch("penhin_code.cli.commands.runtime.runtime_manager.configured_provider", return_value="anthropic"),
-        patch("penhin_code.cli.commands.runtime._apply_provider_selection") as apply_selection,
-        patch("penhin_code.cli.commands.runtime.ui.print_info") as print_info,
+        patch("penhin_code.cli.commands.providers.runtime_manager.configured_provider", return_value="anthropic"),
+        patch("penhin_code.cli.commands.providers._apply_provider_selection") as apply_selection,
+        patch("penhin_code.cli.commands.providers.ui.print_info") as print_info,
     ):
         assert router.CommandRouter().dispatch("/model deepseek/deepseek-v4-pro:max") is True
 
@@ -196,13 +196,13 @@ def test_handle_model_command_switches_provider_with_pi_style_reference() -> Non
 def test_login_refuses_to_collect_credentials_without_storage_consent() -> None:
     provider = Mock()
     with (
-        patch("penhin_code.cli.commands.auth.credential_store", side_effect=auth.CredentialStoreUnavailable("unavailable")),
-        patch("penhin_code.cli.commands.auth.ui.prompt_confirm", return_value=False),
-        patch("penhin_code.cli.commands.auth.provider_auth", return_value=provider),
-        patch("penhin_code.cli.commands.auth.ui.print_info") as print_info,
-        patch("penhin_code.cli.commands.auth.ui.print_error") as print_error,
+        patch("penhin_code.cli.commands.providers.credential_store", side_effect=providers.CredentialStoreUnavailable("unavailable")),
+        patch("penhin_code.cli.commands.providers.ui.prompt_confirm", return_value=False),
+        patch("penhin_code.cli.commands.providers.provider_auth", return_value=provider),
+        patch("penhin_code.cli.commands.providers.ui.print_info") as print_info,
+        patch("penhin_code.cli.commands.providers.ui.print_error") as print_error,
     ):
-        auth._login_api_key("openai")
+        providers._login_api_key("openai")
 
     provider.login.assert_not_called()
     assert "not encrypted" in print_info.call_args.args[0]
@@ -214,15 +214,15 @@ def test_login_storage_consent_selects_file_before_collecting_secret() -> None:
     provider = Mock()
     provider.login.return_value = ApiKeyCredential(key="stored-secret")
     with (
-        patch("penhin_code.cli.commands.auth.credential_store", side_effect=[auth.CredentialStoreUnavailable("unavailable"), store]),
-        patch("penhin_code.cli.commands.auth.ui.prompt_confirm", return_value=True),
-        patch("penhin_code.cli.commands.auth.set_credential_backend") as set_backend,
-        patch("penhin_code.cli.commands.auth.provider_auth", return_value=provider),
-        patch("penhin_code.cli.commands.auth._select_provider_model", return_value="gpt-5.4"),
-        patch("penhin_code.cli.commands.auth._apply_provider_selection"),
-        patch("penhin_code.cli.commands.auth.ui.print_info"),
+        patch("penhin_code.cli.commands.providers.credential_store", side_effect=[providers.CredentialStoreUnavailable("unavailable"), store]),
+        patch("penhin_code.cli.commands.providers.ui.prompt_confirm", return_value=True),
+        patch("penhin_code.cli.commands.providers.set_credential_backend") as set_backend,
+        patch("penhin_code.cli.commands.providers.provider_auth", return_value=provider),
+        patch("penhin_code.cli.commands.providers._select_provider_model", return_value="gpt-5.4"),
+        patch("penhin_code.cli.commands.providers._apply_provider_selection"),
+        patch("penhin_code.cli.commands.providers.ui.print_info"),
     ):
-        auth._login_api_key("openai")
+        providers._login_api_key("openai")
 
     set_backend.assert_called_once_with("file")
     provider.login.assert_called_once()
@@ -231,10 +231,10 @@ def test_login_storage_consent_selects_file_before_collecting_secret() -> None:
 
 def test_login_chooses_authentication_type_before_api_key_provider() -> None:
     with (
-        patch("penhin_code.cli.commands.auth.ui.prompt_select", side_effect=["api_key", "gemini"]) as prompt_select,
-        patch("penhin_code.cli.commands.auth._login_api_key") as login_api_key,
+        patch("penhin_code.cli.commands.providers.ui.prompt_select", side_effect=["api_key", "gemini"]) as prompt_select,
+        patch("penhin_code.cli.commands.providers._login_api_key") as login_api_key,
     ):
-        auth.handle_login_command([])
+        providers.handle_login_command([])
 
     assert prompt_select.call_args_list[0].args == (
         "Choose authentication type",
@@ -254,10 +254,10 @@ def test_login_chooses_authentication_type_before_api_key_provider() -> None:
 
 def test_login_account_only_lists_account_providers() -> None:
     with (
-        patch("penhin_code.cli.commands.auth.ui.prompt_select", side_effect=["oauth", "anthropic"]) as prompt_select,
-        patch("penhin_code.cli.commands.auth._login_oauth") as login_oauth,
+        patch("penhin_code.cli.commands.providers.ui.prompt_select", side_effect=["oauth", "anthropic"]) as prompt_select,
+        patch("penhin_code.cli.commands.providers._login_oauth") as login_oauth,
     ):
-        auth.handle_login_command([])
+        providers.handle_login_command([])
 
     assert prompt_select.call_args_list[1].args == (
         "Choose a provider",
@@ -271,10 +271,10 @@ def test_login_account_only_lists_account_providers() -> None:
 
 def test_login_anthropic_still_asks_for_authentication_type() -> None:
     with (
-        patch("penhin_code.cli.commands.auth.ui.prompt_select", return_value="oauth") as prompt_select,
-        patch("penhin_code.cli.commands.auth._login_oauth") as login_oauth,
+        patch("penhin_code.cli.commands.providers.ui.prompt_select", return_value="oauth") as prompt_select,
+        patch("penhin_code.cli.commands.providers._login_oauth") as login_oauth,
     ):
-        auth.handle_login_command(["anthropic"])
+        providers.handle_login_command(["anthropic"])
 
     prompt_select.assert_called_once_with(
         "Choose authentication type",
@@ -285,10 +285,10 @@ def test_login_anthropic_still_asks_for_authentication_type() -> None:
 
 def test_login_single_method_provider_skips_authentication_type_prompt() -> None:
     with (
-        patch("penhin_code.cli.commands.auth.ui.prompt_select") as prompt_select,
-        patch("penhin_code.cli.commands.auth._login_api_key") as login_api_key,
+        patch("penhin_code.cli.commands.providers.ui.prompt_select") as prompt_select,
+        patch("penhin_code.cli.commands.providers._login_api_key") as login_api_key,
     ):
-        auth.handle_login_command(["openai"])
+        providers.handle_login_command(["openai"])
 
     prompt_select.assert_not_called()
     login_api_key.assert_called_once_with("openai")
@@ -296,8 +296,8 @@ def test_login_single_method_provider_skips_authentication_type_prompt() -> None
 
 def test_login_command_cancels_silently_when_account_flow_is_interrupted() -> None:
     with (
-        patch("penhin_code.cli.commands.auth._login_oauth", side_effect=KeyboardInterrupt),
-        patch("penhin_code.cli.commands.auth.ui.print_error") as print_error,
+        patch("penhin_code.cli.commands.providers._login_oauth", side_effect=KeyboardInterrupt),
+        patch("penhin_code.cli.commands.providers.ui.print_error") as print_error,
     ):
         assert router.CommandRouter().dispatch("/login openai-codex") is True
 
@@ -309,12 +309,12 @@ def test_account_login_continues_to_selected_protocol_method() -> None:
     oauth = Mock()
     oauth.login.return_value = credential
     with (
-        patch("penhin_code.cli.commands.auth.ui.prompt_select", return_value="device_code") as prompt_select,
-        patch("penhin_code.cli.commands.auth._writable_store", return_value=InMemoryCredentialStore()),
-        patch("penhin_code.cli.commands.auth.provider_auth", return_value=oauth),
-        patch("penhin_code.cli.commands.auth._save_login") as save_login,
+        patch("penhin_code.cli.commands.providers.ui.prompt_select", return_value="device_code") as prompt_select,
+        patch("penhin_code.cli.commands.providers._writable_store", return_value=InMemoryCredentialStore()),
+        patch("penhin_code.cli.commands.providers.provider_auth", return_value=oauth),
+        patch("penhin_code.cli.commands.providers._save_login") as save_login,
     ):
-        auth._login_oauth("openai-codex")
+        providers._login_oauth("openai-codex")
 
     prompt_select.assert_called_once_with(
         "Choose account login method",
@@ -326,11 +326,11 @@ def test_account_login_continues_to_selected_protocol_method() -> None:
 
 
 def test_terminal_auth_always_shows_url_and_only_attempts_browser_launch() -> None:
-    interaction = auth.TerminalAuthInteraction()
+    interaction = providers.TerminalAuthInteraction()
     with (
-        patch("penhin_code.cli.commands.auth.ui.print_auth_url") as print_auth_url,
-        patch("penhin_code.cli.commands.auth.open_browser") as open_browser,
-        patch("penhin_code.cli.commands.auth.ui.print_info") as print_info,
+        patch("penhin_code.cli.commands.providers.ui.print_auth_url") as print_auth_url,
+        patch("penhin_code.cli.commands.providers.open_browser") as open_browser,
+        patch("penhin_code.cli.commands.providers.ui.print_info") as print_info,
     ):
         interaction.notify(
             "auth_url",
@@ -347,7 +347,7 @@ def test_terminal_auth_always_shows_url_and_only_attempts_browser_launch() -> No
 
 
 def test_provider_is_not_a_user_facing_command() -> None:
-    with patch("penhin_code.cli.commands.runtime.ui.print_error") as print_error:
+    with patch("penhin_code.cli.commands.providers.ui.print_error") as print_error:
         assert router.CommandRouter().dispatch("/provider openai gpt-4.1") is True
 
     print_error.assert_called_once_with("Unknown command: /provider")
@@ -355,11 +355,11 @@ def test_provider_is_not_a_user_facing_command() -> None:
 
 def test_model_command_without_argument_opens_unified_model_selector() -> None:
     with (
-        patch("penhin_code.cli.commands.runtime.runtime_manager.configured_provider", return_value="anthropic"),
-        patch("penhin_code.cli.commands.runtime._select_authenticated_model", return_value=("anthropic", "claude-sonnet-5")) as select_model,
-        patch("penhin_code.cli.commands.runtime.runtime_manager.switch_provider"),
-        patch("penhin_code.cli.commands.runtime.ui.prompt_select", return_value="high"),
-        patch("penhin_code.cli.commands.runtime.ui.print_info"),
+        patch("penhin_code.cli.commands.providers.runtime_manager.configured_provider", return_value="anthropic"),
+        patch("penhin_code.cli.commands.providers._select_authenticated_model", return_value=("anthropic", "claude-sonnet-5")) as select_model,
+        patch("penhin_code.cli.commands.providers.runtime_manager.switch_provider"),
+        patch("penhin_code.cli.commands.providers.ui.prompt_select", return_value="high"),
+        patch("penhin_code.cli.commands.providers.ui.print_info"),
     ):
         assert router.CommandRouter().dispatch("/model") is True
 
@@ -369,11 +369,11 @@ def test_model_command_without_argument_opens_unified_model_selector() -> None:
 def test_unified_model_selector_only_includes_authenticated_providers() -> None:
     statuses = {"anthropic": True, "openai": False, "openai-codex": True, "gemini": False, "deepseek": False}
     with (
-        patch("penhin_code.cli.commands.runtime.runtime_manager.configured_provider", return_value="anthropic"),
-        patch("penhin_code.cli.commands.runtime.auth_resolver", return_value=SimpleNamespace(status=lambda provider: {"configured": statuses[provider]})),
-        patch("penhin_code.cli.commands.runtime.ui.prompt_select", return_value="openai-codex/gpt-5.6-sol") as select,
+        patch("penhin_code.cli.commands.providers.runtime_manager.configured_provider", return_value="anthropic"),
+        patch("penhin_code.cli.commands.providers.auth_resolver", return_value=SimpleNamespace(status=lambda provider: {"configured": statuses[provider]})),
+        patch("penhin_code.cli.commands.providers.ui.prompt_select", return_value="openai-codex/gpt-5.6-sol") as select,
     ):
-        assert runtime._select_authenticated_model() == ("openai-codex", "gpt-5.6-sol")
+        assert providers._select_authenticated_model() == ("openai-codex", "gpt-5.6-sol")
 
     options = select.call_args.args[1]
     assert all(value.startswith(("anthropic/", "openai-codex/")) for value, _label in options)
@@ -396,7 +396,7 @@ def test_setup_command_completion_returns_completer() -> None:
 
 
 def test_command_completion_ranks_exact_then_prefix_then_fuzzy(tmp_path, monkeypatch):
-    from penhin_code.cli.commands.types import CommandSpec
+    from penhin_code.cli.commands import CommandSpec
     from penhin_code.skills import SkillLoader
 
     monkeypatch.setattr(router, "load_skill", SkillLoader(tmp_path))
@@ -458,8 +458,8 @@ def test_retired_commands_are_not_executable_or_completable():
 
 def test_status_includes_other_authenticated_providers():
     with (
-        patch("penhin_code.cli.commands.runtime.runtime_manager.configured_provider", return_value="anthropic"),
-        patch("penhin_code.cli.commands.runtime.provider_auth_ids", return_value=("anthropic", "gemini")),
-        patch("penhin_code.cli.commands.runtime.auth_resolver", return_value=SimpleNamespace(status=lambda provider: {"configured": provider == "gemini", "type": None, "source": "not set"})),
+        patch("penhin_code.cli.commands.providers.runtime_manager.configured_provider", return_value="anthropic"),
+        patch("penhin_code.cli.commands.providers.provider_auth_ids", return_value=("anthropic", "gemini")),
+        patch("penhin_code.cli.commands.providers.auth_resolver", return_value=SimpleNamespace(status=lambda provider: {"configured": provider == "gemini", "type": None, "source": "not set"})),
     ):
-        assert "Authenticated providers: Gemini API" in runtime.build_status_lines()
+        assert "Authenticated providers: Gemini API" in providers.build_status_lines()

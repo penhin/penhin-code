@@ -4,12 +4,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin_code.tools.coding import CODING_TOOLS
+from penhin_code.agent.runner import CODING_TOOLS
 from penhin_code.tools.workspace import current_workspace
-from penhin_code.tools.builtin.files import run_edit, run_read
-from penhin_code.tools.builtin.shell import command_escapes_workspace, command_is_dangerous, command_references_ignored_path, run_bash
+from penhin_code.tools.files import run_edit, run_read
+from penhin_code.tools.shell import command_escapes_workspace, command_is_dangerous, command_references_ignored_path, run_bash
 
-from penhin_code.tools.builtin.workspace import workspace_info
+from penhin_code.tools.workspace import workspace_info
 
 
 def test_list_ignores_internal_files() -> None:

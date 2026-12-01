@@ -6,7 +6,7 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.formatted_text import to_plain_text
 
 from penhin_code.cli import ui
-from penhin_code.cli.commands import language
+from penhin_code.cli.commands import settings as language
 from penhin_code.cli.commands.router import CommandRouter, LocalCommandCompleter
 from penhin_code.cli.i18n import tr
 from penhin_code.infrastructure import config

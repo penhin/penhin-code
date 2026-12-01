@@ -1,8 +1,37 @@
-"""Browse saved task evidence without putting it back into the model context."""
+"""Present task reports and browse saved evidence outside the model context."""
 
 from penhin_code.cli import ui
 from penhin_code.cli.i18n import tr
 from penhin_code.cli.tool_preview import terminal_text
+
+
+def report_text(summary):
+    lines = [tr("Task: {status}", "任务：{status}", status=summary.get("status", tr("unknown", "未知")))]
+    if summary.get("save_error"):
+        lines.append(tr("Report could not be saved: {error}", "报告保存失败：{error}", error=summary["save_error"]))
+    for item in summary.get("changes", []):
+        existing = tr(" (already modified before this task)", "（此任务开始前已有修改）") if item["preexisting_change"] else ""
+        lines.append(f"{item['operation']}: {item['path']}{existing}")
+    for item in summary.get("commands", []):
+        status = tr("cancelled", "已取消") if item["cancelled"] else tr("timeout", "超时") if item["timeout"] else tr("exit {code}", "退出码 {code}", code=item["returncode"])
+        lines.append(tr("Command [{status}]: {command}", "命令 [{status}]：{command}", status=status, command=item["command"]))
+        for channel, output in zip(("stdout", "stderr"), item.get("outputs", [])):
+            if output["bytes"]:
+                suffix = tr(" (saved prefix reached 32 MiB limit)", "（已保存内容达到 32 MiB 上限）") if output["storage_truncated"] else ""
+                lines.append(f"  {channel}: {output['output']}{suffix}")
+    for output in summary.get("outputs", []):
+        lines.append(tr("Saved result: {output} ({size} bytes retained)", "已保存结果：{output}（保留 {size} 字节）", output=output["output"], size=output["saved_bytes"]))
+    for item in summary.get("failures", []):
+        lines.append(tr("Tool failure: {tool} — {error}", "工具失败：{tool} — {error}", tool=item["tool"], error=item["error"]))
+    usage = summary.get("usage", [])
+    if usage:
+        lines.append(tr(
+            "Model usage: {input_tokens} input / {output_tokens} output tokens",
+            "模型用量：输入 {input_tokens} / 输出 {output_tokens} token",
+            input_tokens=sum(item["input_tokens"] for item in usage),
+            output_tokens=sum(item["output_tokens"] for item in usage),
+        ))
+    return terminal_text("\n".join(lines))
 
 
 def view_output(runner, reference: str) -> None:

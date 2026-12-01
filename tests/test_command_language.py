@@ -2,8 +2,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from penhin_code.agent.runner import InputRequest
-from penhin_code.cli import agent_adapter, i18n
+from penhin_code.agent.session import InputRequest
+from penhin_code.cli import agent_adapter, outputs, i18n
 
 
 @pytest.mark.parametrize(
@@ -62,7 +62,7 @@ def test_question_keeps_model_options_and_localizes_host_other(monkeypatch, lang
 
 
 def test_login_menu_reads_language_on_each_call(monkeypatch):
-    from penhin_code.cli.commands import auth
+    from penhin_code.cli.commands import providers as auth
 
     prompt = Mock(return_value="oauth")
     monkeypatch.setattr(auth.ui, "prompt_select", prompt)
@@ -77,7 +77,7 @@ def test_login_menu_reads_language_on_each_call(monkeypatch):
 
 def test_report_translation_keeps_command_and_tool_diagnostics(monkeypatch):
     monkeypatch.setattr(i18n, "get_language", lambda: "zh")
-    report = agent_adapter.report_text({
+    report = outputs.report_text({
         "status": "failed",
         "commands": [{"command": "git status --short", "cancelled": False, "timeout": False, "returncode": 0}],
         "failures": [{"tool": "example", "error": "raw provider diagnostic"}],

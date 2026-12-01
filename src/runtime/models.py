@@ -1,10 +1,26 @@
+"""Model choices, environment settings, and application client lifecycle."""
+
 from __future__ import annotations
 
+import logging
+import os
 from dataclasses import dataclass
+from pathlib import Path
 
-
-from penhin.auth import provider_auth_ids
+from dotenv import dotenv_values, load_dotenv
+from penhin import AuthService, AuthenticationRequired, CircuitBreaker, ModelClient
+from penhin.auth import CredentialStoreUnavailable, provider_auth_ids
 from penhin.models import model_profiles
+
+from penhin_code.auth import auth_service
+from penhin_code.infrastructure.config import (
+    ENV_FILE,
+    get_active_provider,
+    get_provider_model,
+    get_provider_thinking_level,
+    load_config,
+    set_model_selection,
+)
 
 
 @dataclass(frozen=True)
@@ -105,3 +121,250 @@ def supports_custom_model(provider: str) -> bool:
 def validate_model(provider: str, model: str) -> None:
     if provider not in provider_auth_ids() or not model.strip():
         raise ValueError("Choose a supported provider and a nonempty model ID")
+
+
+logger = logging.getLogger(__name__)
+_environment_sources: dict[str, str] = {}
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    return (
+        default
+        if value is None
+        else value.strip().lower() not in {"0", "false", "no", "off"}
+    )
+
+
+def _env_int(name: str, default: int) -> int:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        logger.warning(f"[config] invalid {name}={value!r}; using {default}")
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    try:
+        return float(value)
+    except ValueError:
+        logger.warning(f"[config] invalid {name}={value!r}; using {default}")
+        return default
+
+
+def build_circuit_breaker() -> CircuitBreaker | None:
+    if not _env_bool("CIRCUIT_BREAKER_ENABLED", True):
+        return None
+    return CircuitBreaker(
+        failure_threshold=_env_int("CIRCUIT_BREAKER_FAILURE_THRESHOLD", 5),
+        recovery_timeout=_env_float("CIRCUIT_BREAKER_RECOVERY_TIMEOUT", 30.0),
+        success_threshold=_env_int("CIRCUIT_BREAKER_SUCCESS_THRESHOLD", 1),
+    )
+
+
+def build_compact_circuit_breaker() -> CircuitBreaker | None:
+    if not _env_bool("COMPACT_CIRCUIT_BREAKER_ENABLED", True):
+        return None
+    return CircuitBreaker(
+        failure_threshold=_env_int("COMPACT_CIRCUIT_BREAKER_FAILURE_THRESHOLD", 2),
+        recovery_timeout=_env_float("COMPACT_CIRCUIT_BREAKER_RECOVERY_TIMEOUT", 60.0),
+        success_threshold=_env_int("COMPACT_CIRCUIT_BREAKER_SUCCESS_THRESHOLD", 1),
+    )
+
+
+def configured_provider() -> str:
+    return os.getenv("LLM_PROVIDER", "").strip().lower() or get_active_provider()
+
+
+def configured_model(provider: str) -> str:
+    return os.getenv("MODEL_ID", "").strip() or get_provider_model(provider)
+
+
+def configured_context_window(provider: str, model: str) -> int:
+    value = _env_int("PENHIN_CONTEXT_WINDOW", model_context_window(provider, model))
+    if value <= 0:
+        raise ValueError("PENHIN_CONTEXT_WINDOW must be positive")
+    return value
+
+
+def configured_provider_options(provider: str) -> dict:
+    names = {
+        "openai": "OPENAI_BASE_URL",
+        "anthropic": "ANTHROPIC_BASE_URL",
+        "deepseek": "DEEPSEEK_BASE_URL",
+        "openai-codex": "PENHIN_OPENAI_CODEX_BASE_URL",
+    }
+    url = os.getenv(names.get(provider, ""), "")
+    return {"base_url": url} if url else {}
+
+
+def setting_source(name: str) -> str:
+    if not os.getenv(name):
+        if name == "LLM_PROVIDER":
+            return "User config" if "active_provider" in load_config() else "Default"
+        if name == "MODEL_ID" and get_provider_model(configured_provider()):
+            return "User config"
+        return "not set"
+    return _environment_sources.get(name, "Process environment")
+
+
+def mark_setting_source(name: str, source: str) -> None:
+    _environment_sources[name] = source
+
+
+def load_environment(workspace: Path | None = None) -> None:
+    _environment_sources.clear()
+    original_names = set(os.environ)
+    for path, label in (
+        (ENV_FILE, "User env"),
+        ((workspace or Path.cwd()) / ".env", "Project env"),
+    ):
+        values = dotenv_values(path)
+        load_dotenv(path, override=False)
+        for name, value in values.items():
+            if (
+                name not in original_names
+                and value is not None
+                and name not in _environment_sources
+            ):
+                _environment_sources[name] = label
+    for name in original_names:
+        _environment_sources[name] = "Process environment"
+
+
+@dataclass(frozen=True)
+class RuntimeStatus:
+    available: bool
+    provider: str
+    model: str
+    auth_expires_at: int | None = None
+
+
+class RuntimeCleanupError(RuntimeError):
+    """The new selection is active, but closing the previous connection failed."""
+
+
+_CONFIGURED_THINKING = object()
+
+
+class RuntimeManager:
+    def __init__(self, auth: AuthService | None = None) -> None:
+        self.auth = auth
+        self._runtime: ModelClient | None = None
+
+    def initialize(self, required: bool = True) -> None:
+        load_environment()
+        try:
+            self.switch_provider(
+                configured_provider(), configured_model(configured_provider())
+            )
+        except (AuthenticationRequired, CredentialStoreUnavailable, ValueError):
+            if required:
+                raise
+
+    def current(self) -> ModelClient:
+        if self._runtime is None:
+            raise AuthenticationRequired(
+                "No authenticated runtime is available. Use /login first."
+            )
+        return self._runtime
+
+    def available(self) -> bool:
+        return self._runtime is not None
+
+    def switch_provider(
+        self,
+        provider: str,
+        model: str,
+        *,
+        thinking_level: str | None | object = _CONFIGURED_THINKING,
+        persist: bool = False,
+    ) -> None:
+        """Construct before switching; callers serialize this with model execution."""
+        if provider not in provider_auth_ids():
+            raise ValueError(f"Unsupported provider: {provider}")
+        auth = self.auth if self.auth is not None else auth_service()
+        if not model:
+            raise AuthenticationRequired(
+                f"Missing credentials or model for {provider}. Use /login first."
+            )
+        validate_model(provider, model)
+        window = configured_context_window(provider, model)
+        level = (
+            get_provider_thinking_level(provider) or None
+            if thinking_level is _CONFIGURED_THINKING
+            else thinking_level
+        )
+        replacement = ModelClient.connect(
+            provider,
+            model,
+            auth=auth,
+            provider_options=configured_provider_options(provider),
+            thinking_level=level,
+            circuit_breaker=build_circuit_breaker(),
+            compact_circuit_breaker=build_compact_circuit_breaker(),
+            context_window=window,
+        )
+
+        try:
+            if persist:
+                set_model_selection(provider, model, level)
+        except BaseException as failure:
+            try:
+                replacement.close()
+            except BaseException as cleanup:
+                raise BaseExceptionGroup(
+                    "Saving the model selection and closing its unused connection failed",
+                    [failure, cleanup],
+                ) from None
+            raise
+        previous = self._runtime
+        self._runtime = replacement
+        if previous is not None:
+            try:
+                previous.close()
+            except Exception as error:
+                raise RuntimeCleanupError(
+                    f"Switched to {provider}/{model}; previous connection cleanup failed: {error}"
+                ) from error
+
+    def close(self):
+        previous, self._runtime = self._runtime, None
+        if previous is not None:
+            previous.close()
+
+    def set_model(self, model: str) -> None:
+        current = self.current()
+        self.switch_provider(
+            current.provider_id, model, thinking_level=current.thinking_level,
+        )
+
+    def set_thinking_level(self, level: str | None) -> None:
+        current = self.current()
+        self.switch_provider(current.provider_id, current.model, thinking_level=level)
+
+    def status(self) -> RuntimeStatus:
+        current = self._runtime
+        return RuntimeStatus(
+            available=current is not None,
+            provider=current.provider_id if current else configured_provider(),
+            model=current.model if current else configured_model(configured_provider()),
+            auth_expires_at=current.auth_expires_at if current else None,
+        )
+
+    def configured_provider(self) -> str:
+        return self._runtime.provider_id if self._runtime else configured_provider()
+
+    setting_source = staticmethod(setting_source)
+    mark_setting_source = staticmethod(mark_setting_source)
+    load_environment = staticmethod(load_environment)
+
+
+# The CLI application has one manager. Core execution always receives a client explicitly.
+runtime_manager = RuntimeManager()

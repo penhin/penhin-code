@@ -4,7 +4,7 @@ import pytest
 from penhin import ModelClient
 
 from penhin_code.cli import main as main_module
-from penhin_code.agent.session_store import open_session, session_store
+from penhin_code.agent.session import open_session, session_store
 from tests.helpers import Provider, text
 
 

@@ -1,5 +1,5 @@
 import pytest
-from penhin_code.agent.session_store import open_session
+from penhin_code.agent.session import open_session
 from penhin_code.cli.commands import session as commands
 from tests.helpers import text
 

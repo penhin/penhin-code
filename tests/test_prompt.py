@@ -5,21 +5,22 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin_code.agent import prompts as prompt
+from penhin_code.agent import context as prompt
+from penhin_code.agent.runner import CODING_TOOLS
 
 
 def test_build_main_system_without_project_instructions() -> None:
     missing_path = Path(tempfile.mkdtemp()) / "AGENTS.md"
 
     with patch.object(prompt, "USER_PROMPT_PATH", missing_path):
-        system = prompt.build_main_system()
+        system = prompt.build_main_system(CODING_TOOLS)
 
-    assert system == prompt.build_main_system_base()
+    assert system == prompt.build_main_system_base(CODING_TOOLS)
     assert "# Project Instructions" not in system
 
 
 def test_main_system_sections_use_xml_tags() -> None:
-    system = prompt.build_main_system()
+    system = prompt.build_main_system(CODING_TOOLS)
 
     assert "<identity>" in system
     assert "</identity>" in system
@@ -47,9 +48,9 @@ def test_build_main_system_does_not_include_project_instructions() -> None:
         instructions_path.write_text("Always run smoke tests.", encoding="utf-8")
 
         with patch.object(prompt, "USER_PROMPT_PATH", instructions_path):
-            system = prompt.build_main_system()
+            system = prompt.build_main_system(CODING_TOOLS)
 
-    assert system == prompt.build_main_system_base()
+    assert system == prompt.build_main_system_base(CODING_TOOLS)
     assert "Always run smoke tests." not in system
 
 

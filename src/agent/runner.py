@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from threading import Event, RLock
@@ -16,7 +15,6 @@ from penhin import (
     AutoCompaction,
     CancellationToken,
     Context,
-    Permission,
     PluginRuntime,
     ResourceBudget,
     RunResult,
@@ -24,39 +22,18 @@ from penhin import (
     ToolResult,
     load_plugin,
     redact_text,
-    safe_value,
 )
-from penhin.context import estimate_text_tokens
-from penhin_code.agent import clarification, planning
-from penhin_code.agent.context import (
-    CodingCompactor,
-    conversation_turn_ranges,
-    planning_submission_accepted,
-    snips_compacted,
-    summarize_history,
-)
-from penhin_code.agent.projection import messages_for_api, turn_fingerprint
-from penhin_code.agent.prompts import (
-    build_main_system,
-    ensure_project_instructions_message,
-)
+from penhin_code.agent.context import create_compactor, prepare_context
 from penhin_code.agent.report import CodingReport
-from penhin_code.agent.session import Session
-from penhin_code.approval_rules import suggest_bash_prefix
-from penhin_code.result import Result
+from penhin_code.agent.session import InputRequest, Session, ask_user
 from penhin_code.runtime.enhancements import EnhancementManager
-from penhin_code.tools.changes import edit_preview
-from penhin_code.tools.coding import CODING_TOOLS, core_result
-from penhin_code.tools.output_budget import bound_text
+from penhin_code.tools.files import edit, read
+from penhin_code.tools.shell import bash
+from penhin_code.tools.outputs import bound_text
 from penhin_code.tools.workspace import Workspace, using_workspace
 
 
-@dataclass(frozen=True)
-class InputRequest:
-    id: str
-    kind: str
-    message: str
-    options: tuple[tuple[str, str], ...] = ()
+CODING_TOOLS = (read, edit, bash, ask_user)
 
 
 @dataclass(frozen=True)
@@ -113,79 +90,19 @@ class AgentRunner:
         return (*self.agent.tools, *self.plugins.catalog().values())
 
     def _permission(self, item, arguments, _context):
-        session = self.session
-        if session.planning.active and item.name not in {"read", "ask_user"}:
-            return Permission("deny", "Implementation waits for final plan approval")
-        if session.permission_mode == "auto-review" and item.name == "edit":
-            return Permission("deny", "Denied by permission policy")
-        if (
-            item.name in {"read", "ask_user"}
-            or session.permission_mode == "full-access"
-            or session.approval.is_approved(item, arguments)
-        ):
-            return Permission()
-        if session.permission_mode == "auto-review" and item.name == "bash":
-            from penhin_code.tools.auto_review import ALLOW, review_bash
-
-            if review_bash(arguments.get("command"), self.model).decision == ALLOW:
-                return Permission()
-        preview = ""
-        if item.name == "edit":
-            try:
-                preview = redact_text(edit_preview(arguments))
-                if len(preview.encode("utf-8")) > 12_000:
-                    saved = self.workspace.outputs.save(preview)
-                    preview = (
-                        bound_text(preview, max_bytes=12_000).text
-                        + f"\nFull diff: {saved['output']}"
-                    )
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                preview = f"Preview unavailable: {redact_text(str(error))}"
-        return Permission(
-            "wait",
-            {
-                "tool": item.name,
-                "arguments": arguments,
-                "fingerprint": item.fingerprint,
-                "preview": preview,
-            },
+        return self.session.approval.permission(
+            item, arguments,
+            mode=self.session.permission_mode,
+            planning_active=self.session.planning.active,
+            runtime=self.model,
+            workspace=self.workspace,
         )
 
     def _context(self, context: Context) -> Context:
-        messages = messages_for_api(self.session.project_snips(context.messages))
-        # Old sessions and reducer failures may contain large completed results.
-        # Reduce only the model projection; never replay the original invocation.
-        for message in messages:
-            if isinstance(message.get("content"), list):
-                for block in message["content"]:
-                    if (
-                        block.get("type") == "tool_result"
-                        and len(block.get("content", "").encode("utf-8")) > 64 * 1024
-                    ):
-                        original = ToolResult.model_validate_json(block["content"])
-                        block["content"] = self._reduce_result(
-                            original, None
-                        ).model_dump_json()
-        ensure_project_instructions_message(messages)
-        system = build_main_system(self.tools, self.session.planning)
-        estimated = estimate_text_tokens(
-            json.dumps(
-                {
-                    "system": system,
-                    "messages": messages,
-                    "tools": [item.descriptor() for item in self.tools],
-                },
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
+        prepared, self.context_usage = prepare_context(
+            self.session, self.model, self.tools, context, self._reduce_result,
         )
-        self.context_usage = {
-            "estimated_input_tokens": estimated,
-            "reserve_output_tokens": self.model.max_tokens if self.model else 0,
-            "context_window": self.model.context_window if self.model else None,
-            "scope": "last request's host projection; plugin transforms may add context",
-        }
-        return Context(system, messages)
+        return prepared
 
     def _reduce_result(self, result, _context):
         content = result.model_dump_json()
@@ -265,72 +182,7 @@ class AgentRunner:
 
     @property
     def input_request(self) -> InputRequest | None:
-        session = self.session
-        wait = session.core.inspect().waiting
-        if self._answered_clarification(wait):
-            return None
-        state = (
-            session.clarification
-            if wait is not None and session.clarification.awaiting
-            else session.planning
-        )
-        kind, message, options = "", "", ()
-        if state.awaiting in {"question", "answer"}:
-            kind = "question" if state.awaiting == "question" else "text"
-            if kind == "question":
-                message = state.questions[0]["question"]
-                options = tuple(
-                    (str(i), label)
-                    for i, label in enumerate(state.questions[0]["options"], 1)
-                ) + (("4", "其它"),)
-        elif state.awaiting == "approval":
-            kind, message = "plan_review", state.content
-            options = (("1", "实施计划"), ("2", "计划有问题"))
-        elif state.awaiting == "feedback":
-            kind = "text"
-        elif wait:
-            if wait.kind == "permission":
-                kind = "tool_approval"
-                preview = wait.payload.get("preview")
-                message = (
-                    preview
-                    or bound_text(
-                        json.dumps(
-                            safe_value(
-                                {
-                                    key: wait.payload[key]
-                                    for key in ("tool", "arguments")
-                                }
-                            ),
-                            ensure_ascii=False,
-                            indent=2,
-                        ),
-                        max_bytes=12_000,
-                    ).text
-                )
-                options = (
-                    ("1", "allow once"),
-                    ("2", "allow this invocation for this session"),
-                )
-                payload = wait.payload
-                prefix = (
-                    suggest_bash_prefix(str(payload["arguments"].get("command", "")))
-                    if payload["tool"] == "bash"
-                    else None
-                )
-                if prefix:
-                    options += (("3", f"allow command prefix this session: {prefix}"),)
-                options += (("4", "reject"),)
-            else:
-                kind, message = (
-                    "text",
-                    json.dumps(wait.payload, ensure_ascii=False, indent=2),
-                )
-        if not kind:
-            return None
-        identity = (session.core.id, session.revision, kind, message, options)
-        request_id = hashlib.sha256(repr(identity).encode()).hexdigest()[:24]
-        return InputRequest(request_id, kind, message, options)
+        return self.session.input_request
 
     def _drive(self, operation, *, new_query=False):
         report_id = (
@@ -340,11 +192,7 @@ class AgentRunner:
         if self._report_id != report_id:
             self._report_id = report_id
             self.report = CodingReport(self.workspace.root, *report_id)
-        if (
-            new_query
-            and self.session.core.inspect().can_accept_query
-            and not self.input_request
-        ):
+        if new_query and self.session.can_start_task:
             report_id = uuid4().hex
             report = CodingReport(self.workspace.root, self.session.core.id, report_id)
             report.start()
@@ -372,84 +220,11 @@ class AgentRunner:
             lambda: self._drive(lambda: self._run(query), new_query=query is not None)
         )
 
-    def _answered_clarification(self, wait):
-        return (
-            wait is not None
-            and wait.kind == "tool"
-            and isinstance(wait.payload, dict)
-            and wait.payload.get("kind") == "ask_user"
-            and not self.session.clarification.awaiting
-        )
-
-    def _clarification_result(self):
-        return core_result(
-            Result.success(
-                "Clarification answers received. These are not plan or permission approval.",
-                data=asdict(self.session.clarification),
-            )
-        )
-
-    def _clear_submitted_planning(self):
-        pending = self.session.core.state.metadata.get("planning_submission")
-        if pending and planning_submission_accepted(self.session.messages, pending):
-            self.session.update_metadata(planning_submission=None)
-            return True
-        return False
-
-    def _clear_stale_snips(self):
-        # Compaction changes message indexes. Discard obsolete projection markers
-        # only after Agent releases the Session; failed candidates retain theirs.
-        state = self.session.core.state
-        hidden = state.metadata.get("snipped_turns", [])
-        if not hidden:
-            return
-        current = {
-            (start, turn_fingerprint(state.messages[start:end]))
-            for _, start, end, _ in conversation_turn_ranges(state.messages)
-        }
-        retained = [] if snips_compacted(state.messages, state.metadata) else [
-            marker for marker in hidden
-            if (marker["start"], marker["fingerprint"]) in current
-        ]
-        if retained != hidden:
-            self.session.update_metadata(snipped_turns=retained)
-
-    async def _run(self, query=None, *, new_turn=True):
+    async def _run(self, query=None):
         if self.input_request:
             return RunResult("waiting", waiting=self.session.core.inspect().waiting)
         self._prepare()
-        wait = self.session.core.inspect().waiting
-        if self._answered_clarification(wait):
-            if query is not None:
-                raise ValueError(
-                    "Continue the pending clarification before adding a new query"
-                )
-            result = await self.agent.resume(
-                self.session.core,
-                wait.id,
-                self._clarification_result(),
-                cancellation=self.cancellation,
-            )
-            return self._after_run(result)
-        submission = self.session.core.state.metadata.get("planning_submission")
-        if submission:
-            if query is not None:
-                raise ValueError(
-                    "Continue the pending planning reply before adding a new query"
-                )
-            # A crash after core accepted the reply must not append it twice.
-            if not self._clear_submitted_planning():
-                query = submission["query"]
-            new_turn = False
-        if new_turn and query is not None and self.session.planning.approved:
-            self.session.save_dialogue("planning", planning.PlanningState())
-        try:
-            result = await self.agent.run(
-                self.session.core, query, cancellation=self.cancellation
-            )
-        finally:
-            self._clear_submitted_planning()
-        return self._after_run(result)
+        return await self.session.run(self.agent, query, cancellation=self.cancellation)
 
     def _prepare(self):
         if self._closing.is_set():
@@ -460,23 +235,12 @@ class AgentRunner:
             )
         self.agent.model = self.model
         self.cancellation = CancellationToken()
-        self._clear_stale_snips()
+        self.session.clear_stale_snips()
         self.agent.budget = ResourceBudget(
             context_tokens=self.model.context_window,
             reserve_output_tokens=self.model.max_tokens,
             tool_result_bytes=64 * 1024,
         )
-
-    def _after_run(self, result):
-        self._clear_stale_snips()
-        if result.status == "complete" and self.session.planning.active:
-            outcome = planning.handle_planning_response(
-                self.session, [{"type": "text", "text": result.text}]
-            )
-            if not outcome.ok:
-                raise ValueError(outcome.error or outcome.message)
-            return RunResult("waiting", result.text)
-        return result
 
     def resume(self, request_id: str, reply: str) -> RunResult:
         return self.control(
@@ -488,62 +252,12 @@ class AgentRunner:
         if request is None or request.id != request_id:
             raise ValueError("Input request is stale or belongs to another session")
         self._prepare()
-        wait = self.session.core.inspect().waiting
-        if wait is not None and wait.kind == "permission":
-            payload = wait.payload
-            name, arguments = payload["tool"], payload["arguments"]
-            current = next(
-                (item for item in self.tools if item.name == name),
-                None,
-            )
-            same_contract = current is not None and current.fingerprint == payload.get(
-                "fingerprint"
-            )
-            if reply in {"2", "ys"}:
-                if same_contract:
-                    self.session.approval.approve(current, arguments)
-            elif (
-                reply in {"3", "yp"}
-                and name == "bash"
-                and (prefix := suggest_bash_prefix(arguments["command"]))
-            ):
-                if same_contract:
-                    self.session.approval.bash_prefixes.add(prefix)
-            elif reply not in {"1", "y", "4", "n"}:
-                raise ValueError("Choose one of the offered approval options")
-            answer = reply not in {"4", "n"}
-        elif wait is not None:
-            if (
-                isinstance(wait.payload, dict)
-                and wait.payload.get("kind") == "ask_user"
-            ):
-                clarification.accept_reply(self.session, reply)
-                if self.session.clarification.awaiting:
-                    return RunResult("waiting", waiting=wait)
-                answer = self._clarification_result()
-            else:
-                answer = ToolResult(value=reply)
-        else:
-            planning.accept_reply(self.session, reply)
-            if self.session.planning.awaiting:
-                return RunResult("waiting")
-            return await self._run(new_turn=False)
-        result = await self.agent.resume(
-            self.session.core, wait.id, answer, cancellation=self.cancellation
+        return await self.session.resume(
+            self.agent, reply, tools=self.tools, cancellation=self.cancellation,
         )
-        return self._after_run(result)
 
     def _compactor(self, hint=None, *, manual=False):
-        async def summarize(messages):
-            return await summarize_history(self.model, messages, hint)
-
-        return CodingCompactor(
-            summarize,
-            keep_recent_turns=1 if manual else 2,
-            keep_recent_exchanges=1 if manual else 2,
-            session=self.session,
-            include_latest=manual and self.session.core.inspect().can_accept_query,
-        )
+        return create_compactor(self.session, lambda: self.model, hint, manual=manual)
 
     async def _compact(self, hint=None):
         if self.input_request:
@@ -552,7 +266,7 @@ class AgentRunner:
         await self.agent.compact(
             self.session.core, self._compactor(hint, manual=True), cancellation=self.cancellation
         )
-        self._clear_stale_snips()
+        self.session.clear_stale_snips()
         if self.session.core.state.messages == before:
             raise ValueError(
                 "No completed history to compact; the current request is kept intact"

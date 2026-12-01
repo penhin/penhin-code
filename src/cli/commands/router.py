@@ -9,16 +9,14 @@ from prompt_toolkit.completion import Completer, FuzzyCompleter, WordCompleter
 from penhin_code.agent.session import Session
 from penhin_code.cli import ui
 from penhin_code.cli.i18n import tr
+from penhin_code.cli.modules import handle_module_command
 from penhin_code.result import Result
 from penhin_code.skills import load_skill
 
-from .auth import COMMANDS as AUTH_COMMANDS
-from .language import COMMANDS as LANGUAGE_COMMANDS
-from .permissions import COMMANDS as PERMISSION_COMMANDS
-from .runtime import COMMANDS as RUNTIME_COMMANDS
+from . import CommandSpec
+from .providers import COMMANDS as PROVIDER_COMMANDS
 from .session import COMMANDS as SESSION_COMMANDS
-from .types import CommandSpec
-from .modules import handle_module_command
+from .settings import LANGUAGE_COMMAND, PERMISSION_COMMAND
 
 
 def normalize_command_input(text: str) -> str:
@@ -75,12 +73,11 @@ class CommandRouter:
         commands: tuple[CommandSpec, ...] | None = None,
     ):
         registered = commands if commands is not None else (
-            *PERMISSION_COMMANDS,
+            PERMISSION_COMMAND,
             CommandSpec("/help", "Show local commands", self._help, "查看本地命令"),
-            *RUNTIME_COMMANDS,
-            *AUTH_COMMANDS,
+            *PROVIDER_COMMANDS,
             *SESSION_COMMANDS,
-            *LANGUAGE_COMMANDS,
+            LANGUAGE_COMMAND,
             CommandSpec(
                 "/module",
                 "Browse, install and enable optional enhancements",

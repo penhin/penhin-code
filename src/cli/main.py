@@ -16,16 +16,14 @@ from penhin_code.cli.commands.router import (
     is_local_command, normalize_command_input,
 )
 from penhin_code.infrastructure.config import get_permission_mode, get_version
-from penhin_code.agent.session import Session
+from penhin_code.agent.session import Session, load_session, open_session, session_store
 from penhin_code.permissions import PERMISSION_CYCLE, normalize_permission_mode
 from penhin import AuthenticationRequired, Command, PluginRuntime
 from penhin.capabilities import AudioInput, DraftEditor
-from penhin_code.runtime.manager import runtime_manager
+from penhin_code.runtime.models import runtime_manager
 from penhin_code.runtime.enhancements import discover_enhancements
-from penhin_code.tools.coding import CODING_TOOLS
-from penhin_code.tools.builtin.workspace import workspace_info
-from penhin_code.agent.session_store import open_session, session_store, load_session
-from penhin_code.tools.workspace import Workspace
+from penhin_code.agent.runner import CODING_TOOLS
+from penhin_code.tools.workspace import Workspace, workspace_info
 from penhin_code.cli import ui
 from penhin_code.cli.i18n import tr
 from penhin_code.cli.prompt_queue import PromptQueue

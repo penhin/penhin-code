@@ -1,19 +1,19 @@
 """Coding dialogue and native core session controls."""
 
-from penhin_code.agent.planning import PlanningState
-from penhin_code.cli import ui
+from penhin_code.cli import outputs, ui
 from penhin_code.cli.i18n import tr
-from .types import CommandSpec
+from . import CommandSpec
 
 
 def handle_plan_command(args, context=None):
     if args or context is None:
         ui.print_error(tr("Usage: /plan — then describe your request", "用法：/plan，然后输入你的需求"))
         return
-    if not context.core.inspect().can_accept_query or context.planning.awaiting:
+    try:
+        context.start_planning()
+    except ValueError:
         ui.print_error(tr("Finish the pending interaction before entering planning mode", "请先完成待处理的交互，再进入规划模式"))
         return
-    context.save_dialogue("planning", PlanningState(active=True))
     ui.print_info(tr("Planning mode enabled. Describe your request; changes will wait for your final approval.", "规划模式已开启，请输入你的需求。最终批准前不会实施修改。"))
 
 
@@ -74,11 +74,8 @@ def handle_rename_command(args, context=None):
 
 def handle_changes_command(args, context=None):
     if context is not None and context.runner is not None:
-        from penhin_code.cli.agent_adapter import report_text
-        from penhin_code.cli.outputs import browse_outputs
-
         summary = context.runner.report.summary()
-        ui.print_info(report_text(summary))
+        ui.print_info(outputs.report_text(summary))
         if not summary.get("outputs") and not any(
             output.get("bytes") != 0
             for command in summary.get("commands", [])
@@ -94,7 +91,7 @@ def handle_changes_command(args, context=None):
                 ),
             )
             if choice == "outputs":
-                browse_outputs(context.runner, summary)
+                outputs.browse_outputs(context.runner, summary)
         except (EOFError, KeyboardInterrupt):
             return
 

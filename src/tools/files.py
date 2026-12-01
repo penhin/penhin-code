@@ -1,19 +1,139 @@
+"""File tool contracts, reading, search, snapshots, editing, and change previews."""
+
+from __future__ import annotations
+
 import concurrent.futures
+import difflib
 import hashlib
 import os
 import threading
 from pathlib import Path
+from typing import Annotated, Callable
+
+from penhin import ToolInput, ToolResult, tool
+from pydantic import Field
 
 from penhin_code.infrastructure.atomic_io import atomic_write_text
 from penhin_code.result import Result
-from penhin_code.tools.output_budget import MAX_TOOL_OUTPUT_LINES, bound_text
-
-from .cache import file_signature, file_validator, tree_signature, tree_validator
-from .workspace import is_ignored_path, iter_workspace_files
-from penhin_code.tools.workspace import workspace_root, current_workspace
+from penhin_code.tools.outputs import MAX_TOOL_OUTPUT_LINES, bound_text
+from penhin_code.tools.workspace import (
+    current_workspace,
+    is_ignored_path,
+    iter_workspace_files,
+    workspace_root,
+)
 
 
 FILE_LOCK = threading.RLock()
+
+
+class Edit(ToolInput):
+    path: str
+    snapshot_id: str
+    old: str
+    new: str
+
+
+@tool
+def read(
+    path: str,
+    limit: Annotated[int, Field(ge=0)] | None = None,
+    offset: Annotated[int, Field(ge=1)] = 1,
+    snapshot_id: str | None = None,
+    line_numbers: bool = True,
+    query: Annotated[str, Field(min_length=1)] | None = None,
+    pattern: Annotated[str, Field(min_length=1)] | None = None,
+) -> ToolResult:
+    """Read files/directories or search literal query. Use snapshot_id before editing. For output: references, offset/next_offset are 1-based UTF-8 byte positions and limit is bytes (default 16000); other filters are unavailable."""
+    if path.startswith("output:"):
+        if any(value is not None for value in (snapshot_id, query, pattern)):
+            return Result.failure(
+                "Output reads do not accept file filters", code="invalid_output"
+            ).to_tool_result()
+        result = current_workspace().outputs.read(
+            path, offset=offset - 1, limit=limit if limit is not None else 16_000
+        )
+        if result.ok:
+            result.data["offset"] += 1
+            if result.data["next_offset"] is not None:
+                result.data["next_offset"] += 1
+        return result.to_tool_result()
+    return run_read(
+        path, limit, line_numbers, offset, snapshot_id, query=query, pattern=pattern
+    ).to_tool_result()
+
+
+@tool
+def edit(
+    path: str | None = None,
+    old: str | None = None,
+    new: str | None = None,
+    snapshot_id: str | None = None,
+    edits: Annotated[list[Edit], Field(min_length=1)] | None = None,
+) -> ToolResult:
+    """Edit existing files. Prefer edits=[{path,snapshot_id,old,new}] for validated changes, or path/snapshot_id/old/new for one edit. Legacy path/old/new performs exact replacement without snapshot checking. Use bash for new files."""
+    if edits is not None and any(
+        value is not None for value in (path, old, new, snapshot_id)
+    ):
+        return Result.failure(
+            "Use edits or single-file arguments, not both",
+            code="invalid_tool_input",
+        ).to_tool_result()
+    batch = [item.model_dump() for item in edits] if edits is not None else None
+    if snapshot_id is not None:
+        if any(value is None for value in (path, old, new)):
+            return Result.failure(
+                "Provide path, old and new", code="invalid_tool_input"
+            ).to_tool_result()
+        batch = [dict(path=path, old=old, new=new, snapshot_id=snapshot_id)]
+    if batch is not None:
+        # Rehydrate process-local snapshots after restart. Batch editing still
+        # compares the approved hashes against the current bytes before writing.
+        for item in batch:
+            current = run_read(item["path"])
+            if not current.ok:
+                return current.to_tool_result()
+        return run_edit_batch(batch).to_tool_result()
+    return run_edit(path, old, new).to_tool_result()
+
+
+def file_signature(path: Path) -> tuple[int, int]:
+    stat = path.stat()
+    return stat.st_mtime_ns, stat.st_size
+
+
+def file_validator(path: Path, signature: tuple[int, int]) -> Callable[[], bool]:
+    def is_valid() -> bool:
+        try:
+            return file_signature(path) == signature
+        except OSError:
+            return False
+
+    return is_valid
+
+
+def tree_signature(paths, workdir: Path) -> tuple:
+    entries = []
+    for path in paths:
+        try:
+            stat = path.stat()
+            rel_path = str(path.relative_to(workdir))
+        except (OSError, ValueError):
+            continue
+        entries.append((rel_path, stat.st_mtime_ns, stat.st_size))
+    return tuple(sorted(entries))
+
+
+def tree_validator(
+    signature_factory: Callable[[], tuple], signature: tuple
+) -> Callable[[], bool]:
+    def is_valid() -> bool:
+        try:
+            return signature_factory() == signature
+        except OSError:
+            return False
+
+    return is_valid
 
 
 def safe_path(path: str) -> Path:
@@ -134,6 +254,53 @@ def _read_directory(path: str, limit: int | None, offset: int, pattern: str | No
               "paths": page, "total_count": len(paths), "next_offset": next_offset,
               "complete": next_offset is None},
         count=len(page), truncated=next_offset is not None or bounded.truncated,
+    )
+
+
+def edit_preview(arguments: dict) -> str:
+    """Preview against current bytes; execution independently revalidates snapshots."""
+    prepared = {}
+    edits = arguments.get("edits") or [arguments]
+    for edit in edits:
+        path = safe_path(edit["path"])
+        raw = path.read_bytes()
+        original, updated = prepared.get(
+            path, (raw.decode("utf-8"), raw.decode("utf-8"))
+        )
+        snapshot = edit.get("snapshot_id")
+        if (
+            snapshot
+            and snapshot
+            != hashlib.sha256(str(path).encode() + b"\0" + raw).hexdigest()[:24]
+        ):
+            raise ValueError(f"Stale read snapshot for {edit['path']}")
+        if not edit["old"] or updated.count(edit["old"]) != 1:
+            raise ValueError(f"Expected one matching hunk in {edit['path']}")
+        prepared[path] = (original, updated.replace(edit["old"], edit["new"], 1))
+    chunks, added, removed = [], 0, 0
+    for path, (before, after) in prepared.items():
+        relative = str(path.relative_to(workspace_root()))
+        lines = list(
+            difflib.unified_diff(
+                before.splitlines(keepends=True),
+                after.splitlines(keepends=True),
+                fromfile=f"a/{relative}",
+                tofile=f"b/{relative}",
+            )
+        )
+        added += sum(line.startswith("+") for line in lines[2:])
+        removed += sum(line.startswith("-") for line in lines[2:])
+        chunks.append(
+            "".join(
+                line
+                if line.endswith("\n")
+                else line + "\n\\ No newline at end of file\n"
+                for line in lines
+            )
+        )
+    paths = ", ".join(str(path.relative_to(workspace_root())) for path in prepared)
+    return f"{len(prepared)} file(s), +{added} / -{removed}: {paths}\n\n" + "\n\n".join(
+        chunks
     )
 
 

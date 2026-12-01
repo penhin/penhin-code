@@ -7,7 +7,7 @@ import pytest
 from penhin import Plugin
 
 from penhin_code.cli import modules as setup
-from penhin_code.cli.commands import modules as commands
+from penhin_code.cli import modules as commands
 from penhin_code.infrastructure import config, modules
 
 

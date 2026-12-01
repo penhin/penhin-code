@@ -1,18 +1,24 @@
-import re
+"""Shell tool contract, command restrictions, execution, and process lifecycle."""
+
 import os
+import re
+import shlex
 import signal
+import subprocess
 import threading
 import time
-import shlex
-import subprocess
 from pathlib import Path
+from typing import Annotated
 
+from penhin import CancellationToken, ToolContext, ToolResult, tool
+from pydantic import Field
 from penhin_code.result import Result
-from penhin_code.tools.output_budget import MAX_TOOL_OUTPUT_BYTES, bound_text
-
-from .workspace import IGNORED_PATH_PARTS
-from penhin import CancellationToken
-from penhin_code.tools.workspace import workspace_root, current_workspace
+from penhin_code.tools.outputs import MAX_TOOL_OUTPUT_BYTES, bound_text
+from penhin_code.tools.workspace import (
+    IGNORED_PATH_PARTS,
+    current_workspace,
+    workspace_root,
+)
 
 
 DANGEROUS_COMMAND_NAMES = {"sudo", "shutdown", "reboot"}
@@ -22,6 +28,21 @@ SENSITIVE_CREDENTIAL_COMMAND = re.compile(
     r"(?:\bkeyring\b|\bsecret-tool\b|find-generic-password|\bcmdkey\b|credentialmanager|auth\.json|penhin-code)",
     re.IGNORECASE,
 )
+
+
+@tool(version="2")
+def bash(
+    command: str,
+    context: ToolContext,
+    timeout_seconds: Annotated[float, Field(gt=0, le=86400)] = 300,
+) -> ToolResult:
+    """Run a workspace command with live output and cancellation. Default timeout 300s, max 86400s. Output tails include output: references readable with read; each stream retains up to 32 MiB."""
+    return run_bash(
+        command,
+        timeout_seconds,
+        cancellation=context.cancellation,
+        call_id=context.invocation_id,
+    ).to_tool_result()
 
 
 def command_references_ignored_path(command: str) -> str | None:

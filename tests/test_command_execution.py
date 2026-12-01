@@ -7,7 +7,7 @@ import time
 import pytest
 
 from penhin import CancellationToken, ToolResult
-from penhin_code.tools.builtin.shell import run_bash
+from penhin_code.tools.shell import run_bash
 from penhin_code.tools.workspace import Workspace, using_workspace
 from tests.helpers import call, text
 

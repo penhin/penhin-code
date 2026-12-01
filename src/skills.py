@@ -64,7 +64,7 @@ class SkillLoader:
 
     def metadata(self) -> list[dict[str, str]]:
         """Describe readable workspace skills without putting their bodies in context."""
-        from penhin_code.tools.builtin.workspace import is_ignored_path
+        from penhin_code.tools.workspace import is_ignored_path
 
         entries = []
         for name, path in self._discover().items():

@@ -12,7 +12,7 @@ from prompt_toolkit.output.vt100 import Vt100_Output
 from rich.console import Console
 
 from penhin_code.cli import modules, ui
-from penhin_code.cli.commands.modules import handle_module_command
+from penhin_code.cli.modules import handle_module_command
 
 
 @pytest.fixture
@@ -24,7 +24,7 @@ def language(monkeypatch):
 
 @pytest.fixture
 def runtime_status(monkeypatch):
-    from penhin_code.runtime.manager import runtime_manager
+    from penhin_code.runtime.models import runtime_manager
 
     monkeypatch.setattr(ui, "status_context", SimpleNamespace(messages=[], permission_mode="default"))
     monkeypatch.setattr(runtime_manager, "current", lambda: SimpleNamespace(context_window=200_000))

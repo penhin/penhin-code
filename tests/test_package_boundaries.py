@@ -39,9 +39,46 @@ def test_kernel_implementations_and_old_plugin_platform_are_retired():
         assert not {name for name in imports(path) if name.startswith(("penhin_code.plugins", "penhin_code.providers"))}
 
 
+def test_same_responsibility_fragments_are_retired():
+    retired = (
+        "approval_rules.py",
+        "agent/clarification.py",
+        "agent/dialogue.py",
+        "agent/prompts.py",
+        "tools/coding.py",
+        "agent/planning.py",
+        "agent/projection.py",
+        "agent/session_store.py",
+        "runtime/manager.py",
+        "runtime/settings.py",
+        "tools/artifacts.py",
+        "tools/auto_review.py",
+        "tools/changes.py",
+        "tools/output_budget.py",
+        "tools/builtin",
+        "cli/commands/auth.py",
+        "cli/commands/runtime.py",
+        "cli/commands/language.py",
+        "cli/commands/permissions.py",
+        "cli/commands/modules.py",
+        "cli/commands/types.py",
+    )
+    assert not [name for name in retired if (PACKAGE / name).exists()]
+    old_modules = tuple(
+        "penhin_code." + name.removesuffix(".py").replace("/", ".")
+        for name in retired
+    )
+    for path in PACKAGE.rglob("*.py"):
+        assert not {
+            name for name in imports(path)
+            if any(name == old or name.startswith(old + ".") for old in old_modules)
+        }, path
+
+
 def test_host_imports_core_and_does_not_import_terminal_into_business_tools():
     assert "penhin" in imports(PACKAGE / "agent/runner.py")
-    assert "penhin" in imports(PACKAGE / "tools/coding.py")
+    for module in ("tools/files.py", "tools/shell.py", "agent/session.py"):
+        assert "penhin" in imports(PACKAGE / module)
     for area in ("agent", "tools", "runtime", "infrastructure"):
         for path in (PACKAGE / area).rglob("*.py"):
             assert not {name for name in imports(path) if name.startswith("penhin_code.cli")}

@@ -19,7 +19,7 @@ from penhin_code.permissions import PERMISSION_CYCLE
 
 @pytest.fixture
 def runtime_status(monkeypatch):
-    from penhin_code.runtime.manager import runtime_manager
+    from penhin_code.runtime.models import runtime_manager
 
     context = SimpleNamespace(messages=[])
     runtime = SimpleNamespace(context_window=200_000, provider_id="deepseek", model="deepseek-v4-flash")

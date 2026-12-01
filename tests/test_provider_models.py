@@ -3,13 +3,13 @@ from types import SimpleNamespace
 from penhin import ModelClient
 from penhin.auth import AuthService, InMemoryCredentialStore
 from penhin.models import model_profiles
-from penhin_code.runtime import manager as runtime
+from penhin_code.runtime import models as runtime
 from penhin_code.runtime.models import (
     model_options,
     parse_model_reference,
     validate_model,
 )
-from penhin_code.runtime.settings import configured_context_window
+from penhin_code.runtime.models import configured_context_window
 
 
 def test_model_choices_come_from_the_core():
@@ -75,7 +75,7 @@ def test_manager_creates_core_clients_and_closes_replaced_transport(monkeypatch)
 
 
 def test_custom_transport_options_are_owned_by_core_client(monkeypatch):
-    from penhin_code.runtime.settings import configured_provider_options
+    from penhin_code.runtime.models import configured_provider_options
 
     monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://gateway.example/v1")
     assert configured_provider_options("deepseek") == {

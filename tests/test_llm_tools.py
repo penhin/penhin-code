@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from penhin_code.result import Result
-from penhin_code.tools.coding import CODING_TOOLS
+from penhin_code.agent.runner import CODING_TOOLS
 from penhin import ToolContext, CancellationToken
 import asyncio
 
@@ -133,7 +133,7 @@ def test_llm_calls_requested_tool() -> None:
     if not require_real_llm_enabled():
         return
 
-    from penhin_code.runtime.manager import runtime_manager
+    from penhin_code.runtime.models import runtime_manager
 
     runtime_manager.initialize()
     runtime = runtime_manager.current()
@@ -157,7 +157,7 @@ def test_llm_calls_requested_tool_and_finishes() -> None:
     if os.getenv("RUN_LLM_TOOL_FINAL_TEST") != "1":
         return
 
-    from penhin_code.runtime.manager import runtime_manager
+    from penhin_code.runtime.models import runtime_manager
     from penhin.models.client import log_usage
 
     runtime_manager.initialize()

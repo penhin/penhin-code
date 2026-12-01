@@ -20,7 +20,7 @@ from penhin.capabilities import DraftEditor, InvocationExpired
 from penhin_code import core_host
 from penhin_code.agent.runner import AgentRunner
 from penhin_code.agent.session import Session
-from penhin_code.agent.session_store import open_session, session_store
+from penhin_code.agent.session import open_session, session_store
 from penhin_code.cli import main as main_module
 from penhin_code.cli.commands.router import CommandRouter, LocalCommandCompleter
 from penhin_code.infrastructure import config

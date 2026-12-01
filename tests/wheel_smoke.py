@@ -26,7 +26,6 @@ import penhin
 import penhin_code
 from penhin_code.agent.runner import AgentRunner
 from penhin_code.result import MAX_RESULT_CHARS, Result
-from penhin_code.tools.coding import core_result
 
 for package in (penhin, penhin_code):
     assert Path(package.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
@@ -35,12 +34,12 @@ assert not any(name == prefix or name.startswith(prefix + ".")
     for prefix in ("penhin_code.cli", "openai", "anthropic", "google.genai", "sounddevice"))
 business = Result.failure("failure", code="sample_error",
     data={"text": "x" * (MAX_RESULT_CHARS + 10)}, output_ref="output:sample")
-native = core_result(business)
+native = business.to_tool_result()
 assert native.error == "sample_error"
 assert native.value == json.loads(business.to_json())
 assert native.value["data"]["text"].endswith("truncated 10 chars")
 assert native.value["meta"]["output_ref"] == "output:sample"
-assert core_result(Result.success("ok")).error is None
+assert Result.success("ok").to_tool_result().error is None
 print("Installed imports, lazy dependencies and Result mapping passed.")
 '''
 
@@ -247,7 +246,7 @@ import sys
 from importlib.metadata import version
 from penhin import PluginRuntime
 from penhin_code.cli.main import main
-from penhin_code.runtime.manager import runtime_manager
+from penhin_code.runtime.models import runtime_manager
 
 def forbidden(*args, **kwargs):
     raise AssertionError("module selection must not initialize a model or activate a plugin")

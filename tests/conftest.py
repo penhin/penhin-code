@@ -18,7 +18,7 @@ def make_runner(tmp_path):
     from penhin import ModelClient
     from penhin_code.agent.session import Session
     from penhin_code.agent.runner import AgentRunner
-    from penhin_code.agent.session_store import open_session
+    from penhin_code.agent.session import open_session
     from penhin_code.tools.workspace import Workspace
     from tests.helpers import Provider
 

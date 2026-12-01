@@ -1,6 +1,6 @@
 from penhin.auth.secrets import register_secret
-from penhin_code.tools.artifacts import OutputStore
-from penhin_code.tools.coding import read
+from penhin_code.tools.outputs import OutputStore
+from penhin_code.tools.files import read
 from penhin_code.tools.workspace import Workspace, using_workspace
 
 
@@ -30,7 +30,7 @@ def test_stream_redacts_chunk_boundaries_without_losing_unicode(tmp_path):
 def test_saved_output_limit_is_explicit_and_tail_remains_available(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setattr("penhin_code.tools.artifacts.MAX_SAVED_OUTPUT_BYTES", 32)
+    monkeypatch.setattr("penhin_code.tools.outputs.MAX_SAVED_OUTPUT_BYTES", 32)
     store = OutputStore(tmp_path)
     with store.stream() as output:
         output.write(b"a" * 30)
