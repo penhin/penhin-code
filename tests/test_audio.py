@@ -60,7 +60,7 @@ def test_capture_bounds_native_bytes_and_device_selection(monkeypatch):
     device = Device(samples=b"\x01\x00" * 3200)
     device_boundary(monkeypatch, device)
     monkeypatch.setenv("PENHIN_AUDIO_DEVICE", "3")
-    clip = audio._capture_pcm16(0.1, threading.Event(), InvocationScope())
+    clip = audio.capture_pcm16(0.1, threading.Event(), InvocationScope())
     assert clip.pcm16 == b"\x01\x00" * 1600
     assert clip.sample_rate == 16000 and clip.channels == 1
     assert device.settings["dtype"] == "int16" and device.settings["device"] == 3
@@ -78,7 +78,7 @@ def test_capture_errors_close_device(monkeypatch, options, diagnostic):
     device = Device(**options)
     device_boundary(monkeypatch, device)
     with pytest.raises(CapabilityUnavailable, match=diagnostic):
-        audio._capture_pcm16(0.01, threading.Event(), InvocationScope())
+        audio.capture_pcm16(0.01, threading.Event(), InvocationScope())
     assert device.close_count == 1
 
 
@@ -86,14 +86,14 @@ def test_capture_and_close_failures_are_both_preserved(monkeypatch):
     device = Device(start_error=RuntimeError("start failed"), close_error=RuntimeError("close failed"))
     device_boundary(monkeypatch, device)
     with pytest.raises(CapabilityUnavailable, match="start failed.*close failed") as raised:
-        audio._capture_pcm16(0.01, threading.Event(), InvocationScope())
+        audio.capture_pcm16(0.01, threading.Event(), InvocationScope())
     assert isinstance(raised.value.__cause__, ExceptionGroup)
     assert device.close_count == 1
 
 
 @pytest.mark.parametrize("duration", [0, -1, 61, True, float("nan"), float("inf"), "30", 0.000001])
 def test_invalid_duration_never_opens_device(duration):
-    bound = audio.BoundAudioInput(None, None, InvocationScope())
+    bound = ui._BoundAudioInput(None, None, InvocationScope())
     with pytest.raises(ValueError):
         asyncio.run(bound.record(max_seconds=duration))
 
@@ -209,4 +209,4 @@ def test_missing_library_has_actionable_error(monkeypatch):
 
     monkeypatch.setattr(audio, "import_module", fail_import)
     with pytest.raises(CapabilityUnavailable, match=r"penhin-code\[audio\]"):
-        audio._capture_pcm16(1, threading.Event(), InvocationScope())
+        audio.capture_pcm16(1, threading.Event(), InvocationScope())

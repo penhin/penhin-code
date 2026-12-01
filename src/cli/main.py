@@ -5,9 +5,10 @@ import asyncio
 import logging
 import os
 import sys
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Thread
+from threading import Condition, Thread
 
 from penhin_code.agent.runner import AgentRunner
 from penhin_code.cli.agent_adapter import TerminalAgentAdapter, drive_runner
@@ -26,8 +27,7 @@ from penhin_code.agent.runner import CODING_TOOLS
 from penhin_code.tools.workspace import Workspace, workspace_info
 from penhin_code.cli import ui
 from penhin_code.cli.i18n import tr
-from penhin_code.cli.prompt_queue import PromptQueue
-from penhin_code.cli.audio import BoundAudioInput, audio_available
+from penhin_code.cli.audio import audio_available
 from penhin_code.cli.ui import print_error, print_user_message, print_welcome
 
 
@@ -35,9 +35,46 @@ logger = logging.getLogger("penhin_code.main")
 
 
 @dataclass(frozen=True)
-class QueuedPluginCommand:
+class _QueuedPluginCommand:
     invocation: PluginInvocation
     target: object
+
+
+class _PromptQueue:
+    """Inputs owned by the terminal worker, including bound plugin commands."""
+
+    def __init__(self) -> None:
+        self._items: deque[str | _QueuedPluginCommand] = deque()
+        self._condition = Condition()
+        self._closed = False
+
+    def submit(self, prompt: str | _QueuedPluginCommand) -> None:
+        with self._condition:
+            if self._closed:
+                return
+            self._items.append(prompt)
+            self._condition.notify()
+
+    def next(self) -> str | _QueuedPluginCommand | None:
+        with self._condition:
+            self._condition.wait_for(lambda: self._items or self._closed)
+            return self._items.popleft() if self._items and not self._closed else None
+
+    def restore_all(self) -> list[str | _QueuedPluginCommand]:
+        with self._condition:
+            prompts = list(self._items)
+            self._items.clear()
+            return prompts
+
+    def close(self) -> None:
+        with self._condition:
+            self._closed = True
+            self._condition.notify_all()
+
+    @property
+    def size(self) -> int:
+        with self._condition:
+            return len(self._items)
 
 
 def _close_runtime(runner) -> list[BaseException]:
@@ -269,18 +306,18 @@ def main(argv=None) -> int | None:
         "gemini": "Gemini API",
         "deepseek": "DeepSeek API",
     }.get(provider, provider or "Configured API")
-    pending = PromptQueue()
+    pending = _PromptQueue()
     worker_failures = []
 
     def process_prompts() -> None:
         while (prompt := pending.next()) is not None:
             try:
-                if isinstance(prompt, QueuedPluginCommand):
+                if isinstance(prompt, _QueuedPluginCommand):
                     router.invoke_plugin(
                         prompt.invocation, context,
                         bind_capabilities=lambda scope: {
                             DraftEditor: terminal.bind_draft(prompt.target, scope),
-                            **({AudioInput: BoundAudioInput(terminal, prompt.target, scope)}
+                            **({AudioInput: terminal.bind_audio(prompt.target, scope)}
                                if AudioInput in capabilities else {}),
                         },
                     )
@@ -348,7 +385,7 @@ def main(argv=None) -> int | None:
             ):
                 raise ValueError(tr("Unknown command: {name}", "未知命令：{name}", name=parts[0]))
             queued = (
-                QueuedPluginCommand(invocation, terminal.capture_draft(context))
+                _QueuedPluginCommand(invocation, terminal.capture_draft(context))
                 if invocation is not None else user_input
             )
         except (ValueError, RuntimeError) as error:
@@ -373,10 +410,10 @@ def main(argv=None) -> int | None:
         cancel_run=runner.cancel,
     )
     ui.restore_queued_prompts = lambda: [
-        item.invocation.text if isinstance(item, QueuedPluginCommand) else item
+        item.invocation.text if isinstance(item, _QueuedPluginCommand) else item
         for item in pending.restore_all()
     ]
-    ui.activate_terminal(terminal, context, pending)
+    ui.activate_terminal(terminal, context)
     try:
         activate_plugins()
     except BaseException as error:

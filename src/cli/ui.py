@@ -1,13 +1,17 @@
+import asyncio
 import json
+import math
+from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from queue import Queue
 from shutil import get_terminal_size
-from threading import Event, Lock
-from typing import Callable
+from threading import Event, Lock, get_ident
+from typing import Callable, TypeVar
 
-from penhin.capabilities import CapabilityUnavailable
-from penhin_code.cli.drafts import BoundDraftEditor, DraftTarget, UiDispatcher
+from penhin.capabilities import AudioClip, CapabilityUnavailable, DraftChanged, DraftSnapshot, InvocationExpired
+from penhin.commands import InvocationScope
+from penhin_code.cli.audio import capture_pcm16
 from penhin_code.cli.i18n import tr
 
 from prompt_toolkit import PromptSession
@@ -46,7 +50,6 @@ console = Console()
 prompt_session = None
 restore_queued_prompts = None
 status_context = None
-status_queue = None
 active_terminal = None
 LATEST_SCROLL = 1_000_000
 
@@ -340,9 +343,9 @@ class SelectionSurface:
         return options
 
 
-def configure_status(context=None, queue=None) -> None:
-    global status_context, status_queue
-    status_context, status_queue = context, queue
+def configure_status(context=None) -> None:
+    global status_context
+    status_context = context
 
 
 def _status_line(width: int | None = None) -> str:
@@ -550,6 +553,178 @@ class TranscriptControl(FormattedTextControl):
         return super().create_content(width, height)
 
 
+_T = TypeVar("_T")
+
+
+class _UiDispatcher:
+    """Reject pending requests on close, without waiting for the UI event loop."""
+
+    def __init__(self, loop: Callable) -> None:
+        self._loop = loop
+        self._owner = get_ident()
+        self._lock = Lock()
+        self._pending: set[Future] = set()
+        self._closed = False
+
+    def submit(self, action: Callable[[], _T]) -> Future[_T]:
+        future: Future[_T] = Future()
+        with self._lock:
+            if self._closed:
+                future.set_exception(CapabilityUnavailable("Terminal is closed"))
+                return future
+            self._pending.add(future)
+
+        def execute():
+            with self._lock:
+                self._pending.discard(future)
+                if future.done() or not future.set_running_or_notify_cancel():
+                    return
+            try:
+                future.set_result(action())
+            except BaseException as error:
+                future.set_exception(error)
+
+        if get_ident() == self._owner:
+            execute()
+        else:
+            loop = self._loop()
+            try:
+                if loop is None or loop.is_closed():
+                    raise CapabilityUnavailable("Terminal input is not running")
+                loop.call_soon_threadsafe(execute)
+            except (RuntimeError, CapabilityUnavailable) as error:
+                with self._lock:
+                    self._pending.discard(future)
+                    if not future.done():
+                        future.set_exception(error)
+        return future
+
+    def call(self, action: Callable[[], _T]) -> _T:
+        return self.submit(action).result()
+
+    async def acall(self, action: Callable[[], _T]) -> _T:
+        return await asyncio.wrap_future(self.submit(action))
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            pending, self._pending = self._pending, set()
+            for future in pending:
+                if not future.done():
+                    future.set_exception(CapabilityUnavailable("Terminal is closed"))
+
+
+@dataclass(frozen=True)
+class _DraftTarget:
+    identity: object
+    session: object | None
+    core: object | None
+
+
+class _BoundDraftEditor:
+    def __init__(self, terminal: "TerminalInterface", target: _DraftTarget, scope: InvocationScope):
+        self._terminal, self._target, self._scope = terminal, target, scope
+
+    def _check(self) -> None:
+        self._scope.check()
+        self._terminal._check_draft(self._target)
+
+    async def read(self) -> DraftSnapshot:
+        def read():
+            self._check()
+            return DraftSnapshot(self._terminal.composer.text, self._terminal._draft_revision)
+
+        return await self._terminal._ui.acall(read)
+
+    async def replace(self, text: str, *, expected_revision: int) -> None:
+        def replace():
+            self._check()
+            if self._terminal._draft_revision != expected_revision:
+                raise DraftChanged("The draft changed; your text was kept")
+            self._terminal.composer.text = text
+            self._terminal._draft_revision = max(
+                self._terminal._draft_revision, expected_revision + 1,
+            )
+            self._terminal.composer.buffer.cursor_position = len(text)
+            self._terminal.app.invalidate()
+
+        await self._terminal._ui.acall(replace)
+
+
+class _BoundAudioInput:
+    """One invocation and original draft, with an independent recording overlay."""
+
+    def __init__(self, terminal, target, scope):
+        self._terminal, self._target, self._scope = terminal, target, scope
+
+    def _check(self):
+        self._scope.check()
+        self._terminal._check_draft(self._target)
+
+    @staticmethod
+    async def _finish_recording(task, stop=None):
+        """Do not release a device's owner while its native worker is still running."""
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError as cancelled:
+            if stop is not None:
+                stop.set()
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            try:
+                task.result()
+            except (asyncio.CancelledError, InvocationExpired):
+                pass
+            except BaseException as error:
+                # Cancellation still invalidated the invocation, but a device cleanup
+                # failure must remain visible to the user instead of looking successful.
+                raise error from cancelled
+            raise
+
+    async def record(self, *, max_seconds: float = 30.0) -> AudioClip:
+        if (
+            isinstance(max_seconds, bool) or not isinstance(max_seconds, (int, float))
+            or not math.isfinite(max_seconds) or not 0 < max_seconds <= 60
+        ):
+            raise ValueError("Recording duration must be a finite number in (0, 60] seconds")
+        if int(max_seconds * 16000) < 1:
+            raise ValueError("Recording duration must allow at least one PCM16 sample")
+        stop = Event()
+
+        def begin():
+            self._check()
+            if self._terminal._recording_stop is not None:
+                raise CapabilityUnavailable("Another recording is already active")
+            self._terminal._recording_stop = stop
+            self._terminal._recording_seconds = max_seconds
+            self._terminal.app.invalidate()
+
+        def finish():
+            if self._terminal._recording_stop is stop:
+                self._terminal._recording_stop = None
+                self._terminal.app.invalidate()
+
+        try:
+            await self._terminal._ui.acall(begin)
+            task = asyncio.create_task(asyncio.to_thread(capture_pcm16, max_seconds, stop, self._scope))
+            clip = await self._finish_recording(task, stop)
+        finally:
+            stop.set()
+            cleanup = asyncio.wrap_future(self._terminal._ui.submit(finish))
+            try:
+                await self._finish_recording(cleanup)
+            except CapabilityUnavailable:
+                # A closed UI has already invalidated all bound targets.
+                pass
+        await self._terminal._ui.acall(self._check)
+        return clip
+
+
 class TerminalInterface:
     """A full-screen terminal with a scrollable transcript and pinned composer."""
 
@@ -688,15 +863,14 @@ class TerminalInterface:
             self.composer.buffer.history.append_string(value)
             self._submit(value)
 
-        @bindings.add("c-q", filter=Condition(lambda: not self._quiet_input and self._selection is None))
+        @bindings.add("c-q", filter=Condition(self._can_restore_prompt))
         def restore_queue(event) -> None:
             if restore_queued_prompts is None:
                 return
+            # Only take queued inputs when the ordinary draft can receive them.
             restored = restore_queued_prompts()
             if restored:
-                self.composer.buffer.text = "\n\n".join(restored)
-                self.composer.buffer.cursor_position = len(self.composer.buffer.text)
-                self.app.invalidate()
+                self.restore_prompt("\n\n".join(restored))
 
         @bindings.add("c-c")
         def exit_terminal(event) -> None:
@@ -830,7 +1004,7 @@ class TerminalInterface:
             mouse_support=True,
             before_render=lambda _app: self._apply_transcript_refresh(),
         )
-        self._ui = UiDispatcher(lambda: self.app.loop)
+        self._ui = _UiDispatcher(lambda: self.app.loop)
 
     def _new_draft(self) -> None:
         if self._recording_stop is not None:
@@ -841,16 +1015,19 @@ class TerminalInterface:
     def invalidate_draft(self) -> None:
         self._ui.call(self._new_draft)
 
+    def _can_restore_prompt(self) -> bool:
+        return (
+            not self._closed and self._selection is None and self._input_request is None
+            and not self._quiet_input and self._waiting is None and self._recording_stop is None
+        )
+
     def restore_prompt(self, text: str) -> bool:
         """Return an unsent query without overwriting newer input or a dialog."""
         if self._closed:
             return False
 
         def restore():
-            if (
-                self._closed or self._selection is not None or self._input_request is not None
-                or self._quiet_input or self._waiting is not None or self._recording_stop is not None
-            ):
+            if not self._can_restore_prompt():
                 return False
             current = self.composer.text
             self._new_draft()
@@ -864,7 +1041,7 @@ class TerminalInterface:
         except CapabilityUnavailable:
             return False
 
-    def _check_draft(self, target: DraftTarget) -> None:
+    def _check_draft(self, target: _DraftTarget) -> None:
         if (
             self._closed or self._input_request is not None or self._selection is not None
             or self._waiting is not None or self._quiet_input
@@ -875,16 +1052,19 @@ class TerminalInterface:
         ):
             raise CapabilityUnavailable("The original draft was submitted or its session changed")
 
-    def capture_draft(self, session=None) -> DraftTarget:
+    def capture_draft(self, session=None) -> _DraftTarget:
         def capture():
-            target = DraftTarget(self._draft_identity, session, session.core if session else None)
+            target = _DraftTarget(self._draft_identity, session, session.core if session else None)
             self._check_draft(target)
             return target
 
         return self._ui.call(capture)
 
-    def bind_draft(self, target: DraftTarget, scope) -> BoundDraftEditor:
-        return BoundDraftEditor(self, target, scope)
+    def bind_draft(self, target: _DraftTarget, scope) -> _BoundDraftEditor:
+        return _BoundDraftEditor(self, target, scope)
+
+    def bind_audio(self, target: _DraftTarget, scope) -> _BoundAudioInput:
+        return _BoundAudioInput(self, target, scope)
 
     def _configure_composer(self, prompt: str | Callable[[], str] = "❯ ", *, placeholder: bool = True, secret: bool = False) -> None:
         processors = self.composer.control.input_processors = []
@@ -1109,10 +1289,10 @@ class TerminalInterface:
             return value
 
 
-def activate_terminal(terminal: TerminalInterface, context, queue) -> None:
+def activate_terminal(terminal: TerminalInterface, context) -> None:
     global active_terminal
     active_terminal = terminal
-    configure_status(context, queue)
+    configure_status(context)
 
 
 def deactivate_terminal() -> None:

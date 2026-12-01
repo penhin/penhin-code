@@ -156,3 +156,124 @@ def test_once_rejects_draft_plugin_before_startup_without_model(tmp_path, monkey
     with pytest.raises(ValueError, match="DraftEditor"):
         main.main(["--workspace", str(tmp_path), "--plugin", "fixture", "--once", "/draft:insert"])
     assert started == []
+
+
+def test_restore_queued_commands_preserves_draft_without_running_them(tmp_path, monkeypatch):
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    executed = []
+
+    async def wait(ctx):
+        started.set()
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+
+    def after(ctx):
+        executed.append("after")
+        finished.set()
+
+    plugin = Plugin("work", "1", contributions=(
+        Command("wait", "Wait", wait),
+        Command("first", "First", lambda ctx: executed.append("first")),
+        Command("second", "Second", lambda ctx: executed.append("second")),
+        Command("after", "After", after),
+    ))
+
+    async def scenario(terminal, pipe):
+        pipe.send_text("/work:wait \r")
+        await until(started.is_set)
+        pipe.send_text("/work:first \r/work:second \rmy unfinished draft")
+        await until(lambda: terminal.composer.text == "my unfinished draft")
+        pipe.send_text("\x11!")
+        await until(lambda: terminal.composer.text.endswith("!"))
+        assert terminal.composer.text == "/work:first\n\n/work:second\n\nmy unfinished draft!"
+        assert executed == []
+        # Discard the recovered text, then prove the worker resumes with new work.
+        terminal.composer.buffer.reset()
+        release.set()
+        pipe.send_text("/work:after \r")
+        await until(finished.is_set)
+        assert executed == ["after"]
+
+    run_terminal(tmp_path, monkeypatch, plugin, scenario)
+
+
+def test_restore_queue_during_question_keeps_pending_commands_and_answer_separate(tmp_path, monkeypatch):
+    started, ask, answered, release = (threading.Event() for _ in range(4))
+    answers, executed = [], []
+
+    async def question(ctx):
+        started.set()
+        while not ask.is_set():
+            await asyncio.sleep(0.01)
+        answers.append(ui.prompt_text("Question"))
+        answered.set()
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+
+    plugin = Plugin("work", "1", contributions=(
+        Command("question", "Question", question),
+        Command("later", "Later", lambda ctx: executed.append("later")),
+    ))
+
+    async def scenario(terminal, pipe):
+        pipe.send_text("/work:question \r")
+        await until(started.is_set)
+        pipe.send_text("/work:later \r")
+        await until(lambda: "/work:later" in terminal.transcript.render())
+        ask.set()
+        await until(lambda: terminal._input_request is not None)
+        pipe.send_text("\x11my answer\r")
+        await until(answered.is_set)
+        assert answers == ["my answer"]
+        pipe.send_text("\x11!")
+        await until(lambda: terminal.composer.text.endswith("!"))
+        assert terminal.composer.text == "/work:later!"
+        assert executed == []
+        release.set()
+        await until(lambda: not ui.status_context.runner.busy)
+        assert executed == []
+
+    run_terminal(tmp_path, monkeypatch, plugin, scenario)
+
+
+@pytest.mark.parametrize("surface", ["recording", "waiting"])
+def test_restore_queue_waits_until_special_input_finishes(tmp_path, monkeypatch, surface):
+    started, release = threading.Event(), threading.Event()
+    executed = []
+
+    async def wait(ctx):
+        started.set()
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+
+    plugin = Plugin("work", "1", contributions=(
+        Command("wait", "Wait", wait),
+        Command("later", "Later", lambda ctx: executed.append("later")),
+    ))
+
+    async def scenario(terminal, pipe):
+        pipe.send_text("/work:wait \r")
+        await until(started.is_set)
+        pipe.send_text("/work:later \rworking draft")
+        await until(lambda: terminal.composer.text == "working draft")
+        if surface == "recording":
+            # Represent the device-owned overlay without opening a microphone.
+            terminal._recording_stop = threading.Event()
+            terminal._recording_seconds = 30
+        else:
+            terminal.show_waiting("Waiting for authentication")
+        pipe.send_text("\x11!")
+        await until(lambda: terminal.composer.text.endswith("!"))
+        assert terminal.composer.text == "working draft!"
+        if surface == "recording":
+            terminal._recording_stop = None
+        else:
+            terminal.clear_temporary_surface()
+        pipe.send_text("\x11?")
+        await until(lambda: terminal.composer.text.endswith("?"))
+        assert terminal.composer.text == "/work:later\n\nworking draft!?"
+        release.set()
+        await until(lambda: not ui.status_context.runner.busy)
+        assert executed == []
+
+    run_terminal(tmp_path, monkeypatch, plugin, scenario)

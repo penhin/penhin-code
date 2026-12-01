@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 from importlib import import_module, util
-import math
 import os
 import sys
-from threading import Event
 from time import monotonic
 
 from penhin.capabilities import AudioClip, CapabilityUnavailable, InvocationExpired
@@ -18,7 +15,8 @@ def audio_available() -> bool:
     return util.find_spec("sounddevice") is not None
 
 
-def _capture_pcm16(max_seconds, stop, scope):
+def capture_pcm16(max_seconds, stop, scope):
+    """Capture bounded PCM16 until stopped; release the device before returning."""
     scope.check()
     if sys.byteorder != "little":
         raise CapabilityUnavailable("Audio input currently requires a little-endian host")
@@ -94,77 +92,3 @@ def _capture_pcm16(max_seconds, stop, scope):
     if not used:
         raise CapabilityUnavailable("No audio was recorded; check the selected input device")
     return AudioClip(bytes(audio[:used]))
-
-
-async def _drain_if_cancelled(task, stop=None):
-    """Do not release a device's owner while its native worker is still running."""
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError as cancelled:
-        if stop is not None:
-            stop.set()
-        while not task.done():
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                continue
-            except Exception:
-                break
-        try:
-            task.result()
-        except (asyncio.CancelledError, InvocationExpired):
-            pass
-        except BaseException as error:
-            # Cancellation still invalidated the invocation, but a device cleanup
-            # failure must remain visible to the user instead of looking successful.
-            raise error from cancelled
-        raise
-
-
-class BoundAudioInput:
-    """One invocation and original draft, with an independent recording overlay."""
-
-    def __init__(self, terminal, target, scope):
-        self._terminal, self._target, self._scope = terminal, target, scope
-
-    def _check(self):
-        self._scope.check()
-        self._terminal._check_draft(self._target)
-
-    async def record(self, *, max_seconds: float = 30.0) -> AudioClip:
-        if (
-            isinstance(max_seconds, bool) or not isinstance(max_seconds, (int, float))
-            or not math.isfinite(max_seconds) or not 0 < max_seconds <= 60
-        ):
-            raise ValueError("Recording duration must be a finite number in (0, 60] seconds")
-        if int(max_seconds * 16000) < 1:
-            raise ValueError("Recording duration must allow at least one PCM16 sample")
-        stop = Event()
-
-        def begin():
-            self._check()
-            if self._terminal._recording_stop is not None:
-                raise CapabilityUnavailable("Another recording is already active")
-            self._terminal._recording_stop = stop
-            self._terminal._recording_seconds = max_seconds
-            self._terminal.app.invalidate()
-
-        def finish():
-            if self._terminal._recording_stop is stop:
-                self._terminal._recording_stop = None
-                self._terminal.app.invalidate()
-
-        try:
-            await self._terminal._ui.acall(begin)
-            task = asyncio.create_task(asyncio.to_thread(_capture_pcm16, max_seconds, stop, self._scope))
-            clip = await _drain_if_cancelled(task, stop)
-        finally:
-            stop.set()
-            cleanup = asyncio.wrap_future(self._terminal._ui.submit(finish))
-            try:
-                await _drain_if_cancelled(cleanup)
-            except CapabilityUnavailable:
-                # A closed UI has already invalidated all bound targets.
-                pass
-        await self._terminal._ui.acall(self._check)
-        return clip

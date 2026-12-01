@@ -12,8 +12,7 @@ from prompt_toolkit.output import DummyOutput
 from penhin import CancellationToken
 from penhin.capabilities import CapabilityUnavailable, DraftChanged, InvocationExpired
 from penhin.commands import InvocationScope
-from penhin_code.cli.drafts import UiDispatcher
-from penhin_code.cli.ui import TerminalInterface
+from penhin_code.cli.ui import TerminalInterface, _UiDispatcher
 
 
 async def until(predicate):
@@ -147,7 +146,7 @@ def test_close_rejects_queued_ui_requests_without_waiting_for_loop():
     async def exercise():
         queued = []
         loop = SimpleNamespace(is_closed=lambda: False, call_soon_threadsafe=queued.append)
-        dispatcher = UiDispatcher(lambda: loop)
+        dispatcher = _UiDispatcher(lambda: loop)
         writes = []
         future = await asyncio.to_thread(dispatcher.submit, lambda: writes.append("late"))
         assert len(queued) == 1 and not future.done()

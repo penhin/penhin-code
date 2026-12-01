@@ -62,6 +62,8 @@ def test_same_responsibility_fragments_are_retired():
         "cli/commands/permissions.py",
         "cli/commands/modules.py",
         "cli/commands/types.py",
+        "cli/prompt_queue.py",
+        "cli/drafts.py",
     )
     assert not [name for name in retired if (PACKAGE / name).exists()]
     old_modules = tuple(
