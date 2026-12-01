@@ -10,10 +10,12 @@ Penhin Code 是围绕 [Penhin 内核](https://github.com/penhin/penhin) 运行�
 git clone https://github.com/penhin/penhin-code.git
 cd penhin-code
 uv sync
+# 可选：浏览增强模块；默认选中取消，回车即可跳过。
+uv run penhin module
 uv run penhin
 ```
 
-uv 会创建 `.venv`，从 PyPI 自动安装 `penhin[providers,keyring]>=0.1.1,<0.2` 及其它依赖。无需手动克隆 Penhin，也没有相邻目录要求。开发和运行测试时使用 `uv sync --extra dev`。
+uv 会创建 `.venv`，从 PyPI 自动安装 `penhin[providers,keyring]>=0.1.2,<0.2` 及其它依赖。无需手动克隆 Penhin，也没有相邻目录要求。开发和运行测试时使用 `uv sync --extra dev`。当前 `0.1.2` 为未发布候选；发布前请采用下方本地联调安装，或同时安装两个项目构建的 wheel。
 
 也可以使用 pip。在克隆后的本仓库目录创建并激活独立虚拟环境，然后安装 CLI：
 
@@ -74,29 +76,25 @@ penhin --inspect-session SESSION_ID
 ```text
 /login                 登录或保存 API Key
 /logout                删除已保存的凭据
-/auth status           查看认证状态
-/model                 选择模型
-/thinking              设置模型推理强度
+/model                 选择模型和推理强度
 /permission <mode>     default、auto-review、full-access
-/status                查看当前会话与模型
+/status                查看会话、模型、认证和上下文用量
 /plan                  为下一条需求开启规划
 /compact [提示]        压缩上下文，保留历史检查点
-/force-snip [轮次]      从模型上下文隐藏指定的完整轮次
-/session               查看内核会话状态
 /tree [revision]       列出检查点，或恢复指定版本
 /fork [revision]       从当前或指定版本派生会话
 /rename <name>         为会话命名
-/cancel                取消当前运行；非选择状态下 Esc 同样可取消
-/continue              继续未完成任务或待回答请求
-/recover               核对中断工具的实际结果，并记录成功或失败
-/output output:ID [偏移] 分页读取保存的输出，字节偏移从 1 开始
-/changes               查看本轮文件变化、命令、失败项和输出引用
-/context               查看最近请求的上下文估算、逐次模型用量及压缩记录
-/plugin                查看已安装的原生 Penhin 插件
+/changes               查看本轮修改、命令和失败项，选择阅读完整输出
+/module                浏览增强模块，选择安装、启用或停用
+/language [en|zh]      选择界面语言：English 或简体中文
 /help                  查看全部命令
 ```
 
-输入框开头键入 `/` 可补全本地命令及 `skills/**/SKILL.md`。Skill 使用 `/skill:名称`，可追加需求；每次模型请求会刷新工作区 skill 元信息与 `AGENTS.md`。这些业务上下文由宿主投影，原始会话由内核保存。
+会话内直接输入 `module` 也会打开增强模块列表。输入框开头键入 `/` 可补全本地命令及 `skills/**/SKILL.md`。Skill 使用 `/skill:名称`，可追加需求；每次模型请求会刷新工作区 skill 元信息与 `AGENTS.md`。这些业务上下文由宿主投影，原始会话由内核保存。
+
+界面默认英文。输入 `/language` 打开语言选择器，或用 `/language zh`、`/language en` 直接切换。选择保存在 `~/.penhin/config.json`，立即应用到命令简介、模块列表、菜单和界面提示，并在下次启动时沿用。模型回答和第三方内容保留原文。选择项按终端显示宽度截断，中文字符按实际占用列数计算。
+
+`/model` 先选择模型，再选择该模型支持的推理强度，任一步取消都不改变当前设置。也可直接输入 `/model provider/model:level`。运行时按 Esc 取消；选择菜单中的 Esc 用于返回。任务暂停后通过界面选择继续或保持暂停，无需额外命令。
 
 认证使用 Penhin 的 `AuthService`，应用负责选择凭据位置：系统钥匙串使用 `penhin-code` 服务名，文件后端为 `~/.penhin/auth.json`。文件凭据是明文，首次选择该后端时会提示确认。内核优先读取已保存凭据，再读取环境变量；钥匙串不可用而环境凭据已设置时可直接运行。模型能力数据来自 `penhin.models`，自定义模型 ID 也可使用。
 
@@ -106,9 +104,9 @@ penhin --inspect-session SESSION_ID
 
 `bash` 用于执行命令与检查，`timeout_seconds` 默认 300 秒，可设置到 86400 秒。stdout/stderr 持续读取、脱敏并展示，结果保留有限尾部；每路输出最多保存 32 MiB，达到上限会明确返回 `storage_truncated`。内存使用不随总日志量增长。超时或取消会清理命令进程；POSIX 使用独立进程组，Windows 使用进程树终止，主动脱离进程组的程序不属于这个清理保证。本版本管理前台命令，不提供跨进程后台任务调度。`bash` 工具契约升为版本 2，旧版本待审批调用需重新提出。
 
-命令日志、过长 diff 和大工具结果由宿主保存在 `.penhin/outputs/`。模型使用 `read(path="output:...", offset=1, limit=16000)` 读取，用户使用 `/output`；跟随 `next_offset` 可继续读取，偏移是 UTF-8 字节位置，文件读取仍使用行号偏移。引用可以跨 CLI 重启使用，不会开放任意内部状态文件的读取权限。
+命令日志、过长 diff 和大工具结果由宿主保存在 `.penhin/outputs/`。用户通过 `/changes` 选择已保存的输出，使用“下一页”和“返回”阅读，日志与导航同时显示；恢复核对界面也可查看相关日志。模型仍使用 `read(path="output:...", offset=1, limit=16000)` 读取；跟随 `next_offset` 可继续读取，偏移是 UTF-8 字节位置，文件读取仍使用行号偏移。引用可以跨 CLI 重启使用，不会开放任意内部状态文件的读取权限。
 
-宿主启用内核的 64 KiB 工具结果预算。包括插件在内的超大结果保存为本地输出，模型收到有限预览和引用，并保留原来的错误状态。普通运行和审批/澄清恢复使用相同的上下文超限处理：压缩后继续已提交的执行，不重新提交问题、批准或重跑已完成工具。上下文数字是最近请求的宿主投影估算，插件变换可能增加内容；内核在全部变换完成后执行最终预算检查。`/context` 也展示 Provider 返回的逐次用量与压缩前后估算。
+宿主启用内核的 64 KiB 工具结果预算。包括插件在内的超大结果保存为本地输出，模型收到有限预览和引用，并保留原来的错误状态。普通运行和审批/澄清恢复使用相同的上下文超限处理：压缩后继续已提交的执行，不重新提交问题、批准或重跑已完成工具。上下文数字是宿主投影估算，插件变换可能增加内容；内核在全部变换完成后执行最终预算检查。`/status` 重新估算当前会话，并显示最近的模型用量和压缩前后估算。`/compact [提示]` 对已完成的单轮对话也可摘要，超长历史按摘要模型的预算分段处理，未完成请求和工具交换保持完整。成功后显示压缩前后数字并刷新状态栏；摘要失败或取消时保留原历史。
 
 `/plan` 只能由用户开启。规划期间只允许 `read` 和 `ask_user`，包括插件在内的其它工具都会被拒绝。模型通过问题完善需求，随后展示完整计划；回答问题不等于批准实施。选择「实施计划」后自动继续，工具调用仍遵守当前权限。选择「计划有问题」后可输入反馈，再次等待完整计划批准。
 
@@ -116,47 +114,99 @@ penhin --inspect-session SESSION_ID
 
 所有入口共用 `.penhin/core-sessions/`，可用 `--state-dir` 覆盖。恢复时校验工作区身份。`/tree` 使用内核的数字 revision；恢复或派生对话不会撤销文件、Shell 等外部副作用。
 
-执行中取消可能留下结果待核对的工具。`/recover` 展示调用和已保存的命令输出，用户检查实际结果后选择记录成功或失败；记录本身不重跑工具，也不自动继续，随后使用 `/continue`。JSON 入口保留 `--resolve`。任务报告保存在工作区 `.penhin/reports/`，报告引用通过会话 metadata 提交；日志与报告不随 `--state-dir` 移动。报告比较任务开始时与暂停/结束时的文件内容，单列 Git 中原有修改，记录执行命令、退出码、失败项和模型用量。它表示本轮期间观察到的变化，不把外部编辑自动归因于 Agent，也不承担执行恢复的事实来源；以 Penhin 会话状态为准。
+执行中取消可能留下结果待核对的工具。恢复界面展示调用和已保存的命令输出，用户检查实际结果后选择记录成功或失败，也可暂不处理。记录本身不重跑工具；随后明确选择继续，默认保持暂停。旧任务尚待继续时输入的新需求会回到草稿，等待再次发送；无交互输入框时会明确显示该文本尚未发送。JSON 入口保留 `--resolve`。任务报告保存在工作区 `.penhin/reports/`，报告引用通过会话 metadata 提交；日志与报告不随 `--state-dir` 移动。报告比较任务开始时与暂停/结束时的文件内容，单列 Git 中原有修改，记录执行命令、退出码、失败项和模型用量。它表示本轮期间观察到的变化，不把外部编辑自动归因于 Agent，也不承担执行恢复的事实来源；以 Penhin 会话状态为准。
 
-会话名称、规划、澄清和上下文隐藏标记通过内核 `update_metadata()` 保存。`/force-snip` 在宿主投影中隐藏完整轮次，原始执行消息保持不变，压缩时同样遵守这些隐藏标记。
+会话名称、规划和澄清通过内核 `update_metadata()` 保存。旧会话中已有的上下文隐藏标记仍会在投影和压缩时生效。
 
-## 插件属于 Penhin
+交互命令中的 `/workspace`、`/session`、`/auth` 已合并到 `/status`；内部诊断命令 `/circuit` 已删除。增强能力统一使用 `/module`，原 `/capability` 不再注册。
 
-插件发现、加载、命名空间、运行租约、事件、上下文变换和生命周期全部由 Penhin 提供。penhin-code 只提供终端命令，并将同一个 `PluginRuntime` 传给内核 Agent。
+## 可选增强能力
 
-先用 pip 安装可信插件，再显式激活已安装的 `penhin.plugins` entry point 或 Python 工厂：
+penhin-code 的基础安装不包含语音识别等可选增强模块，所有增强默认关闭。每个模块以独立包交付自己的实现和依赖；用户可以选择官方实现，也可以通过已有扩展入口接入自己的工作流。官方维护不意味着默认安装或默认启用。
+
+会话内输入 `module` 或 `/module`，通过方向键选择增强能力，Enter 确认，Esc 取消。也可以在启动会话前运行：
 
 ```sh
-python -m pip install /path/to/plugin-project
-penhin --plugin my_plugin:create
-# 已声明 entry point 的包也可直接使用名称：
-penhin --plugin notes
+penhin module             # 打开模块列表，默认取消
+penhin module list        # 查看模块名和一句简介
+penhin module list --json # 读取包含安装状态的模块目录，不导入实现
+```
+
+选择器每项只显示一行模块名和简介，例如 `voice-input  Transcribe speech into your draft`，中文界面显示 `voice-input  将语音转写到草稿`。选中后再展示状态和安装内容，确认安装后调用当前虚拟环境的 pip；没有 pip 时使用 uv，并明确指定当前解释器。依赖解析和安装由包管理器负责，当前 Penhin 与 penhin-code 版本被固定，冲突时报告失败。浏览和安装不请求模型、不打开设备，也不自动启用模块。选择已安装且可用的能力，可在会话中显式启用或停用。安装新依赖后按提示重启，以刷新宿主资源。
+
+当前目录只有未发布的实验模块 `voice-input`。选择它时需提供候选 wheel；也可以直接执行：
+
+```sh
+penhin module install voice-input --wheel /path/to/penhin_asr-0.1.0-py3-none-any.whl
+```
+
+会一并安装宿主的 `audio` 可选依赖。脚本调用时加 `--yes` 明确选择安装；不提供候选包时不会尝试从包索引获取未发布实现。模型权重与系统 PortAudio 仍按语音文档准备，安装完成不表示设备和模型已经可用。
+
+模块选择不改项目依赖声明。使用 uv 管理源码环境时，后续同步需保留额外安装包，例如 `uv sync --inexact`；默认 `uv run` 保留这些包，默认 `uv sync` 会移除未声明的包，见 [uv 同步说明](https://docs.astral.sh/uv/concepts/projects/sync/#handling-of-extraneous-packages)。
+
+当前环境已经提供相应实现后，可以使用：
+
+```sh
+penhin --list-capabilities
+penhin --enable voice-input
 ```
 
 ```text
-/plugin list
-/plugin activate my_plugin:create
-/plugin active
-/plugin deactivate notes
+/module list
+/module enable voice-input
+/module active
+/module disable voice-input
 ```
 
-工厂不接收 CLI 参数，返回原生 `penhin.Plugin`：
+`--enable` 可重复传入，开关只作用于当前进程；所有能力默认关闭。列表只读取环境元数据，不导入扩展代码、启动模型或打开设备。发现某项能力不代表当前入口具备它要求的全部宿主资源，启用时会检查。能力不可用、名称冲突或缺少依赖时给出错误，不自动安装或下载。
 
-```python
-from penhin import Plugin, tool
+### 开发与部署边界
 
-@tool
-def greeting(name: str) -> str:
-    """Return a greeting."""
-    return f"Hello, {name}"
+| 层次 | 责任 |
+| --- | --- |
+| Python 环境及部署工具 | 用 pip 或 uv 准备、升级和卸载实现包及其依赖 |
+| Penhin | 发现与加载扩展、校验贡献、注册工具和命令、管理生命周期 |
+| penhin-code | 提供独立模块选择入口与能力开关，定义应用扩展边界，将贡献接入流程和终端，实现宿主资源接口 |
 
-def create() -> Plugin:
-    return Plugin("notes", "1", tools=(greeting,))
-```
+当前能力名称使用 `penhin.plugins` entry point 的稳定名称，例如 `voice-input`；其值指向内部工厂 `penhin_asr:create`，分发包名为 `penhin-asr`。首版一个公开能力名称启用一个 Plugin 实例，宿主不维护逐个插件的映射表。普通能力入口仅接受环境中已发现的名称，不接受 `module:factory`。包作者应让命令命名空间同样表达用户能力。
 
-工具名由内核生成，如 `notes__greeting`。完整插件接口见 [Penhin 的 Plugin 说明](https://github.com/penhin/penhin#plugin)。异步回调在同一个宿主事件循环运行。默认权限下插件工具等待审批，用户可选择仅批准本次或在本会话批准相同工具契约与参数；`full-access` 下允许执行，规划限制始终生效。停用插件后，尚未批准的旧调用不能继续执行。退出时先排空正在运行的工作，再清理插件与模型连接。
+这一映射是当前界面的简化，不是 Penhin 对插件的通用定义。插件可以面向某个项目或领域；复用要求宿主支持相同契约，不要求每个插件适配所有 Penhin 应用。第三方实现不必先进入 Penhin 或官方插件仓库；项目也可以公开自己的资源契约。目前自定义资源类型可用于 `Command` 调用，`contributions` 仍仅接受 `Command`，任意项目扩展点尚未完成。
+
+`penhin module list` 展示宿主维护的可选安装目录；会话内 `/module list` 同时列出安装目录和环境中已发现的能力，包括用户自己的实现。列表每项只有名称和简介，`/module list --json` 可读取详细安装与启用状态。`--list-capabilities` 仅列环境中的能力名称。`penhin modules` 保留为终端入口别名。安装目录不限制扩展接入，也不构成来源认证或适配保证；显式启用时才校验贡献和资源要求。职责、现状与后续边界见[插件边界说明](docs/architecture-design.md#7-插件的三方职责与依赖方向)。
+
+开发调试可显式使用启动参数 `--plugin <entry-point 或 module:factory>`；该参数不出现在普通帮助中。交互入口已移除底层 `/plugin` 管理命令。通过开发入口直接激活的对象不冒充由能力开关启用的项。
+
+工具名和命令注册仍由 Penhin 管理。完整插件接口见 [Penhin 的 Plugin 说明](https://github.com/penhin/penhin#plugin)。异步回调在同一个宿主事件循环运行。默认权限下工具等待审批，用户可选择仅批准本次或在本会话批准相同工具契约与参数；`full-access` 下允许执行，规划限制始终生效。停用后，尚未批准的旧调用不能继续执行。退出时先排空正在运行的工作，再清理扩展与模型连接。
 
 插件是可信的进程内 Python 代码，权限钩子和工作区检查不构成操作系统沙箱。激活只作用于当前进程；恢复涉及插件的会话时，需再次显式提供相同插件。
+
+`0.1.2` 候选支持命令贡献。命令名为 `/<Plugin.name>:<Command.name>`，例如 `/voice-input:transcribe`，帮助与补全随启用、停用更新。参数用 shell 引号拆分。命令返回的字符串仅作为本地提示；执行命令不自动请求模型、不写入会话工具记录。执行中或同步工作尚在取消排空时，启停操作会收到忙碌诊断；Esc 可取消当前调用。
+
+交互终端的 `DraftEditor.read()` 返回文本和 revision，`replace(text, expected_revision=...)` 只更新原普通草稿。用户编辑产生冲突，提交、切换会话、进入凭据/问答/选择输入、取消或退出会使旧绑定失效；插件不能写入这些特殊输入。回填后仍需用户编辑并按 Enter 提交。能力不可跨调用保存。
+
+无 UI 的 `--once` 支持无需交互资源的本地命令，但在 startup 前拒绝需要 `DraftEditor` 的实现；JSON 入口不提供命令处理器或草稿能力，工具类增强仍可使用。草稿插入与引用实现已移到 penhin-plugins 的 `tests/fixtures/`，仅用于开发验收，不在正式插件目录中。
+
+公共契约与完整生命周期见 [Penhin 的 Plugin 说明](https://github.com/penhin/penhin#plugin)，设计及各阶段验证证据见 [架构设计与实施计划](docs/architecture-design.md)。
+
+### 语音实验路径
+
+语音实现处于未发布实验阶段，目标平台为 Linux x86_64 / CPU。它使用通用 `AudioInput` 和同一 `DraftEditor`，识别器来自独立 `penhin-asr` 包。原“按住说话、松开结束、实时部分结果”需求仍未完成；当前终端路径为显式命令开始、Enter 结束、Esc 取消、最终文本回填。
+
+从本地候选制品安装 `penhin-code[audio]`、相同版本 Penhin 和 ASR wheel；系统还需 PortAudio 与可用输入设备。模型准备、固定版本及摘要见 [ASR 文档](https://github.com/penhin/penhin-plugins/tree/main/plugins/asr)。模型不会在激活时自动下载。
+
+```sh
+python -m pip install /path/to/penhin-0.1.2-py3-none-any.whl \
+  '/path/to/penhin_code-0.1.2-py3-none-any.whl[audio]' \
+  /path/to/penhin_asr-0.1.0-py3-none-any.whl
+export PENHIN_ASR_MODEL_DIR=/absolute/path/to/verified-model
+# 可选：设备索引或名称；不设置时使用 PortAudio 默认输入设备。
+export PENHIN_AUDIO_DEVICE=0
+penhin --enable voice-input
+```
+
+输入 `/voice-input:transcribe` 开始录音，口述后按 Enter 结束；等待最终文本出现在普通输入框，修改后再主动按 Enter 提交。结束录音的 Enter 不提交草稿，录音期间手动编辑会保留并报告冲突。录音和推理期间均可按 Esc 取消；同步原生工作排空前仍显示忙碌。录音固定为 16 kHz、单声道、PCM16，小于等于 60 秒（默认 30 秒），内容仅在内存中传给插件，不保存或上传原始音频。
+
+当前 WSL2 环境的 PortAudio 仅枚举 ALSA/OSS、输入设备列表为空，尚未完成现场麦克风验收。可复现的真人验收步骤和已完成的设备替身/真实本地文件识别证据分别记录在 ASR 文档与架构计划中，不以模拟设备测试替代真实录音。
 
 ## JSON 自动化入口
 
@@ -174,7 +224,7 @@ penhin-core --workspace ./my-project --model YOUR_MODEL --session SESSION_ID
 penhin-core --workspace ./my-project --session SESSION_ID --resolve CALL_ID --result '{"value":"verified file contents"}'
 ```
 
-审批用 `waiting.id`；宿主问题用 `request.id`，每次回答后使用新返回的 ID。`--status` 和记录核对结果的 `--resolve` 无需模型和凭据。`--plugin` 可重复传入，所有入口均不会隐式激活插件。
+审批用 `waiting.id`；宿主问题用 `request.id`，每次回答后使用新返回的 ID。`--status` 和记录核对结果的 `--resolve` 无需模型和凭据。JSON 入口同样支持 `--list-capabilities` 和可重复传入的 `--enable`，所有入口均不会隐式启用增强能力。
 
 ## 代码边界与验证
 
@@ -183,19 +233,28 @@ penhin-core --workspace ./my-project --session SESSION_ID --resolve CALL_ID --re
 | 模块 | 职责 |
 | --- | --- |
 | `penhin` 依赖 | Agent 执行、原生工具校验、会话存储、恢复、压缩、Provider、认证、插件运行 |
-| `cli/` | 终端、命令、回答与展示 |
-| `agent/` | 编码提示、规划/澄清流程、内核到终端的适配、宿主元数据 |
-| `tools/` | 原生编码工具、文件快照、工作区规则 |
-| `permissions.py` | 权限模式与会话审批记录，直接使用原生工具及其指纹 |
-| `runtime/`、`auth.py` | 模型选择、应用配置、凭据位置 |
-| `infrastructure/` | 应用配置、文件写入、进程指标 |
+| `cli/` | `main.py` 管理输入队列与执行生命周期，`ui.py` 管理展示、草稿及录音交互；`audio.py` 隔离设备采集，`modules.py` 负责模块管理，`outputs.py` 负责报告展示 |
+| `cli/commands/` | `providers.py` 负责登录与模型选择，`settings.py` 负责偏好设置，`session.py` 负责会话操作 |
+| `agent/` | `runner.py` 编排执行，`session.py` 完整管理规划、澄清、持久化与续跑，`context.py` 构建模型请求并管理历史压缩 |
+| `tools/` | `files.py` 完整定义和执行 read/edit，`shell.py` 完整定义和执行 bash，`workspace.py` 管理工作区，`outputs.py` 管理工具输出 |
+| `permissions.py` | 权限模式、决策、预览、审批选项、回复处理与会话授权 |
+| `runtime/models.py` | 模型目录、配置解析、客户端构建与切换 |
+| `runtime/enhancements.py` | 可选能力的发现、启停和当前实例关联 |
+| `auth.py` | 宿主凭据位置与存储后端策略 |
+| `infrastructure/` | 配置持久化、可选模块安装、原子文件写入、进程指标 |
 
 领域术语见 [CONTEXT.md](CONTEXT.md)。工具、会话与插件的内核接口以 [Penhin 文档](https://github.com/penhin/penhin#readme)为准。
+
+文件归属、合并依据和内部导入迁移见 [模块职责审计](docs/module-responsibilities.md)。源码新增或移动文件后，strict editable 开发环境需执行 `uv pip install --no-deps -e .` 刷新安装映射。
+
+后续 Runtime 职责收敛、公开 API 与导入、模型与认证、结果契约以及插件系统的目标和实施顺序，见 [架构设计与实施计划](docs/architecture-design.md)。该文档区分现有能力、拟新增接口和各阶段验收条件。
 
 ```sh
 uv run pytest -q
 uv run python -m compileall -q src
 uv build
+# 从实际 wheel 新建隔离环境验证；core 路径不要求相邻：
+python tests/wheel_smoke.py --core-wheel /absolute/path/penhin-0.1.2-py3-none-any.whl
 ```
 
 离线测试覆盖主 CLI、跨进程审批/恢复、文件冲突、规划与澄清、原生插件生命周期和终端展示，无需真实账户或付费模型请求。
