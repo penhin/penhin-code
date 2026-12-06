@@ -125,7 +125,7 @@ def test_browser_uses_persisted_report_outputs_and_never_invokes_model(
     })
     runner.report.record("outputs", first)  # Duplicate references have one menu entry.
     runner.report.record("outputs", result)
-    resumed, resumed_provider = make_runner(session_id=runner.session.core.id)
+    resumed, resumed_provider = make_runner(session_id=runner.core.id)
     choices = []
     answers = iter([first["output"], result["output"], ""])
 
@@ -146,8 +146,8 @@ def test_browser_uses_persisted_report_outputs_and_never_invokes_model(
     assert "tool result" in display.messages
     assert not provider.requests
     assert not resumed_provider.requests
-    assert runner.session.messages == []
-    assert resumed.session.messages == []
+    assert runner.messages == []
+    assert resumed.messages == []
     assert not display.errors
 
 

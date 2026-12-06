@@ -248,10 +248,10 @@ def test_planning_denies_background_start_even_with_full_access(tmp_path, make_r
         text('{"content":"Describe the server changes before implementation."}'),
         mode="full-access",
     )
-    handle_plan_command([], runner.session)
+    handle_plan_command([], runner)
     assert runner.run("plan the change").status == "waiting"
     assert runner.input_request.kind == "plan_review"
-    assert results(runner.session)[0]["error"] == "permission_denied"
+    assert results(runner)[0]["error"] == "permission_denied"
     assert runner.control(run_task_output).data["tasks"] == []
     assert not (tmp_path / "port.txt").exists()
 
@@ -269,7 +269,7 @@ def test_output_is_readonly_but_stopping_still_requires_approval(tmp_path, make_
     )
     task_ids.append(started.data["task_id"])
     assert runner.run("check the task").status == "complete"
-    assert results(runner.session)[0]["value"]["data"]["state"] == "running"
+    assert results(runner)[0]["value"]["data"]["state"] == "running"
     assert runner.run("stop the task").status == "waiting"
     assert runner.input_request.kind == "tool_approval"
     assert runner.control(lambda: run_task_output(task_ids[0])).data["state"] == "running"

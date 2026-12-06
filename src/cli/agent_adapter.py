@@ -44,32 +44,15 @@ class TerminalAgentAdapter:
     def answer(self, request) -> str:
         if request.kind == 'text':
             return ui.prompt_text(request.message)
+        from penhin_code.cli.i18n import get_language
+        options = request.display_options(get_language())
         if request.kind == 'tool_approval':
-            labels = {
-                "1": tr("allow once", "允许一次"),
-                "2": tr("allow this invocation for this session", "本会话允许此调用"),
-                "4": tr("reject", "拒绝"),
-            }
-            prefix_label = "allow command prefix this session: "
-            options = tuple(
-                (
-                    key,
-                    tr("allow command prefix this session: {prefix}", "本会话允许命令前缀：{prefix}", prefix=label[len(prefix_label):])
-                    if key == "3" and label.startswith(prefix_label) else labels.get(key, label),
-                )
-                for key, label in request.options
-            )
             return ui.prompt_select(terminal_text(request.message), options, group_by_prefix=False)
-        labels = (
-            {"1": tr("Implement plan", "实施计划"), "2": tr("Revise plan", "计划有问题")}
-            if request.kind == "plan_review" else {request.options[-1][0]: tr("Other", "其它")}
-            if request.kind == "question" else {}
-        )
-        options = tuple((key, labels.get(key, label)) for key, label in request.options)
         return ui.prompt_plan_choice(request.message, options)
 
 
-def _reconcile_tool(runner, info) -> bool:
+
+def _reconcile_tool(session, info) -> bool:
     """Record only an outcome the user has inspected, without rerunning a tool."""
     ui.print_info(tool_preview(info))
     ui.print_info(tr(
@@ -90,7 +73,7 @@ def _reconcile_tool(runner, info) -> bool:
             options,
         )
         if choice == "outputs":
-            outputs.browse_outputs(runner, info)
+            outputs.browse_outputs(session, info)
             continue
         if choice not in {"success", "failure"}:
             return False
@@ -98,7 +81,7 @@ def _reconcile_tool(runner, info) -> bool:
         if not observed:
             ui.print_info(tr("No result recorded; the task remains paused.", "未记录结果，任务保持暂停。"))
             return False
-        runner.resolve(info["call_id"], ToolResult(
+        session.resolve(info["call_id"], ToolResult(
             value=observed, error="verified_failure" if choice == "failure" else None,
         ))
         ui.print_info(tr("Observed result recorded. The tool was not rerun.", "已记录实际结果，未重新执行工具。"))
@@ -113,14 +96,11 @@ def _continue_task() -> bool:
     ) == "continue"
 
 
-def drive_runner(runner, query: str | None = None, *, adapter=None):
+def drive_session(session, query: str | None = None, *, adapter=None):
     """Interactively resume old work; new text is never substituted for it."""
     adapter = adapter or TerminalAgentAdapter()
-    pending = runner.input_request
-    view = runner.session.core.inspect()
-    unfinished = not view.can_accept_query or bool(
-        runner.session.core.state.metadata.get("planning_submission")
-    )
+    pending = session.input_request
+    unfinished = session.unfinished
     saved_query = query if pending is None and unfinished else None
     if saved_query is not None:
         query = None
@@ -132,27 +112,27 @@ def drive_runner(runner, query: str | None = None, *, adapter=None):
     needs_continue = unfinished and pending is None
     try:
         while True:
-            if (info := runner.recovery_info()) is not None:
-                if not _reconcile_tool(runner, info):
+            if (info := session.recovery_info()) is not None:
+                if not _reconcile_tool(session, info):
                     return state
                 needs_continue = True
             if needs_continue and not _continue_task():
                 return state
             needs_continue = False
-            request = runner.input_request
+            request = session.input_request
             try:
                 if request is not None:
                     reply = query if query is not None else adapter.answer(request)
                     query = None
-                    state = runner.resume(request.id, reply)
+                    state = session.resume(request.id, reply)
                 else:
                     submitted, query = query, None
-                    state = runner.run(submitted)
+                    state = session.run(submitted)
             except InterruptedTool:
-                if runner.recovery_info() is None:
+                if session.recovery_info() is None:
                     raise
                 continue
-            if runner.input_request is not None:
+            if session.input_request is not None:
                 continue
             if state.status not in {"limit", "cancelled"}:
                 return state

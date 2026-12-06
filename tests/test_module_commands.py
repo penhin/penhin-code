@@ -93,9 +93,9 @@ def test_picker_install_review_uses_active_terminal_without_stdin_tty(terminal, 
 
 
 def test_list_combines_catalog_and_installed_custom_enhancements(terminal):
-    context = SimpleNamespace(runner=SimpleNamespace(
+    context = SimpleNamespace(
         capability_status=lambda: [{"name": "custom", "enabled": True}],
-    ))
+    )
     commands.handle_module_command(["list", "--json"], context)
     entries = {entry["id"]: entry for entry in terminal.data[0]["modules"]}
     assert entries["voice-input"]["release"] == "local-wheel"
@@ -106,9 +106,9 @@ def test_list_combines_catalog_and_installed_custom_enhancements(terminal):
 
 
 def test_plain_list_is_concise_and_includes_custom_enhancements(terminal):
-    context = SimpleNamespace(runner=SimpleNamespace(
+    context = SimpleNamespace(
         capability_status=lambda: [{"name": "custom", "enabled": True}],
-    ))
+    )
     commands.handle_module_command(["list"], context)
     assert terminal.messages == [
         "voice-input  Transcribe speech into your draft",
@@ -120,11 +120,11 @@ def test_plain_list_is_concise_and_includes_custom_enhancements(terminal):
 @pytest.mark.parametrize("enabled,action", [(False, "enable"), (True, "disable")])
 def test_installed_module_picker_explicitly_controls_session(terminal, monkeypatch, enabled, action):
     calls = []
-    context = SimpleNamespace(runner=SimpleNamespace(
+    context = SimpleNamespace(
         capability_status=lambda: [{"name": "custom", "enabled": enabled}],
         enable_capability=lambda name: calls.append(("enable", name)) or name,
         disable_capability=lambda name: calls.append(("disable", name)),
-    ))
+    )
     answers = iter(["custom", action])
     monkeypatch.setattr(commands.ui, "prompt_select", lambda *args, **kwargs: next(answers))
     monkeypatch.setattr(setup, "install_modules", forbid)

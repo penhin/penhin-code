@@ -28,21 +28,21 @@ def test_fork_restore_rename_and_snip_use_core_checkpoints(make_runner):
         text("first answer"), text("second answer"), text("third answer")
     )
     runner.run("first")
-    revision = runner.session.revision
+    revision = runner.revision
     runner.run("second")
-    parent_id = runner.session.core.id
-    commands.handle_fork_command([str(revision)], runner.session)
-    assert runner.session.core.id != parent_id
-    assert len(runner.session.messages) == 2
-    commands.handle_rename_command(["alternate"], runner.session)
-    assert runner.session.core.state.metadata["name"] == "alternate"
+    parent_id = runner.core.id
+    commands.handle_fork_command([str(revision)], runner)
+    assert runner.core.id != parent_id
+    assert len(runner.messages) == 2
+    commands.handle_rename_command(["alternate"], runner)
+    assert runner.core.state.metadata["name"] == "alternate"
     runner.run("third")
-    runner.session.force_snip_turns([1])
-    assert runner.session.messages[0]["_meta"]["snipped"]
-    commands.handle_tree_command(["0"], runner.session)
-    assert len(runner.session.messages) == 2
+    runner.force_snip_turns([1])
+    assert runner.messages[0]["_meta"]["snipped"]
+    commands.handle_tree_command(["0"], runner)
+    assert len(runner.messages) == 2
     assert (
-        runner.session.core.store.load(parent_id).messages[-1]["content"][0]["text"]
+        runner.core.store.load(parent_id).messages[-1]["content"][0]["text"]
         == "second answer"
     )
 
@@ -66,16 +66,16 @@ def test_history_switch_rereads_content_missing_from_selected_checkpoint(
         call("read", read_arguments, "read-after-switch"), text("inspected again"),
     )
     assert runner.run("start").status == "complete"
-    checkpoint = runner.session.revision
-    checkpoint_messages = runner.session.core.state.messages
+    checkpoint = runner.revision
+    checkpoint_messages = runner.core.state.messages
 
     assert runner.run("read the file").status == "complete"
     original_result = json.loads(provider.requests[-1].messages[-1]["content"][0]["content"])
     assert original_result["value"]["message"] == contents
     runner.model.continuation = {"response_id": "abandoned-branch"}
 
-    switch_history([str(checkpoint)], runner.session)
-    assert runner.session.core.state.messages == checkpoint_messages
+    switch_history([str(checkpoint)], runner)
+    assert runner.core.state.messages == checkpoint_messages
     assert runner.run("read the file again").status == "complete"
 
     assert provider.requests[-2].continuation is None
@@ -94,18 +94,18 @@ def test_history_switch_immediately_selects_matching_report_and_context(
 ):
     runner, _ = make_runner(text("checkpoint"), text("later answer"))
     assert runner.run("first task").status == "complete"
-    checkpoint = runner.session.revision
+    checkpoint = runner.revision
     checkpoint_usage = runner.refresh_context_usage()
-    checkpoint_report = runner.session.core.state.metadata["coding_report"]
+    checkpoint_report = runner.core.state.metadata["coding_report"]
 
     assert runner.run("later-task-context " * 600).status == "complete"
     assert runner.context_usage["estimated_input_tokens"] > checkpoint_usage["estimated_input_tokens"]
     assert runner.report.path.stem != checkpoint_report
 
-    switch_history([str(checkpoint)], runner.session)
+    switch_history([str(checkpoint)], runner)
 
-    assert runner.session.core.state.metadata["coding_report"] == checkpoint_report
-    assert runner.report.path.parent.name == runner.session.core.id
+    assert runner.core.state.metadata["coding_report"] == checkpoint_report
+    assert runner.report.path.parent.name == runner.core.id
     assert runner.report.path.stem == checkpoint_report
     # Either clear the estimate or recompute it, but never show the abandoned task.
     assert not runner.context_usage or (
@@ -128,7 +128,7 @@ def test_invalid_history_switch_preserves_active_state(
     )
     assert runner.run("current task").status == "complete"
     runner.model.continuation = {"response_id": "current-branch"}
-    active_state = runner.session.core.state
+    active_state = runner.core.state
     report_path = runner.report.path
     report = runner.report.summary()
     usage = dict(runner.context_usage)
@@ -136,10 +136,10 @@ def test_invalid_history_switch_preserves_active_state(
     errors = []
     monkeypatch.setattr(commands.ui, "print_error", errors.append)
 
-    switch_history([str(runner.session.revision + 1000)], runner.session)
+    switch_history([str(runner.revision + 1000)], runner)
 
     assert len(errors) == 1
-    assert runner.session.core.state == active_state
+    assert runner.core.state == active_state
     assert runner.report.path == report_path
     assert runner.report.summary() == report
     assert runner.context_usage == usage
@@ -157,7 +157,7 @@ def test_history_switch_scopes_session_tool_grants(make_runner, fork):
     )
     assert runner.run("run the command").status == "waiting"
     assert runner.resume(runner.input_request.id, "2").status == "complete"
-    checkpoint = runner.session.revision
+    checkpoint = runner.revision
 
     if fork:
         runner.fork_session()

@@ -38,12 +38,12 @@ def report_text(summary):
     return terminal_text("\n".join(lines))
 
 
-def view_output(runner, reference: str) -> None:
+def view_output(session, reference: str) -> None:
     """Read one saved output, following the store's UTF-8-safe page offsets."""
     offset, page = 0, 1
     try:
         while True:
-            result = runner.workspace.outputs.read(reference, offset=offset)
+            result = session.workspace.outputs.read(reference, offset=offset)
             if not result.ok:
                 ui.print_error(tr(
                     "Unable to read saved output: {error}",
@@ -83,10 +83,10 @@ def view_output(runner, reference: str) -> None:
         ))
 
 
-def browse_outputs(runner, summary: dict | None = None) -> None:
+def browse_outputs(session, summary: dict | None = None) -> None:
     """Offer outputs from this task's persisted report, keeping IDs internal."""
     if summary is None:
-        summary = runner.report.summary()
+        summary = session.report.summary()
     choices = {}
     for number, command in enumerate(summary.get("commands", []), 1):
         for channel, output in zip(
@@ -118,7 +118,7 @@ def browse_outputs(runner, summary: dict | None = None) -> None:
             )
             if reference not in choices:
                 return
-            view_output(runner, reference)
+            view_output(session, reference)
     except (EOFError, KeyboardInterrupt):
         return
     except ValueError as error:

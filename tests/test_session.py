@@ -26,10 +26,10 @@ def test_primary_cli_once_and_resume_use_penhin(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     provider = Provider(text("first"), text("second"))
     model = ModelClient(provider, "offline")
-    monkeypatch.setattr(main_module.runtime_manager, "initialize", lambda **_: None)
-    monkeypatch.setattr(main_module.runtime_manager, "current", lambda: model)
-    monkeypatch.setattr(main_module.runtime_manager, "available", lambda: True)
-    monkeypatch.setattr(main_module.runtime_manager, "close", lambda: None)
+    monkeypatch.setattr(main_module.RuntimeManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main_module.RuntimeManager, "current", lambda _self: model)
+    monkeypatch.setattr(main_module.RuntimeManager, "available", lambda _self: True)
+    monkeypatch.setattr(main_module.RuntimeManager, "close", lambda _self: None)
     main_module.main(["--once", "hello"])
     ids = session_store(tmp_path).list()
     assert len(ids) == 1
@@ -53,7 +53,7 @@ def test_interactive_skill_submission_runs_in_workspace(tmp_path, monkeypatch):
     completed, rejected = Event(), Event()
     provider = Provider(text())
     model = ModelClient(provider, "offline")
-    actual_drive = main_module.drive_runner
+    actual_drive = main_module.drive_session
 
     def drive(*args, **kwargs):
         result = actual_drive(*args, **kwargs)
@@ -74,14 +74,14 @@ def test_interactive_skill_submission_runs_in_workspace(tmp_path, monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(main_module.runtime_manager, "initialize", lambda **_: None)
-    monkeypatch.setattr(main_module.runtime_manager, "current", lambda: model)
-    monkeypatch.setattr(main_module.runtime_manager, "available", lambda: True)
+    monkeypatch.setattr(main_module.RuntimeManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main_module.RuntimeManager, "current", lambda _self: model)
+    monkeypatch.setattr(main_module.RuntimeManager, "available", lambda _self: True)
     monkeypatch.setattr(
-        main_module.runtime_manager, "configured_provider", lambda: "offline"
+        main_module.RuntimeManager, "configured_provider", lambda _self: "offline"
     )
-    monkeypatch.setattr(main_module.runtime_manager, "close", lambda: None)
-    monkeypatch.setattr(main_module, "drive_runner", drive)
+    monkeypatch.setattr(main_module.RuntimeManager, "close", lambda _self: None)
+    monkeypatch.setattr(main_module, "drive_session", drive)
     monkeypatch.setattr(main_module, "print_error", lambda _: rejected.set())
     monkeypatch.setattr(main_module, "print_welcome", lambda **_: None)
     monkeypatch.setattr(main_module.ui, "TerminalInterface", Terminal)
@@ -101,9 +101,9 @@ def test_list_and_inspect_do_not_initialize_a_model(tmp_path, monkeypatch, capsy
     monkeypatch.chdir(tmp_path)
     core = open_session(tmp_path)
     monkeypatch.setattr(
-        main_module.runtime_manager,
+        main_module.RuntimeManager,
         "initialize",
-        lambda **_: pytest.fail("must not initialize a model"),
+        lambda _self, **_: pytest.fail("must not initialize a model"),
     )
     main_module.main(["--sessions"])
     assert core.id in capsys.readouterr().out

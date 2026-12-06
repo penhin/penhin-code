@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from penhin_code.agent.runner import CODING_TOOLS
+from penhin_code.agent.session import CODING_TOOLS
 from penhin_code.tools.workspace import Workspace, current_workspace, using_workspace
 from penhin_code.tools.files import run_edit, run_read
 from penhin_code.tools.shell import command_escapes_workspace, command_is_dangerous, command_references_ignored_path, run_bash

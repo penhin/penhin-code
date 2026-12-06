@@ -8,25 +8,12 @@ import json
 import sys
 from pathlib import Path
 
-from penhin import FileSessionStore, ModelClient, Session, ToolResult
+from penhin import FileSessionStore, ModelClient, Session as CoreSession, ToolResult
 from penhin_code.tools.workspace import Workspace
 
 from penhin_code.agent.session import Session as CodingSession
-from penhin_code.agent.runner import AgentRunner
 from penhin_code.agent.session import load_session
 from penhin_code.runtime.enhancements import discover_enhancements
-
-
-def _snapshot(session: Session, result=None) -> dict:
-    view = session.inspect()
-    return {
-        "session": view.session_id,
-        "revision": view.revision,
-        "status": result.status if result else view.status,
-        "text": result.text if result else "",
-        "waiting": view.waiting.model_dump(mode="json") if view.waiting else None,
-        "executing": view.interrupted_call_id,
-    }
 
 
 def main(argv=None, *, connect=None) -> int:
@@ -78,23 +65,13 @@ def main(argv=None, *, connect=None) -> int:
     workspace = args.workspace.resolve()
     state_dir = (args.state_dir or workspace / ".penhin" / "core-sessions").resolve()
     if args.status:
-        session = load_session(FileSessionStore(state_dir), args.session, workspace)
-        runner = AgentRunner(
-            CodingSession(session), None, workspace=Workspace(workspace)
-        )
+        core = load_session(FileSessionStore(state_dir), args.session, workspace)
+        session = CodingSession(core, workspace=Workspace(workspace))
         try:
-            from dataclasses import asdict
-
-            snapshot = _snapshot(session)
-            snapshot["report"] = runner.report.summary()
-            snapshot["recovery"] = runner.recovery_info()
-            request = runner.input_request
-            snapshot["request"] = asdict(request) if request else None
-            if request:
-                snapshot["status"] = "waiting"
+            snapshot = session.snapshot()
             print(json.dumps(snapshot, ensure_ascii=False))
         finally:
-            runner.close()
+            session.close()
         return 0
     if not args.model and not args.resolve:
         parser.error("--model is required for execution")
@@ -129,59 +106,29 @@ def main(argv=None, *, connect=None) -> int:
         core = (
             load_session(store, args.session, workspace)
             if args.session
-            else Session(store, metadata={"workspace": str(workspace)})
+            else CoreSession(store, metadata={"workspace": str(workspace)})
         )
-        context = CodingSession(core)
-        runner = AgentRunner(
-            context, model, workspace=Workspace(workspace), on_event=observe
-        )
+        session = CodingSession(core, model, workspace=Workspace(workspace), on_event=observe)
         print(f"Session: {core.id}", file=sys.stderr, flush=True)
         try:
             for name in args.enable:
-                runner.enable_capability(name)
+                session.enable_capability(name)
             for reference in args.plugin:
-                runner.activate_plugin(reference)
+                session.activate_plugin(reference)
             if args.reply:
-                wait = context.core.inspect().waiting
-                request = runner.input_request
                 if args.answer is not None:
-                    if (
-                        request is None
-                        or request.id != args.reply
-                        or request.kind == "tool_approval"
-                    ):
-                        raise ValueError("reply does not match a pending host question")
-                    result = runner.resume(request.id, args.answer)
+                    result = session.reply_question(args.reply, args.answer)
                 else:
-                    if (
-                        wait is None
-                        or wait.id != args.reply
-                        or request is None
-                        or wait.kind != "permission"
-                    ):
-                        raise ValueError(
-                            "reply does not match a pending permission request"
-                        )
-                    result = runner.resume(request.id, "1" if args.approve else "4")
+                    result = session.reply_permission(args.reply, approved=args.approve)
             elif args.resolve:
-                runner.resolve(args.resolve, reconciled)
+                session.resolve(args.resolve, reconciled)
                 result = None
             else:
-                result = runner.run(args.query)
-            # This invocation owns its commands. Stop them before constructing
-            # the response so JSON never advertises a task that dies on exit.
-            runner.workspace.close()
-            snapshot = _snapshot(context.core, result)
-            snapshot["report"] = runner.report.summary()
-            snapshot["recovery"] = runner.recovery_info()
-            snapshot["context"] = runner.context_usage
-            request = runner.input_request
-            from dataclasses import asdict
-
-            snapshot["request"] = asdict(request) if request else None
+                result = session.run(args.query)
+            snapshot = session.finish_invocation(result)
             print(json.dumps(snapshot, ensure_ascii=False))
         finally:
-            runner.close()
+            session.close()
 
     return 0
 

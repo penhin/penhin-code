@@ -2,7 +2,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from penhin_code.agent.session import InputRequest
+from penhin_code.agent.session import PLAN_CHOICES
+from penhin_code.interaction import Choice, InputRequest
+from penhin_code.permissions import APPROVAL_CHOICES
 from penhin_code.cli import agent_adapter, outputs, i18n
 
 
@@ -18,10 +20,9 @@ def test_tool_approval_localizes_only_display_labels(monkeypatch, language, expe
     prompt = Mock(return_value="3")
     monkeypatch.setattr(agent_adapter.ui, "prompt_select", prompt)
     options = (
-        ("1", "allow once"),
-        ("2", "allow this invocation for this session"),
-        ("3", "allow command prefix this session: git status"),
-        ("4", "reject"),
+        *APPROVAL_CHOICES[:2],
+        Choice("3", "allow command prefix this session: git status", "permission.allow_prefix", zh="本会话允许命令前缀：git status"),
+        *APPROVAL_CHOICES[2:],
     )
     request = InputRequest("unchanged-request", "tool_approval", "git status --short", options)
 
@@ -29,7 +30,7 @@ def test_tool_approval_localizes_only_display_labels(monkeypatch, language, expe
 
     prompt.assert_called_once_with(
         "git status --short",
-        tuple((str(index), label) for index, label in enumerate(expected, 1)),
+        tuple((choice.action, label) for choice, label in zip(options, expected)),
         group_by_prefix=False,
     )
     assert request == InputRequest("unchanged-request", "tool_approval", "git status --short", options)
@@ -40,11 +41,11 @@ def test_plan_approval_localizes_labels_without_changing_plan(monkeypatch, langu
     monkeypatch.setattr(i18n, "get_language", lambda: language)
     prompt = Mock(return_value="2")
     monkeypatch.setattr(agent_adapter.ui, "prompt_plan_choice", prompt)
-    request = InputRequest("plan-request", "plan_review", "Keep this model-generated plan 原样", (("1", "实施计划"), ("2", "计划有问题")))
+    request = InputRequest("plan-request", "plan_review", "Keep this model-generated plan 原样", PLAN_CHOICES)
 
     assert agent_adapter.TerminalAgentAdapter().answer(request) == "2"
 
-    prompt.assert_called_once_with(request.message, (("1", labels[0]), ("2", labels[1])))
+    prompt.assert_called_once_with(request.message, (("plan.implement", labels[0]), ("plan.revise", labels[1])))
     assert request.options == (("1", "实施计划"), ("2", "计划有问题"))
 
 
@@ -53,11 +54,11 @@ def test_question_keeps_model_options_and_localizes_host_other(monkeypatch, lang
     monkeypatch.setattr(i18n, "get_language", lambda: language)
     prompt = Mock(return_value="4")
     monkeypatch.setattr(agent_adapter.ui, "prompt_plan_choice", prompt)
-    request = InputRequest("question-request", "question", "Which choice 哪一个？", (("1", "Keep English"), ("2", "保留中文"), ("4", "其它")))
+    request = InputRequest("question-request", "question", "Which choice 哪一个？", (Choice("1", "Keep English"), Choice("2", "保留中文"), Choice("4", "其它", "question.other", en="Other")))
 
     assert agent_adapter.TerminalAgentAdapter().answer(request) == "4"
 
-    prompt.assert_called_once_with(request.message, (("1", "Keep English"), ("2", "保留中文"), ("4", other)))
+    prompt.assert_called_once_with(request.message, (("1", "Keep English"), ("2", "保留中文"), ("question.other", other)))
     assert request.options[-1] == ("4", "其它")
 
 

@@ -1,56 +1,83 @@
-# 模块职责审计与重构
+# 模块职责与变更边界
 
-当前布局按完整行为及其共同修改原因组织。调整规划流程时，状态、协议、保存和恢复都在会话模块；调整文件工具时，参数声明和执行都在文件模块。终端入口只调用这些操作，再展示结果。
+当前代码按行为的完整所有权组织。一次运行、回复、模型切换或历史恢复，由同一个 `Session` 完成所有关联状态更新；终端和 JSON 入口负责接收输入、调用操作和展示结果。
 
-审计以实际修改场景为依据：同一行为的状态、规则和私有辅助实现应当集中；一个类可以单独命名、单独测试，不代表它需要独立文件。当前共有 38 个 Python 文件（含包初始化文件），文件数量仅记录结构变化。
+2026-12-06 重构删除了 `AgentRunner` 与业务 `Session` 的双对象结构及反向引用。`agent/session.py` 现在直接接收 Penhin 的持久化 Session 和模型资源，没有代理类或旧路径转发层。文件长度不作为拆分依据；能否只在一个所有者中理解和修改同一行为，才是边界的验收标准。
 
-## 当前业务归属
+## 当前所有者
 
-以下路径均相对于 `src/`。
+以下路径相对于 `src/`。
 
-| 要修改的行为 | 所有者 | 集中的内容 | 调用方需要知道什么 |
-| --- | --- | --- | --- |
-| 规划、澄清与会话续跑 | `agent/session.py` | 问题 schema、`ask_user` 工具、状态转换、规划提示协议、元数据保存、输入请求、回复去重、崩溃恢复和会话存储 | CLI 调用 `start_planning()`；runner 调用 `run()` / `resume()` |
-| 模型请求与历史压缩 | `agent/context.py` | 系统及项目指令、历史投影、旧大结果缩减、token 估算、压缩策略 | runner 调用 `prepare_context()`、`create_compactor()` |
-| 文件读取与编辑 | `tools/files.py` | `read` / `edit` 的参数、工具声明、校验、读取、搜索、快照、编辑预览、执行及文件缓存有效性 | 调用工具，或请求编辑预览 |
-| shell 工具 | `tools/shell.py` | `bash`、`task_output`、`task_stop` 参数、工具声明和命令限制 | 调用工具，或使用静态风险检查 |
-| 命令进程 | `tools/processes.py` | 前后台共用的进程执行、取消、超时、输出读取及宿主内任务句柄 | Workspace 持有资源，runner 关闭时统一清理 |
-| 工具审批 | `permissions.py` | 权限模式、规划门禁、自动复核、预览、审批选项、回复验证、精确及前缀授权 | 调用 `ApprovalFlow.permission()`、`request()`、`answer()` |
-| 业务结果进入 Penhin | `result.py` | 业务结果、截断、JSON 编码和原生 ToolResult 映射 | 调用 `Result.to_tool_result()` |
-| 模型连接生命周期 | `runtime/models.py` | 目录、环境解析、连接构建、配置保存和旧连接清理 | 独立使用 RuntimeManager；运行中的宿主通过 runner 切换或重连 |
-| 运行中的模型与历史切换 | `agent/runner.py` | 串行切换模型引用；恢复或派生会话后刷新报告、上下文估算、缓存与模型续接状态 | 调用 `switch_model()` / `reload_model()`、`restore_session()` / `fork_session()` |
-| 终端登录与模型选择 | `cli/commands/providers.py` | 登录、模型选择、思考级别与运行状态展示；维护各流程的返回路径 | 命令路由只注册处理函数；服务商元数据和模型能力从内核读取 |
-| 可选模块交互 | `cli/modules.py` | 独立入口及会话内的浏览、选择、安装确认和启停 | 共用同一终端流程 |
-| 任务报告展示 | `cli/outputs.py` | 报告格式化、输出选择与分页浏览 | 事件适配器展示任务报告；恢复核对流程浏览命令输出 |
-| 终端输入的排队与执行 | `cli/main.py` | 输入队列、绑定后的插件命令、消费、队列取回、worker 启停与退出清理 | 队列是当前输入循环的私有实现，不向 UI 暴露队列对象 |
-| 终端草稿及录音交互 | `cli/ui.py` | 草稿身份、版本、读写、线程调度、录音浮层、能力绑定、取消与关闭 | 通过 `capture_draft()`、`bind_draft()`、`bind_audio()` 操作，绑定器不跨文件访问终端私有状态 |
-| 麦克风设备采集 | `cli/audio.py` | 可选设备库检测与加载、PCM16 采集、采样上限、设备错误与关闭 | UI 提供停止信号及调用范围，设备关闭后返回音频 |
+| 行为 | 所有者 | 内部负责的完整变化 |
+| --- | --- | --- |
+| 编码会话 | `agent/session.py` | 执行与续跑、规划及澄清状态、回复身份校验、恢复去重、串行锁、取消、插件运行和资源关闭 |
+| 模型与历史切换 | `agent/session.py` | 切换连接后同步执行模型；恢复或派生后更新报告、缓存、上下文估算、continuation 和交互身份 |
+| 模型连接 | `runtime/models.py` | 模型目录、配置解析、连接创建、选择持久化与旧连接清理；每个运行中的会话持有自己的实例 |
+| 模型上下文 | `agent/context.py` | 系统及项目指令装配、历史投影、token 估算和压缩策略；接收所有者提供的工具及规划说明 |
+| 文件功能 | `tools/files.py` | read/edit 的声明、使用说明、读取搜索、快照、编辑校验、审批 diff 的生成与限长、执行和缓存失效 |
+| shell 功能 | `tools/shell.py` | 命令工具声明与使用说明、静态限制、shell 解析、前缀判断、自动复核和进程调用 |
+| 命令进程 | `tools/processes.py` | 前后台共用的执行、输出读取、取消、超时、任务句柄和进程清理 |
+| 权限策略 | `permissions.py` | 模式、规划门禁、会话授权、审批动作及中英文标签、回复处理；具体工具检查委托给工具所有者 |
+| 交互请求 | `interaction.py` | `InputRequest`、`Choice`、稳定请求 ID、选项显示与动作解析、JSON 形状；不读取会话、配置或 UI |
+| 任务证据 | `agent/report.py` | 文件基线、变更、命令结果、用量与输出引用；不承担执行恢复 |
+| 工作区资源 | `tools/workspace.py`、`tools/outputs.py` | 工作区遍历及资源归属；输出限长、脱敏存储与分页 |
+| 终端入口 | `cli/main.py` | 组装每次启动的会话、输入队列、worker 和终端退出流程 |
+| 终端适配 | `cli/agent_adapter.py`、`cli/commands/` | 展示事件和请求、命令语法及输入选择；调用完整会话操作 |
+| 终端状态 | `cli/ui.py` | 展示、草稿版本、交互身份检查、线程调度、录音浮层及取消 |
+| 麦克风采集 | `cli/audio.py` | 可选设备依赖、PCM16 采集、设备限制及关闭，不操作终端草稿 |
+| JSON 入口 | `core_host.py` | 参数校验、连接注入、调用会话操作、序列化统一快照 |
 
-`agent/runner.py` 负责组装内置工具、Penhin Agent、模型和插件；持有事件循环、串行锁、取消与退出流程，并接入报告及终端事件。第二轮将其从 667 行缩减到约 390 行。它传递当前模型、工具目录和权限模式，不再解析规划 JSON、保存规划回复、生成审批选项或解释批准答案。
+```mermaid
+flowchart TD
+    CLI[终端与命令] --> Session[编码 Session：完整操作与状态所有权]
+    JSON[JSON 入口] --> Session
+    Session --> Core[Penhin：执行、持久化、恢复与插件契约]
+    Session --> Model[会话持有的 RuntimeManager]
+    Session --> Tools[文件与 shell：声明、规则和使用说明]
+    Session --> Policy[权限策略与交互请求]
+    Session --> Context[上下文投影与压缩]
+```
 
-`agent/session.py` 的 `run()` / `resume()` 在 runner 持有锁及工作区上下文时调用。runner 校验回复请求身份并准备当前执行资源；Session 负责对话的下一步。模型调用、工具执行、原子提交和中断核对仍通过 Penhin 的 Agent / Session 完成。
+## 调用方的约定
 
-模型切换与执行共用 runner 的串行锁。RuntimeManager 负责连接的创建与关闭，runner 在操作结束时同步 Agent 的模型引用；即使旧连接清理失败，也使用已提交的新连接。`runner.model` 只读取 Agent 当前引用，CLI 不再在命令分派后补做同步。JSON 入口显式注入的连接仍由其调用方关闭。
+- 使用 `Session(core, model)` 借用一个客户端，关闭会话不会关闭该客户端。使用 `Session(core, runtime=manager)` 转移连接管理责任，`Session.close()` 负责取消、排空并关闭所持资源。两种方式互斥。
+- 执行调用 `run()`、`resume()`。JSON 的持久化审批 ID 使用 `reply_permission()`；问题和规划回复使用 `reply_question()`。入口不解释数字选项、不翻译批准含义、不读取规划元数据。
+- 模型切换调用 `switch_model()`，认证变化后调用 `reload_model()`。连接更换、执行引用同步和上下文失效在同一个串行操作中完成；旧连接关闭失败也不会恢复已经关闭的对象。没有全局 `runtime_manager`。
+- 历史变化调用 `restore_session()`、`fork_session()`。成功后交互身份立即更新，草稿即使收不到展示事件也会失效；失败的恢复或只读历史查询不影响草稿。派生会话不继承当前会话的临时授权。
+- 工具栏读取不等待运行锁的 `status()`；JSON 读取 `snapshot()`。`finish_invocation()` 先清理本次调用的后台进程，再生成最终快照，保证退出报告包含最终进程状态。
+- 后台命令属于宿主进程，在同一进程内跨 fork/restore 可见；退出时停止，句柄不跨进程恢复。命令证据仍绑定启动时的报告。
 
-恢复或派生历史成功后，runner 立即更新报告引用，清除上下文估算、结果缩减缓存、文件结果缓存和模型 continuation，并通知终端使旧草稿绑定失效；列出历史或无效修订不触发这些操作。派生会话使用新的会话授权集合，恢复同一会话保留本会话授权。文件内容快照仍可用于恢复后的分页及编辑核对。
+终端和 JSON 不再访问业务会话的 `.core`、`.agent` 或 `.runner`，也不创建运行中的模型管理器。终端启动处负责装配；磁盘会话列表及检查可以直接读取 Penhin 的持久化接口。业务模块不导入终端。
 
-## 独立边界
+## 增加或修改功能
 
-- `auth.py`：宿主凭据位置与存储后端策略，供模型运行时、终端和 JSON 入口共用。
-- `runtime/enhancements.py`：活跃扩展实例；`infrastructure/modules.py`：环境安装；`cli/modules.py`：用户交互。这三个生命周期分别维护。
-- `agent/report.py`：当前任务的文件基线、命令、用量与输出证据，不成为执行恢复的权威。
-- `tools/workspace.py`：运行隔离状态、缓存容器、共享的工作区遍历及 Git 信息；文件缓存失效规则由 `files.py` 维护。缓存命中返回完整的限长结果及快照证据，不根据文件未变化来假设原文仍在模型上下文中。
-- `tools/outputs.py`：输出截断、脱敏流存储与分页，供文件、shell 和 runner 共用。
-- `cli/audio.py` 隔离可选原生设备依赖；该模块不再持有终端对象或操作草稿、录音浮层。
-- `cli/tool_preview.py` 提供脱敏、控制字符清理及有遍历上限的预览，供终端和无界面 `core_host` 共用，避免无界面入口加载完整 UI。
-- `cli/i18n.py` 是命令与展示共用的轻量文本选择入口；`cli/outputs.py` 完整处理任务报告及证据分页，两者不访问终端私有状态。
-- 原子文件写入与配置持久化继续作为基础设施。输入队列和草稿辅助类属于终端流程内部，已并回所有者。
+| 变化 | 修改位置 | 不需要跟着修改的地方 |
+| --- | --- | --- |
+| 改 read/edit 的参数、行为、提示或预览错误 | `tools/files.py` | 通用上下文构建器、终端适配器、JSON 入口 |
+| 改 shell 自动复核、命令前缀或后台用法 | `tools/shell.py` | 终端选项映射、会话规划流程、上下文构建器 |
+| 改批准动作或显示文字 | `permissions.py` 的 `Choice` 与回复规则 | 终端和 JSON 不再各自维护数字含义及翻译表 |
+| 改规划阶段、恢复或批准后的行为 | `agent/session.py` | 不需要协调另一个 Runner 对象及其锁、会话反向引用 |
+| 改模型切换或历史恢复后的状态更新 | `agent/session.py` | 命令分派之后没有补做同步或缓存清理 |
+| 改草稿冲突、线程检查或录音交互 | `cli/ui.py` | 插件无需访问终端私有字段 |
 
-业务模块不导入 CLI。工具集合在 runner 的组装点定义，`tools/__init__.py` 不通过导入全部工具来建立隐式初始化链。规划协议与交互规则由 Session 提供，上下文模块负责将它们放入模型请求。
+内置工具模块通过 `TOOLS` 和 `USAGE_INSTRUCTIONS` 同时提供声明和使用说明。已有工具族增加工具时，在族内登记；增加全新的工具族时，在 Session 的 `TOOL_MODULES` 组装一次。原生 Penhin `Tool` 继续承担 schema、版本和指纹，不建立第二套工具描述系统。权限模块仍负责全局授权规则；新工具默认需要审批，只有明确的安全策略才增加自动授权。
+
+改变公开交互契约、引入新的终端能力或跨越多个真实业务行为，仍可能合理地修改多个模块。这里禁止的是把同一行为的私有步骤拆开，让调用方负责记住执行顺序。不要为了减少单个文件行数增加转发层、镜像状态或没有独立用途的接口。
 
 ## 内部导入迁移
 
-旧内部模块已删除，没有纯转发兼容文件。仓库内消费者和测试已迁移；直接引用这些内部 Python 路径的外部调用方按下表更新。
+本次直接删除旧内部路径，仓库内消费者、评估入口和测试已迁移：
+
+| 原调用 | 当前调用 |
+| --- | --- |
+| `AgentRunner(Session(core), model)` | `Session(core, model)`，从 `penhin_code.agent.session` 导入 |
+| `runner.session` / `session.runner` | 使用同一个编码 `Session` |
+| `runner.switch_model(manager, provider, model)` | 构造时注入 `runtime=manager`，再调用 `session.switch_model(provider, model)` |
+| 全局 `runtime_manager` | 在装配处创建 `RuntimeManager()` 并交给 Session 管理 |
+| `drive_runner(...)` | `drive_session(...)` |
+| 自行组装 JSON 状态、审批数字和规划等待状态 | `snapshot()`、`reply_permission()`、`reply_question()` |
+
+先前重构的路径迁移仍有效：
 
 | 原位置 | 当前位置 |
 | --- | --- |
@@ -59,9 +86,9 @@
 | `tools/coding.py` 的 `read`、`edit`、`Edit` | `tools/files.py` |
 | `tools/coding.py` 的 `bash` | `tools/shell.py` |
 | `tools/coding.py` 的 `Question`、`ask_user` | `agent/session.py` |
-| `tools/coding.py` 的 `CODING_TOOLS` | `agent/runner.py` |
+| `tools/coding.py` 的 `CODING_TOOLS` | `agent/session.py` |
 | `core_result(result)` | `result.to_tool_result()` |
-| `approval_rules.py`、`tools/auto_review.py` | `permissions.py` |
+| `approval_rules.py`、`tools/auto_review.py` | 授权策略在 `permissions.py`；shell 解析与复核在 `tools/shell.py` |
 | `runtime/manager.py`、`settings.py` | `runtime/models.py` |
 | `tools/builtin/files.py`、`changes.py` | `tools/files.py` |
 | `tools/builtin/shell.py` | `tools/shell.py` |
@@ -77,42 +104,19 @@
 | `cli/audio.py` 的 `BoundAudioInput` | `cli/ui.py` 的私有录音绑定器，由 `TerminalInterface.bind_audio()` 创建 |
 | `cli/audio.py` 的 `_capture_pcm16` | `cli/audio.py` 的 `capture_pcm16`，作为设备采集边界供 UI 调用 |
 
-新增或移动源码后，strict editable 开发环境需要执行 `uv pip install --no-deps -e .` 刷新静态链接；无需更新运行依赖。
 
-## 行为与验证
+源码新增或移动后，strict editable 开发环境需执行 `uv pip install --no-deps -e .` 刷新安装映射。
 
-命令名称、CLI/JSON 入口、持久化字段、工具参数和 Penhin 插件契约保持原有行为。四个内置工具的 descriptor、version 和 fingerprint 均与第二轮基线逐值一致，移动声明不使已有工具审批失效。规划批准、澄清回答和工具授权仍有独立语义。
+## 验证依据
 
-修复了一处原有恢复问题：计划批准已经保存、尚待续跑时，拒绝新任务不再提前创建新报告。新增真实持久化回归验证原报告及基线保留，继续执行不重复追加回复或执行工具；另一项验证模型已完成回复而审批状态保存失败时，重启直接恢复审批页面，无新增模型调用。
+重构前离线基线为 582 项通过。本次保持 CLI 命令、JSON 字段、持久化元数据和原生工具契约；删除的是内部双对象 API，不为它保留兼容转发层。
 
-第二轮验证：
+已使用重构前的源代码实际生成暂停会话，再由新实现续跑：bash（含已完成的副作用）、带快照的 edit、回答到一半的 ask_user、待审核计划、已批准但尚未提交模型的计划。五类均沿用原请求 ID 完成，六个内置工具的 fingerprint 逐值相同；没有重复命令、答案或批准提交。
 
-- 全量测试：468 项通过，包含上述两项新增恢复测试。
-- 跨重构恢复：用第二轮基线创建 bash、edit、ask_user 和规划的待处理会话，再用新实现及原请求 ID 继续，四类均完成；请求标识与工具指纹保持一致。
-- 构建及安装：sdist 和 wheel 构建成功，wheel 中的 40 个 Python 文件与当时源码逐字节一致，无退役模块残留。
-- 隔离安装验证：在源码目录外安装 wheel，入口、延迟导入、结果映射、可选模块目录，以及审批、拒绝、过期编辑和执行中断核对均通过。
+最终离线回归为 **593 项通过**。覆盖模型切换失败与清理失败、独立会话的连接归属、借用客户端的关闭语义、展示观察者失败时的草稿失效、工具说明变化自动进入模型请求，以及 CLI 不依赖执行内部状态的边界检查。
 
-第三轮集中终端内部实现，删除 `prompt_queue.py`、`drafts.py`，录音绑定器归入 UI。队列及输入循环保持同一所有者；草稿和录音交互不再跨文件读写终端私有状态。移除了只有赋值、没有读取的 `status_queue`，UI 不再接收队列对象。
+分批提交前的独立快照验证还发现了登录清理与终端关闭的竞态：关闭可能发生在状态检查和 UI 调度之间。清理现在忽略已关闭终端的调度拒绝，其他调度错误继续传播；新增确定性回归覆盖这两个分支。
 
-整理时修复 Ctrl-Q 恢复队列覆盖现有草稿、污染临时提问回答的问题。恢复前检查当前是否为可接收输入的普通草稿，再将排队内容与未发送草稿合并；提问、录音和等待认证期间不取走队列。
+sdist 和 wheel 构建通过；wheel 中的 39 个 Python 文件与当前源码逐字节一致，没有退役模块残留。在源码目录外新建隔离环境安装实际 wheel 后，验证了入口、延迟导入、结果映射、可选模块目录，以及无需模型的状态/核对、审批、拒绝、过期编辑与中断恢复。
 
-第三轮验证：
-
-- 基线 468 项测试通过；最终 472 项通过。新增四项真实终端交互回归先复现失败，再验证草稿保留、恢复项不执行、临时提问不串入命令，以及录音和等待认证期间队列保留。
-- 草稿、音频、队列、UI 和终端韧性相关的 99 项定向测试通过，含 UI 线程调度、身份及版本校验、取消时等待设备关闭；音频测试使用设备替身，不涉及真实麦克风。
-- sdist / wheel 构建及源码目录外的隔离安装验证通过；wheel 与当前 38 个 Python 源文件逐字节一致，无已删除模块残留。
-
-## 维护方式
-
-从要改变的行为找到上表中的所有者。该行为的声明、校验、状态与操作优先放在一起；终端只负责交互，runner 只负责执行资源和编排。私有辅助类默认与所有者放在同一文件，独立文件需要有实际共享用途、依赖隔离或独立维护理由。允许职责连贯的文件变长，避免用转发层或跨文件访问私有字段来维持表面上的拆分。
-
-本轮按以下修改场景检查边界：
-
-| 修改场景 | 应集中查看的位置 |
-| --- | --- |
-| 改变排队顺序、退出时停止消费或取回未执行输入 | `cli/main.py`：队列及 worker 都在此处 |
-| 改变草稿有效期、版本冲突或跨线程更新规则 | `cli/ui.py`：状态、检查、绑定器和线程调度都在此处 |
-| 改变录音时的输入、浮层、取消或关闭行为 | `cli/ui.py`：录音绑定器和终端状态都在此处 |
-| 改变设备选择、PCM 数据或原生设备错误处理 | `cli/audio.py`：不需要理解终端内部状态 |
-
-测试通过验证行为保持；上述场景是否需要跨文件追踪同一组内部状态，才是职责集中程度的验收依据。
+安装烟测还修正了一个基线中已有的过期断言：过期快照现在由编辑预检拒绝，原生错误为 `permission_denied`，业务原因是 `invalid_edit` / `edit_preflight`。已用重构前源码复现；新断言同时检查原因和文件内容，未放宽过期编辑保护。本次没有执行真实模型或麦克风验收。

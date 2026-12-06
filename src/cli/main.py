@@ -10,8 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Condition, Thread
 
-from penhin_code.agent.runner import AgentRunner
-from penhin_code.cli.agent_adapter import TerminalAgentAdapter, drive_runner
+from penhin_code.cli.agent_adapter import TerminalAgentAdapter, drive_session
 from penhin_code.cli.commands.router import (
     CommandRouter, LocalCommandCompleter, PluginInvocation,
     is_local_command, normalize_command_input,
@@ -22,9 +21,9 @@ from penhin_code.permissions import PERMISSION_CYCLE, normalize_permission_mode
 from penhin import AuthenticationRequired, Command, PluginRuntime
 from penhin.auth import provider_auth_ids, provider_display_name
 from penhin.capabilities import AudioInput, DraftEditor
-from penhin_code.runtime.models import runtime_manager
+from penhin_code.runtime.models import RuntimeManager
 from penhin_code.runtime.enhancements import discover_enhancements
-from penhin_code.agent.runner import CODING_TOOLS
+from penhin_code.agent.session import CODING_TOOLS
 from penhin_code.tools.workspace import Workspace, workspace_info
 from penhin_code.cli import ui
 from penhin_code.cli.i18n import tr
@@ -78,14 +77,12 @@ class _PromptQueue:
             return len(self._items)
 
 
-def _close_runtime(runner) -> list[BaseException]:
-    failures = []
-    for close in (runner.close, runtime_manager.close):
-        try:
-            close()
-        except BaseException as error:
-            failures.append(error)
-    return failures
+def _close_runtime(context) -> list[BaseException]:
+    try:
+        context.close()
+    except BaseException as error:
+        return [error]
+    return []
 
 
 def _raise_failures(failures) -> None:
@@ -256,10 +253,8 @@ def main(argv=None) -> int | None:
         return
 
     setup_logging()
-    runtime_manager.initialize(required=False)
     logger.info(workspace_summary_line())
 
-    context = _session_for_args(args)
     adapter = TerminalAgentAdapter()
     router = CommandRouter()
     capabilities = (DraftEditor, AudioInput) if audio_available() else (DraftEditor,)
@@ -267,19 +262,13 @@ def main(argv=None) -> int | None:
         supported_capabilities=() if args.once else capabilities,
         contribution_handlers={Command: router},
     )
-    runner = AgentRunner(
-        context,
-        runtime_manager.current() if runtime_manager.available() else None,
-        on_event=adapter.emit,
-        workspace=Workspace(workspace_path),
-        plugins=plugins,
-    )
+    context = _session_for_args(args, plugins=plugins, on_event=adapter.emit)
 
     def activate_plugins():
         for name in args.enable:
-            runner.enable_capability(name)
+            context.enable_capability(name)
         for reference in args.plugin:
-            runner.activate_plugin(reference)
+            context.activate_plugin(reference)
 
     command_completer = LocalCommandCompleter(router, context)
     if args.once:
@@ -289,24 +278,24 @@ def main(argv=None) -> int | None:
             prompt = " ".join(args.once)
             print_user_message(prompt)
             if is_local_command(prompt):
-                runner.control(lambda: router.dispatch(prompt, context))
+                context.control(lambda: router.dispatch(prompt, context))
             else:
-                runner.control(lambda: drive_runner(runner, prompt, adapter=adapter))
+                context.control(lambda: drive_session(context, prompt, adapter=adapter))
         except BaseException as error:
             failures.append(error)
         finally:
             running_background = any(
                 task["state"] == "running"
-                for task in runner.workspace.processes.tasks()
+                for task in context.background_tasks()
             )
-            shutdown_failures = _close_runtime(runner)
+            shutdown_failures = _close_runtime(context)
             failures.extend(shutdown_failures)
             if running_background and not shutdown_failures:
                 ui.print_info(tr("Background commands stopped on exit.", "退出前已停止后台命令。"))
         _raise_failures(failures)
         return
-    workspace = runner.control(workspace_info)
-    provider = runtime_manager.configured_provider()
+    workspace = context.control(workspace_info)
+    provider = context.status().provider
     api_label = (
         provider_display_name(provider) if provider in provider_auth_ids()
         else provider or tr("Not configured", "未配置")
@@ -328,15 +317,15 @@ def main(argv=None) -> int | None:
                     )
                     continue
                 if is_local_command(prompt):
-                    runner.control(lambda: router.dispatch(prompt, context))
+                    context.control(lambda: router.dispatch(prompt, context))
                     continue
-                skill = runner.control(lambda: router.skill_prompt(prompt, context))
+                skill = context.control(lambda: router.skill_prompt(prompt, context))
                 if skill is not None:
                     if not skill.ok:
                         print_error(skill.error or skill.message)
                         continue
                     prompt = skill.message
-                drive_runner(runner, prompt, adapter=adapter)
+                drive_session(context, prompt, adapter=adapter)
             except asyncio.CancelledError:
                 ui.print_info(tr("Operation cancelled.", "操作已取消。"))
             except AuthenticationRequired as error:
@@ -350,14 +339,14 @@ def main(argv=None) -> int | None:
         try:
             if args.resume:
                 try:
-                    drive_runner(runner, adapter=adapter)
+                    drive_session(context, adapter=adapter)
                 except Exception as error:
                     print_error(str(error))
             process_prompts()
         except BaseException as error:
             worker_failures.append(error)
         finally:
-            worker_failures.extend(_close_runtime(runner))
+            worker_failures.extend(_close_runtime(context))
 
     terminal = None
 
@@ -368,7 +357,7 @@ def main(argv=None) -> int | None:
             return
         parts = normalize_command_input(user_input).split()
         if parts and parts[0] == "/module" and (
-            runner.busy or pending.size
+            context.busy or pending.size
         ):
             print_error(tr(
                 "An operation is running; cancel and wait for cleanup before managing modules.",
@@ -393,7 +382,7 @@ def main(argv=None) -> int | None:
         pending.submit(queued)
 
     def cycle_permission() -> None:
-        current = get_permission_mode()
+        current = context.status().permission_mode
         next_mode = (
             PERMISSION_CYCLE[
                 (PERMISSION_CYCLE.index(current) + 1) % len(PERMISSION_CYCLE)
@@ -405,7 +394,7 @@ def main(argv=None) -> int | None:
 
     terminal = ui.TerminalInterface(
         submit_input, completer=command_completer, cycle_permission=cycle_permission,
-        cancel_run=runner.cancel,
+        cancel_run=context.cancel,
     )
     ui.restore_queued_prompts = lambda: [
         item.invocation.text if isinstance(item, _QueuedPluginCommand) else item
@@ -425,13 +414,11 @@ def main(argv=None) -> int | None:
             ui.deactivate_terminal()
         except BaseException as close_error:
             failures.append(close_error)
-        _raise_failures([*failures, *_close_runtime(runner)])
+        _raise_failures([*failures, *_close_runtime(context)])
     print_welcome(
         version=get_version(),
         api=api_label,
-        model=runtime_manager.current().model
-        if runtime_manager.available()
-        else tr("not configured", "未配置"),
+        model=context.status().model,
         workspace=str(workspace.get("cwd", ".")),
     )
     worker = Thread(target=run_pending_prompts, name="penhin-agent", daemon=True)
@@ -446,7 +433,7 @@ def main(argv=None) -> int | None:
         except BaseException as error:
             failures.append(error)
         pending.close()
-        runner.cancel(closing=True)
+        context.cancel(closing=True)
         if worker.ident is not None:
             worker.join()
         ui.restore_queued_prompts = None
@@ -455,7 +442,7 @@ def main(argv=None) -> int | None:
         except BaseException as error:
             failures.append(error)
         if not worker.is_alive():
-            failures.extend(_close_runtime(runner))
+            failures.extend(_close_runtime(context))
     _raise_failures([*failures, *worker_failures])
 
 
@@ -513,7 +500,7 @@ def print_session_inspect(
     )
 
 
-def _session_for_args(args):
+def _session_for_args(args, *, plugins=None, on_event=None):
     try:
         core = open_session(args.workspace, args.resume, args.state_dir)
     except (KeyError, ValueError) as error:
@@ -523,7 +510,16 @@ def _session_for_args(args):
         normalize_permission_mode(mode)
     except ValueError:
         mode = "default"
-    return Session(core, permission_mode=mode)
+    manager = RuntimeManager()
+    try:
+        manager.initialize(required=False)
+        return Session(
+            core, permission_mode=mode, runtime=manager,
+            plugins=plugins, on_event=on_event, workspace=Workspace(args.workspace),
+        )
+    except BaseException:
+        manager.close()
+        raise
 
 
 if __name__ == "__main__":

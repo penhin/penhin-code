@@ -110,11 +110,10 @@ def test_once_stops_background_work_and_tells_the_user(
         call("bash", {"command": SLEEP, "run_in_background": True}),
         text("started"), mode="full-access",
     )
-    monkeypatch.setattr(main.runtime_manager, "initialize", lambda **_: None)
-    monkeypatch.setattr(main.runtime_manager, "available", lambda: False)
-    monkeypatch.setattr(main.runtime_manager, "close", lambda: None)
-    monkeypatch.setattr(main, "_session_for_args", lambda _: runner.session)
-    monkeypatch.setattr(main, "AgentRunner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr(main.RuntimeManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main.RuntimeManager, "available", lambda _self: False)
+    monkeypatch.setattr(main.RuntimeManager, "close", lambda _self: None)
+    monkeypatch.setattr(main, "_session_for_args", lambda _, **kwargs: runner)
     notices = []
     monkeypatch.setattr(main.ui, "print_info", notices.append)
 

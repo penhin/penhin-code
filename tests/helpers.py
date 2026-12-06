@@ -35,3 +35,11 @@ class Provider:
             if block["type"] == "text":
                 callback(block["text"])
         return response
+
+
+def display_session(provider="deepseek", model="deepseek-v4-flash", window=200_000):
+    from penhin import ModelClient, Session as CoreSession
+    from penhin_code.agent.session import Session
+
+    client = ModelClient(Provider(), model, provider_id=provider, context_window=window)
+    return Session(CoreSession(), client)

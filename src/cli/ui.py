@@ -11,7 +11,7 @@ from typing import Callable, TypeVar
 
 from penhin.capabilities import AudioClip, CapabilityUnavailable, DraftChanged, DraftSnapshot, InvocationExpired
 from penhin.commands import InvocationScope
-from penhin.auth import provider_display_name
+from penhin.auth import provider_auth_ids, provider_display_name
 from penhin_code.cli.audio import capture_pcm16
 from penhin_code.cli.i18n import tr
 
@@ -377,24 +377,11 @@ def _status_line(width: int | None = None) -> str:
     width = max(0, get_terminal_size((100, 24)).columns - 4 if width is None else width)
     if status_context is None:
         return _clip_terminal_width(cli_status_line(), width)
-    from penhin.context.tokens import estimate_message_tokens
-    usage = getattr(getattr(status_context, "runner", None), "context_usage", {})
-    used = usage.get("estimated_input_tokens")
-    if used is None:
-        used = sum(estimate_message_tokens(message) for message in status_context.messages)
-    from penhin_code.infrastructure.config import get_permission_mode
-    from penhin.auth.models import AuthenticationRequired
-    from penhin_code.runtime.models import runtime_manager
-    provider = runtime_manager.configured_provider() or "not configured"
-    model = runtime_manager.status().model or "not configured"
-    try:
-        runtime = runtime_manager.current()
-        context_window = runtime.context_window
-        provider = getattr(runtime, "provider_id", None) or provider
-        model = getattr(runtime, "model", None) or model
-    except AuthenticationRequired:
-        context_window = 128_000
-    mode = getattr(status_context, "permission_mode", None) or get_permission_mode()
+    status = status_context.status()
+    used = status.estimated_input_tokens
+    context_window = status.context_window
+    provider, model = status.provider, status.model
+    mode = status.permission_mode
     left = f"{used / context_window:.1%} · {used / 1000:.1f}k / {context_window / 1000:.0f}k"
     # Penhin does not yet have an OS-enforced command sandbox. Keep the status
     # honest until that execution boundary exists instead of exposing a UI-only toggle.
@@ -643,7 +630,7 @@ class _UiDispatcher:
 class _DraftTarget:
     identity: object
     session: object | None
-    core: object | None
+    session_identity: object | None
 
 
 class _BoundDraftEditor:
@@ -1090,13 +1077,13 @@ class TerminalInterface:
         ):
             raise CapabilityUnavailable("An ordinary editable draft is not available")
         if target.identity is not self._draft_identity or (
-            target.session is not None and target.session.core is not target.core
+            target.session is not None and target.session.interaction_identity is not target.session_identity
         ):
             raise CapabilityUnavailable("The original draft was submitted or its session changed")
 
     def capture_draft(self, session=None) -> _DraftTarget:
         def capture():
-            target = _DraftTarget(self._draft_identity, session, session.core if session else None)
+            target = _DraftTarget(self._draft_identity, session, session.interaction_identity if session else None)
             self._check_draft(target)
             return target
 
@@ -1314,7 +1301,13 @@ class TerminalInterface:
             self.app.invalidate()
 
         if not self._closed:
-            self._ui.call(clear)
+            try:
+                self._ui.call(clear)
+            except CapabilityUnavailable:
+                # Close may reject the dispatch after the check above; it has
+                # already rejected pending input and interrupted auth waits.
+                if not self._closed:
+                    raise
 
     @property
     def temporary_surface_cancelled(self) -> bool:
@@ -1616,9 +1609,8 @@ class AssistantStream:
 
     def start(self) -> None:
         if active_terminal is not None:
-            from penhin_code.runtime.models import runtime_manager
-            provider = runtime_manager.configured_provider() if runtime_manager.available() else "penhin"
-            name = provider_display_name(provider) if provider != "penhin" else "Penhin"
+            provider = status_context.status().provider if status_context is not None else "penhin"
+            name = provider_display_name(provider) if provider in provider_auth_ids() else "Penhin"
             self.terminal_stream = active_terminal.start_stream(name)
             return
         console.print()

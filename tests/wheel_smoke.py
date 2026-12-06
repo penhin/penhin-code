@@ -24,7 +24,7 @@ from pathlib import Path
 import sys
 import penhin
 import penhin_code
-from penhin_code.agent.runner import AgentRunner
+from penhin_code.agent.session import Session
 from penhin_code.result import MAX_RESULT_CHARS, Result
 
 for package in (penhin, penhin_code):
@@ -145,9 +145,14 @@ def verify_host(python: Path, root: Path, environment: dict[str, str]) -> None:
             result = invoke(workspace, *session)
         else:
             result = invoke(workspace, *reply, "--deny" if decision == "deny" else "--approve")
-        expected_text = {"deny": "permission_denied", "stale": "edit_batch_conflict"}.get(decision, "edited")
+        expected_text = {"deny": "permission_denied", "stale": "permission_denied"}.get(decision, "edited")
         expected_file = {"deny": "before", "stale": "changed externally"}.get(decision, "after")
-        assert result["status"] == "complete" and result["text"] == expected_text
+        assert result["status"] == "complete" and result["text"] == expected_text, (decision, result)
+        if decision == "stale":
+            failure = result["report"]["failures"][-1]["detail"]
+            assert failure["meta"]["code"] == "invalid_edit"
+            assert failure["meta"]["origin"] == "edit_preflight"
+            assert "Stale read snapshot" in failure["error"]
         assert document.read_text() == expected_file
         assert invoke(workspace, *session, "--status")["status"] == "complete"
     print("Installed host passed: no-model status/resolve, approval, denial, stale edits and reconciliation.")
@@ -246,12 +251,12 @@ import sys
 from importlib.metadata import version
 from penhin import PluginRuntime
 from penhin_code.cli.main import main
-from penhin_code.runtime.models import runtime_manager
+from penhin_code.runtime.models import RuntimeManager
 
 def forbidden(*args, **kwargs):
     raise AssertionError("module selection must not initialize a model or activate a plugin")
 
-runtime_manager.initialize = forbidden
+RuntimeManager.initialize = forbidden
 PluginRuntime.activate = forbidden
 assert main(["modules", "list", "--json"]) == 0
 assert version("sounddevice") and version("sherpa-onnx")

@@ -1,6 +1,6 @@
 # Penhin 与 penhin-code 架构设计与实施计划
 
-源码职责归并后的文件位置见 [模块职责审计](module-responsibilities.md)。下文保留各阶段的设计基线与验收记录，源码链接指向当前实现。
+当前实现见 [模块职责与变更边界](module-responsibilities.md)。2026-12-06 已将 `AgentRunner` 与业务 `Session` 合并为一个 `Session`，并移除全局模型管理器；终端与 JSON 共用完整操作、请求和快照。下文保留先前各阶段的设计基线与验收记录，旧 Runner 名称属于历史描述，源码链接指向当前 Session。
 
 状态：阶段 A、B（第 1–11 步）的 Runtime 与插件基础验证已完成；阶段 B 的两个草稿包是契约验证样例，不计为用户功能插件交付。阶段 C（第 12 步）已有未发布实验实现，真实麦克风与原输入交互验收尚未完成。各阶段仅在证据齐备后勾选。设计基线日期：2026-11-28。
 
@@ -8,7 +8,7 @@
 
 已固定的阶段 A 接口：`ModelClient.generate_text(*, system, prompt, max_tokens=None)` 和同签名的 `agenerate_text()` 返回文本；`TextGenerationError` 区分空文本、不完整响应和意外工具调用，认证、网络与取消错误继续传播。`AuthService`、`AuthenticationRequired`、`safe_value`、`redact_text` 从根包导出；认证扩展使用 `penhin.auth`。`Agent.compact(..., cancellation=None)` 为现有手动压缩补充同一取消与排空语义。
 
-宿主连接切换采用一次构造与原子保存完整选择，再替换引用；成功切换后的旧连接关闭错误以 `RuntimeCleanupError` 单独报告，不恢复旧对象。`Result.to_tool_result()` 保持 `Result.to_json()` 的逐字符串 50,000 字符截断、JSON 校验、数据及输出引用，以原始业务错误码设置 `ToolResult.error`。CLI 与 JSON 继续共享 `AgentRunner`；只读状态与结果核对不创建模型。
+宿主连接切换采用一次构造与原子保存完整选择，再替换引用；成功切换后的旧连接关闭错误以 `RuntimeCleanupError` 单独报告，不恢复旧对象。`Result.to_tool_result()` 保持 `Result.to_json()` 的逐字符串 50,000 字符截断、JSON 校验、数据及输出引用，以原始业务错误码设置 `ToolResult.error`。CLI 与 JSON 共享宿主 `Session`；只读状态与结果核对不创建模型。
 
 目标是让 Penhin 承担可复用的 Agent Runtime 复杂度，让 penhin-code 通过少量稳定的公开接口构建编码应用，并让独立插件通过共同契约接入支持它们的宿主。共用插件机制不要求所有插件通用，也不要求项目扩展先进入 Penhin 仓库。本文同时覆盖职责划分、公开接口、包导入、状态与结果契约、插件机制以及分阶段迁移。
 
@@ -104,7 +104,7 @@ penhin-code 使用可独立安装的增强模块，默认不安装或启用可�
 | penhin-code [结果转换](../src/result.py) | 将宿主 Result 转换为原生 ToolResult | 保持单一转换位置，明确错误、截断和序列化语义 |
 | penhin `src/plugins.py` | `Plugin` 提供 tools、上下文变换、观察者和无参 startup/shutdown；Runtime 管理激活及 Agent 租约 | 增加宿主贡献、必需能力校验、注册所有权和命令调用生命周期 |
 | penhin `src/plugins.py` | `load_plugin()` 支持 entry point 和 `module:factory`；标准 CLI 调用无参工厂 | 保留发现、显式激活和工厂形式 |
-| penhin-code [runner](../src/agent/runner.py) | 组合编码策略与 Agent；还自行预估压缩阈值、捕获预算错误并继续执行 | 收敛通用执行编排；保留编码规划、展示投影、工作区和报告策略 |
+| penhin-code [Session](../src/agent/session.py) | 组合编码策略与 Agent；还自行预估压缩阈值、捕获预算错误并继续执行 | 收敛通用执行编排；保留编码规划、展示投影、工作区和报告策略 |
 | penhin-code [命令路由](../src/cli/commands/router.py) | 内置命令静态注册，处理器直接接收宿主 `Session` | 增加可撤销的插件命令注册；内部 `CommandSpec` 不直接变成插件 SDK |
 | penhin-code [终端入口](../src/cli/main.py) | 启动插件早于创建终端和路由器；终端与 Agent 工作线程分离 | 先装配扩展点，再激活插件；提供明确的跨线程能力调用 |
 | penhin-code [终端 UI](../src/cli/ui.py) | 拥有输入缓冲区、特殊输入状态及退出状态 | 实现绑定具体草稿的 `DraftEditor`，处理冲突和迟到结果 |
@@ -132,7 +132,7 @@ Penhin 不依赖 `penhin_code`。其最小嵌入示例应只用 Penhin、自定�
 
 编码工具和工作区约束、项目指令、规划与澄清流程、审批规则、模型选择偏好、配置与凭据路径、终端交互、CLI/JSON 格式以及编码报告都属于宿主。它们可以调用内核能力，但不因使用了模型或会话就整体搬入内核。
 
-`AgentRunner` 应保留为编码应用的编排 Module：组合这些业务策略，调用 Penhin 的公开运行接口，再把结果交给终端或 JSON Adapter。`core_host.py` 是同一编码应用的 JSON 入口，不是 Penhin 内核的实现文件；它依赖 `penhin_code` 是合理的。
+当前编码应用的编排与状态所有权统一在 `Session`：组合这些业务策略，调用 Penhin 的公开运行接口，再把结果交给终端或 JSON Adapter。`core_host.py` 是同一编码应用的 JSON 入口，不是 Penhin 内核的实现文件；它依赖 `penhin_code` 是合理的。
 
 决定是否迁移一段代码时，检查它是否需要知道“编码、项目文件、规划选项、终端”等应用概念。需要这些概念的逻辑留在宿主；每个嵌入方都必须重复、且只依赖模型与会话语义的逻辑优先收进 Penhin。已经存在的底层能力先复用，不再实现一次。
 
@@ -239,7 +239,7 @@ Agent 借用客户端；创建连接的宿主拥有者负责关闭。独立文�
 
 ### 6.1 优先复用已有上下文能力
 
-Penhin 已有 `Agent(auto_compaction=...)`、`AutoCompaction`、`Compactor`、最终请求预算和压缩事件。[runner.py](../src/agent/runner.py) 仍在 `_auto_compact()` 预估阈值，并通过 `_with_budget_recovery()` 捕获上下文预算错误、压缩后继续执行。阶段 A 以此为具体迁移切口。
+Penhin 已有 `Agent(auto_compaction=...)`、`AutoCompaction`、`Compactor`、最终请求预算和压缩事件。[session.py](../src/agent/session.py) 仍在 `_auto_compact()` 预估阈值，并通过 `_with_budget_recovery()` 捕获上下文预算错误、压缩后继续执行。阶段 A 以此为具体迁移切口。
 
 宿主在组合 Agent 时提供压缩策略、摘要提示和必要的内容投影；Penhin 在最终请求准备过程中检查预算、选择压缩时机、验证并提交候选，然后继续已提交的运行。普通请求和审批恢复都走同一执行链，避免宿主另写重试循环。
 
@@ -624,7 +624,7 @@ Esc 走即时取消路径，取消当前 Agent 或插件命令；不能将取消
 
 ### 第四步 使用原生上下文执行链简化 runner
 
-**仓库与位置**：penhin 的 Agent、请求准备、压缩及相关测试；penhin-code 的 [runner.py](../src/agent/runner.py)、[test_compact.py](../tests/test_compact.py)、runner 和 JSON 入口测试。
+**仓库与位置**：penhin 的 Agent、请求准备、压缩及相关测试；penhin-code 的 [session.py](../src/agent/session.py)、[test_compact.py](../tests/test_compact.py)、runner 和 JSON 入口测试。
 
 **工作**：按第 6 节配置已有 `AutoCompaction` 和公开 Compactor；保留宿主过滤、提示和报告投影，逐步移除重复的预检及预算异常恢复循环。如果遇到不能由现有接口表达的通用行为，先在内核现有链路补齐并验证，再删除宿主旧路径。
 
@@ -656,7 +656,7 @@ Esc 走即时取消路径，取消当前 Agent 或插件命令；不能将取消
 
 ### 第八步 在 penhin-code 接入动态命令
 
-**仓库与位置**：[router.py](../src/cli/commands/router.py)、[modules.py](../src/cli/modules.py)、[runner.py](../src/agent/runner.py)、[main.py](../src/cli/main.py)、命令及 runner 测试。
+**仓库与位置**：[router.py](../src/cli/commands/router.py)、[modules.py](../src/cli/modules.py)、[session.py](../src/agent/session.py)、[main.py](../src/cli/main.py)、命令及 runner 测试。
 
 **工作**：新增一次性的命令注册处理器，维护命名空间和注册快照；将插件命令送入 Runtime 入口；帮助、补全和停用同步更新；支持即时取消和明确的忙碌诊断；调整装配及激活顺序。
 
@@ -664,7 +664,7 @@ Esc 走即时取消路径，取消当前 Agent 或插件命令；不能将取消
 
 ### 第九步 实现输入框能力与线程桥
 
-**仓库与位置**：[ui.py](../src/cli/ui.py)、[main.py](../src/cli/main.py)、[runner.py](../src/agent/runner.py)、[core_host.py](../src/core_host.py)、终端及入口测试。
+**仓库与位置**：[ui.py](../src/cli/ui.py)、[main.py](../src/cli/main.py)、[session.py](../src/agent/session.py)、[core_host.py](../src/core_host.py)、终端及入口测试。
 
 **工作**：定义普通草稿身份和 revision，提供 UI 线程上的快照与条件替换；把目标绑定到调用有效期；实现取消、特殊输入、会话切换和退出时的失效；确保等待 UI 的操作能够退出。对交互 CLI、`--once` 和 JSON 入口分别声明能力。
 

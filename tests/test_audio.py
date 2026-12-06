@@ -127,7 +127,7 @@ def test_enter_finishes_recording_without_submitting_and_preserves_edits(tmp_pat
             await until(lambda: terminal.composer.text == "user draft")
         pipe.send_text("\r")
         await until(completed.is_set)
-        await until(lambda: not ui.status_context.runner.busy)
+        await until(lambda: not ui.status_context.busy)
         assert terminal._recording_stop is None
         if edit_during_recording:
             assert terminal.composer.text == "user draft"
@@ -167,11 +167,11 @@ def test_escape_drains_native_close_before_command_lease_ends(tmp_path, monkeypa
         await until(device.started.is_set)
         pipe.send_text("\x1b")
         await asyncio.wait_for(until(device.closing.is_set), 0.25)
-        assert ui.status_context.runner.busy and ui.status_context.runner.plugins.busy
+        assert ui.status_context.busy and ui.status_context.plugins.busy
         assert not cancelled.is_set()
         release.set()
         await until(cancelled.is_set)
-        await until(lambda: not ui.status_context.runner.busy)
+        await until(lambda: not ui.status_context.busy)
         assert terminal.composer.text == "" and terminal._recording_stop is None
         pipe.send_text("/audio:again \r")
         await until(next_ran.is_set)

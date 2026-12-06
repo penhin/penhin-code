@@ -1,19 +1,41 @@
-"""Durable coding conversations: planning, questions, replies and core sessions."""
+"""The running coding conversation: execution, interaction and resource ownership.
+
+All entry points use Session operations. Penhin owns durable execution; this
+module owns the coding workflow and every state change that must accompany it.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Annotated, Literal, TypedDict
+from threading import Event, RLock
+from typing import Annotated, Literal, TYPE_CHECKING, TypedDict
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
-from penhin import FileSessionStore, RunResult, Session as CoreSession, ToolInput, ToolResult, ToolWait, tool
+from penhin import (
+    Agent, AuthenticationRequired, AutoCompaction, CancellationToken, Context,
+    FileSessionStore, ModelClient, PluginRuntime, ResourceBudget, RunResult,
+    Session as CoreSession, Tool, ToolInput, ToolResult, ToolWait, load_plugin,
+    redact_text, tool,
+)
 from pydantic import Field, model_validator
 
-from penhin_code.permissions import ApprovalFlow, normalize_permission_mode
+from penhin_code.agent.context import create_compactor, prepare_context
+from penhin_code.agent.report import CodingReport
+from penhin_code.permissions import ApprovalAction, ApprovalFlow, normalize_permission_mode
+from penhin_code.interaction import Choice, InputRequest
 from penhin_code.result import Result
+from penhin_code.runtime.enhancements import EnhancementManager
+from penhin_code.tools import files, shell
+from penhin_code.tools.outputs import bound_text
+from penhin_code.tools.workspace import Workspace, using_workspace
+
+if TYPE_CHECKING:
+    from penhin_code.runtime.models import RuntimeManager
 
 
 class PlanningQuestion(TypedDict):
@@ -42,11 +64,6 @@ def valid_plan_input(questions: object, content: object) -> bool:
 
 PROTOCOL = (
     'Planning mode was explicitly enabled by the user through the CLI. '
-    'Use read(path=".") to discover workspace files, read(path=".", pattern="**/*.py") to filter filenames, '
-    'or read(path="src", query="literal text") to search contents without shell commands. '
-    'Directory listings are live views: follow next_offset with the same path/pattern. '
-    'Search matches include paths and line numbers; narrow query or path when truncated. '
-    'Then read individual files for stable snapshot evidence. '
     'For each non-tool response, output ONLY one JSON object '
     '(no Markdown fences or surrounding prose): '
     '{"questions":[{"question":"...","options":["...","...","..."]}]} '
@@ -113,13 +130,6 @@ TASK_WORKFLOW_SECTION = (
     "- When planning mode is active, follow the host planning response protocol. Answers clarify requirements; only final user approval allows implementation.\n"
     "- Once the host records final approval, implement immediately under ordinary tool permissions. Do not repeat approval.\n"
     "- Simple explicit edits may proceed directly without planning.\n"
-    "- Use edit(edits=[...], creates=[...]) to group related file changes into one diff. creates is only for new paths; existing files need exact replacements and current read snapshots. Use bash for command-line workflows and verification.\n"
-    "- Verify the requested behavior before claiming completion: test a representative case and a boundary or counterexample that could invalidate the result. For data transformations, preserve the requested order of operations, reconcile counts/totals with source records, and state what the checks actually cover.\n"
-    "- Final replies should lead with the outcome, affected files, checks actually run and any remaining blocker. Keep simple outcomes brief; raw commands and logs are already retained by the host. Do not equate a finished turn or an exit code with the user's task being achieved.\n"
-    "- Use bash(run_in_background=true) for development servers or other long-running commands. A returned running task is not proof that a service is ready; check its logs and make a real request before relying on it.\n"
-    "- Use task_output(task_id=...) to inspect or briefly wait for a background command; omit task_id to list commands in this host. Use task_stop(task_id=...) to stop a command when it is no longer needed.\n"
-    "- Background commands belong to the current host process and remain discoverable across conversation forks and restores. They are stopped when the host exits, including --once and JSON invocations; task IDs cannot be resumed after restarting the host.\n"
-    "- For truncated results, read the output: reference using its next_offset. Outputs are retained locally, up to the stated storage limit.\n"
     "- Automatic context compaction and the user's /compact command remain available."
 )
 
@@ -145,20 +155,87 @@ def ask_user(questions: Annotated[list[Question], Field(min_length=1)]) -> ToolW
     )
 
 
+PLAN_CHOICES = (
+    Choice("1", "实施计划", "plan.implement", en="Implement plan"),
+    Choice("2", "计划有问题", "plan.revise", en="Revise plan"),
+)
+
+
 @dataclass(frozen=True)
-class InputRequest:
-    id: str
-    kind: str
-    message: str
-    options: tuple[tuple[str, str], ...] = ()
+class ToolCall:
+    tool_name: str
+    tool_input: dict
+    tool_use_id: str
+
+
+@dataclass(frozen=True)
+class SessionStatus:
+    session_id: str
+    revision: int
+    name: str
+    status: str
+    provider: str
+    model: str
+    thinking_level: str | None
+    permission_mode: str
+    context_window: int
+    estimated_input_tokens: int
+    has_messages: bool
+
+
+TOOL_MODULES = (files, shell)
+CODING_TOOLS = tuple(item for module in TOOL_MODULES for item in module.TOOLS) + (ask_user,)
 
 
 class Session:
-    def __init__(self, core: CoreSession, *, permission_mode: str = "default"):
+    def __init__(
+        self,
+        core: CoreSession,
+        model: ModelClient | None = None,
+        *,
+        permission_mode: str = "default",
+        runtime: RuntimeManager | None = None,
+        plugins=None,
+        on_event=None,
+        workspace: Workspace | None = None,
+    ):
+        if runtime is not None and model is not None:
+            raise ValueError("Supply an owned runtime or a borrowed model, not both")
         self.core = core
         self.permission_mode = normalize_permission_mode(permission_mode).value
         self.approval = ApprovalFlow()
-        self.runner = None
+        self._runtime = runtime
+        self.interaction_identity = object()
+        if runtime is not None:
+            model = runtime.current() if runtime.available() else None
+        self.workspace = workspace or Workspace(Path(core.state.metadata.get("workspace", Path.cwd())))
+        self.plugins = plugins if plugins is not None else PluginRuntime()
+        self.enhancements = EnhancementManager(self.plugins)
+        self.on_event = on_event or (lambda *_args, **_kwargs: None)
+        self._loop = asyncio.Runner()
+        self._lock = RLock()
+        self._closed = False
+        self._closing = Event()
+        self._busy = Event()
+        self._control_depth = 0
+        self._streamed = False
+        self.cancellation = CancellationToken()
+        self._report_id = None
+        self._reports = WeakValueDictionary()
+        self._sync_report()
+        self.context_usage = {}
+        self._reduced_results = {}
+        self.workspace.on_output = lambda **data: self._notify("tool_output", **data)
+        self.agent = Agent(
+            model,
+            tools=CODING_TOOLS,
+            plugins=self.plugins,
+            permission=self._permission,
+            transform_context=self._context,
+            observe=self._observe,
+            reduce_tool_result=self._reduce_result,
+            auto_compaction=AutoCompaction(self._compactor()),
+        )
 
     @property
     def messages(self):
@@ -202,19 +279,127 @@ class Session:
     def force_snip_turns(self, selectors):
         from .context import select_snipped_turns
 
-        if not self.core.inspect().can_accept_query or self.planning.awaiting:
-            raise ValueError("Finish the pending interaction before snipping")
-        state = self.core.state
-        hidden, count = select_snipped_turns(
-            state.messages, state.metadata, selectors
-        )
-        self.update_metadata(snipped_turns=hidden, snipped_generation=uuid4().hex)
-        return count
+        def snip():
+            if not self.can_start_task:
+                raise ValueError("Finish the pending interaction before snipping")
+            state = self.core.state
+            hidden, count = select_snipped_turns(
+                state.messages, state.metadata, selectors
+            )
+            self.update_metadata(snipped_turns=hidden, snipped_generation=uuid4().hex)
+            return count
+
+        return self.control(snip)
 
     def start_planning(self) -> None:
-        if not self.core.inspect().can_accept_query or self.planning.awaiting:
-            raise ValueError("Finish the pending interaction before entering planning mode")
-        self.save_planning(PlanningState(active=True))
+        def start():
+            if not self.can_start_task:
+                raise ValueError("Finish the pending interaction before entering planning mode")
+            self.save_planning(PlanningState(active=True))
+        self.control(start)
+
+    @staticmethod
+    def workflow_instructions() -> str:
+        return TASK_WORKFLOW_SECTION
+
+    @staticmethod
+    def tool_instructions() -> str:
+        return "\n".join(module.USAGE_INSTRUCTIONS for module in TOOL_MODULES)
+
+    @property
+    def unfinished(self) -> bool:
+        return not self.core.inspect().can_accept_query or bool(
+            self.core.state.metadata.get("planning_submission")
+        )
+
+    def set_permission_mode(self, mode: str, *, persist: bool = True) -> None:
+        def change():
+            from penhin_code.infrastructure.config import set_permission_mode
+            normalized = normalize_permission_mode(mode).value
+            if persist:
+                set_permission_mode(normalized)
+            self.permission_mode = normalized
+            self.approval = ApprovalFlow()
+        self.control(change)
+
+    def history(self) -> dict:
+        return self.control(lambda: {
+            "session": self.core.id, "revision": self.revision,
+            "history": self.core.store.history(self.core.id),
+        })
+
+    def rename(self, name: str) -> None:
+        self.control(lambda: self.update_metadata(name=name))
+
+    def status(self) -> SessionStatus:
+        """A display snapshot; safe to read while a model call holds the run lock."""
+        from penhin.context.tokens import estimate_message_tokens
+        from penhin_code.runtime.models import configured_provider, configured_model
+
+        model = self.model
+        provider = (model.provider_id if model else None) or (
+            self._runtime.configured_provider() if self._runtime else configured_provider()
+        )
+        state = self.core.state
+        used = self.context_usage.get("estimated_input_tokens")
+        if used is None:
+            used = sum(estimate_message_tokens(m) for m in self.project_snips(state.messages, state.metadata))
+        view = self.core.inspect()
+        waiting = view.waiting is not None or state.metadata.get("planning", {}).get("awaiting")
+        return SessionStatus(
+            self.core.id, self.revision, state.metadata.get("name", ""),
+            "waiting" if waiting else view.status, provider or "not configured",
+            model.model if model else configured_model(provider) or "not configured",
+            model.thinking_level if model else None, self.permission_mode,
+            model.context_window if model else 128_000,
+            used, bool(state.messages),
+        )
+
+    def snapshot(self, result: RunResult | None = None) -> dict:
+        """Export the complete coding state without exposing storage interpretation."""
+        def inspect():
+            view = self.core.inspect()
+            request = self.input_request
+            return {
+                "session": view.session_id, "revision": view.revision,
+                "status": "waiting" if request else result.status if result else view.status,
+                "text": result.text if result else "",
+                "waiting": view.waiting.model_dump(mode="json") if view.waiting else None,
+                "executing": view.interrupted_call_id,
+                "report": self.report.summary(), "recovery": self.recovery_info(),
+                "context": dict(self.context_usage),
+                "request": request.to_dict() if request else None,
+            }
+        return self.control(inspect)
+
+    def reply_permission(self, request_id: str, *, approved: bool) -> RunResult:
+        """Answer the durable permission ID used by the JSON protocol."""
+        def reply():
+            wait = self.core.inspect().waiting
+            request = self.input_request
+            if wait is None or wait.id != request_id or wait.kind != "permission" or request is None:
+                raise ValueError("reply does not match a pending permission request")
+            action = ApprovalAction.ALLOW_ONCE if approved else ApprovalAction.REJECT
+            return self.resume(request.id, action.value)
+        return self.control(reply)
+
+    def reply_question(self, request_id: str, answer: str) -> RunResult:
+        def reply():
+            request = self.input_request
+            if request is None or request.id != request_id or request.kind == "tool_approval":
+                raise ValueError("reply does not match a pending host question")
+            return self.resume(request.id, answer)
+        return self.control(reply)
+
+    def finish_invocation(self, result: RunResult | None = None) -> dict:
+        """Settle invocation-owned commands before constructing a final JSON response."""
+        def finish():
+            self.workspace.close()
+            return self.snapshot(result)
+        return self.control(finish)
+
+    def background_tasks(self) -> list[dict]:
+        return self.workspace.processes.tasks()
 
     def save_planning(self, state: PlanningState) -> None:
         values = {"planning": asdict(state)}
@@ -325,11 +510,11 @@ class Session:
             message = question["question"]
             if kind == "question":
                 options = tuple(
-                    (str(i), label) for i, label in enumerate(question["options"], 1)
-                ) + ((str(len(question["options"]) + 1), "其它"),)
+                    Choice(str(i), label) for i, label in enumerate(question["options"], 1)
+                ) + (Choice(str(len(question["options"]) + 1), "其它", "question.other", en="Other"),)
         elif state.awaiting == "approval":
             kind, message = "plan_review", state.content
-            options = (("1", "实施计划"), ("2", "计划有问题"))
+            options = PLAN_CHOICES
         elif state.awaiting == "feedback":
             kind = "text"
         elif wait:
@@ -340,9 +525,7 @@ class Session:
                 kind, message = "text", json.dumps(wait.payload, ensure_ascii=False, indent=2)
         if not kind:
             return None
-        identity = (self.core.id, self.revision, kind, message, options)
-        request_id = hashlib.sha256(repr(identity).encode()).hexdigest()[:24]
-        return InputRequest(request_id, kind, message, options)
+        return InputRequest.create(self.core.id, self.revision, kind, message, options)
 
     @property
     def can_start_task(self) -> bool:
@@ -397,7 +580,16 @@ class Session:
         if retained != hidden:
             self.update_metadata(snipped_turns=retained)
 
-    async def run(self, agent, query=None, *, cancellation, new_turn=True) -> RunResult:
+    def _after_run(self, result) -> RunResult:
+        self.clear_stale_snips()
+        if result.status == "complete" and self.planning.active:
+            outcome = self.handle_planning_response([{"type": "text", "text": result.text}])
+            if not outcome.ok:
+                raise ValueError(outcome.error or outcome.message)
+            return RunResult("waiting", result.text)
+        return result
+
+    async def _advance(self, query=None, *, new_turn=True) -> RunResult:
         """Continue the durable dialogue without replaying an already accepted reply."""
         if self.input_request:
             return RunResult("waiting", waiting=self.core.inspect().waiting)
@@ -405,8 +597,8 @@ class Session:
         if self._answered_clarification(wait):
             if query is not None:
                 raise ValueError("Continue the pending clarification before adding a new query")
-            result = await agent.resume(
-                self.core, wait.id, self._clarification_result(), cancellation=cancellation,
+            result = await self.agent.resume(
+                self.core, wait.id, self._clarification_result(), cancellation=self.cancellation,
             )
             return self._after_run(result)
         submission = self.core.state.metadata.get("planning_submission")
@@ -419,25 +611,16 @@ class Session:
         if new_turn and query is not None and self.planning.approved:
             self.save_planning(PlanningState())
         try:
-            result = await agent.run(self.core, query, cancellation=cancellation)
+            result = await self.agent.run(self.core, query, cancellation=self.cancellation)
         finally:
             self._clear_submitted_planning()
         return self._after_run(result)
 
-    def _after_run(self, result) -> RunResult:
-        self.clear_stale_snips()
-        if result.status == "complete" and self.planning.active:
-            outcome = self.handle_planning_response([{"type": "text", "text": result.text}])
-            if not outcome.ok:
-                raise ValueError(outcome.error or outcome.message)
-            return RunResult("waiting", result.text)
-        return result
-
-    async def resume(self, agent, reply, *, tools, cancellation) -> RunResult:
+    async def _answer(self, reply) -> RunResult:
         """Apply a validated reply and perform its next durable conversation step."""
         wait = self.core.inspect().waiting
         if wait is not None and wait.kind == "permission":
-            answer = self.approval.answer(wait.payload, reply, tools)
+            answer = self.approval.answer(wait.payload, reply, self.tools)
         elif wait is not None:
             if isinstance(wait.payload, dict) and wait.payload.get("kind") == "ask_user":
                 self.accept_clarification_reply(reply)
@@ -450,9 +633,406 @@ class Session:
             self.accept_planning_reply(reply)
             if self.planning.awaiting:
                 return RunResult("waiting")
-            return await self.run(agent, cancellation=cancellation, new_turn=False)
-        result = await agent.resume(self.core, wait.id, answer, cancellation=cancellation)
+            return await self._advance(new_turn=False)
+        result = await self.agent.resume(self.core, wait.id, answer, cancellation=self.cancellation)
         return self._after_run(result)
+
+    @property
+    def model(self) -> ModelClient | None:
+        return self.agent.model
+
+    def _sync_model(self) -> None:
+        manager = self._runtime
+        model = manager.current() if manager.available() else None
+        if self.model is not model:
+            self.agent.model = model
+            self.context_usage.clear()
+
+    def _require_runtime(self) -> RuntimeManager:
+        if self._runtime is None:
+            raise RuntimeError("This session uses a borrowed model; model selection is owned by its caller")
+        return self._runtime
+
+    def switch_model(
+        self, provider: str, model: str, *,
+        thinking_level: str | None = None, persist: bool = True,
+    ) -> None:
+        """Switch the owned connection and execution reference as one operation."""
+        def switch():
+            manager = self._require_runtime()
+            try:
+                manager.switch_provider(
+                    provider, model, thinking_level=thinking_level, persist=persist,
+                )
+            finally:
+                # Cleanup can fail after the new connection has become active.
+                self._sync_model()
+
+        return self.control(switch)
+
+    def reload_model(self) -> None:
+        """Refresh credentials without leaving a closed client in the agent."""
+        def reload():
+            manager = self._require_runtime()
+            try:
+                manager.close()
+                manager.initialize(required=False)
+            finally:
+                self._sync_model()
+
+        return self.control(reload)
+
+    def restore_session(self, revision: int) -> None:
+        def restore():
+            self.core.restore(revision)
+            self._session_changed()
+
+        self.control(restore)
+
+    def fork_session(self, revision: int | None = None) -> str:
+        def fork():
+            self.core = self.core.fork(revision)
+            self.approval = ApprovalFlow()
+            self._session_changed()
+            return self.core.id
+
+        return self.control(fork)
+
+    def _session_changed(self) -> None:
+        self.interaction_identity = object()
+        self.workspace.cache.clear()
+        self.context_usage.clear()
+        self._reduced_results.clear()
+        if self.model is not None:
+            self.model.continuation = None
+        self._sync_report()
+        self._notify("session_changed")
+
+    @property
+    def tools(self) -> tuple[Tool, ...]:
+        return (*self.agent.tools, *self.plugins.catalog().values())
+
+    def _permission(self, item, arguments, _context):
+        return self.approval.permission(
+            item, arguments,
+            mode=self.permission_mode,
+            planning_active=self.planning.active,
+            runtime=self.model,
+            workspace=self.workspace,
+        )
+
+    def _context(self, context: Context) -> Context:
+        prepared, self.context_usage = prepare_context(
+            self, self.model, self.tools, context, self._reduce_result,
+        )
+        return prepared
+
+    def _reduce_result(self, result, _context):
+        content = result.model_dump_json()
+        key = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        if key not in self._reduced_results:
+            saved = self.workspace.outputs.save(content)
+            self.report.record("outputs", saved)
+            preview = bound_text(
+                redact_text(content), max_bytes=4_000, max_lines=80
+            ).text
+            self._reduced_results[key] = ToolResult(
+                value={
+                    "summary": preview,
+                    **saved,
+                    "truncated": True,
+                    "read_hint": "Use read(path=output, offset=1); follow next_offset for more.",
+                },
+                error=redact_text(result.error)[:500] if result.error else None,
+            )
+        return self._reduced_results[key]
+
+    def _call(self, call_id, name) -> ToolCall:
+        for message in reversed(self.messages):
+            if message["role"] == "assistant" and isinstance(message["content"], list):
+                for block in message["content"]:
+                    if block.get("type") == "tool_use" and block.get("id") == call_id:
+                        return ToolCall(
+                            name or block.get("name", ""),
+                            block.get("input", {}),
+                            call_id,
+                        )
+        return ToolCall(name, {}, call_id)
+
+    async def _observe(self, event):
+        if event.kind == "compact_end" and event.data["changed"]:
+            stats = {
+                "before_tokens": event.data["before_tokens"],
+                "after_tokens": event.data["after_tokens"],
+            }
+            self.report.record("compactions", stats)
+            self._notify("context_compacted", **stats)
+        if event.kind == "model_end":
+            self.report.record("usage", asdict(event.data))
+            self._notify(
+                "model_usage", usage=asdict(event.data), context=self.context_usage
+            )
+        if event.kind == "tool_end" and event.data["result"].error:
+            self.report.record(
+                "failures",
+                {
+                    "call_id": event.call_id,
+                    "tool": event.data["name"],
+                    "error": event.data["result"].error,
+                    "detail": event.data["result"].value,
+                },
+            )
+        if event.kind == "text_delta" and not self.planning.active:
+            if not self._streamed:
+                self._notify("assistant_started")
+                self._streamed = True
+            self._notify("text_delta", text=event.data)
+        elif (
+            event.kind in {"model_end", "model_error", "run_end", "run_error"}
+            and self._streamed
+        ):
+            usage = event.data if event.kind == "model_end" else None
+            tokens = (usage.input_tokens + usage.output_tokens) if usage else None
+            self._notify("assistant_finished", tokens=tokens)
+            self._streamed = False
+        elif event.kind in {"tool_start", "tool_end"}:
+            call = self._call(event.call_id, event.data["name"])
+            if event.kind == "tool_start":
+                self._notify("tool_started", call=call)
+            else:
+                self._notify(
+                    "tool_finished", call=call, ok=event.data["result"].error is None,
+                    detail=event.data["result"].value,
+                )
+
+    def _sync_report(self):
+        report_id = (
+            self.core.id,
+            self.core.state.metadata.get("coding_report", "latest"),
+        )
+        if self._report_id != report_id:
+            # A restored revision may revisit a report still owned by a running
+            # command. Reuse it so two snapshots cannot overwrite the same file.
+            report = self._reports.get(report_id)
+            self.report = (
+                report if report is not None
+                else CodingReport(self.workspace.root, *report_id)
+            )
+            self._reports[report_id] = self.report
+            self._report_id = report_id
+        # A command captures this bound method at launch, so background results
+        # remain attached to their original task when the current report changes.
+        self.workspace.on_command = self.report.record_command
+
+    def _drive(self, operation, *, new_query=False):
+        self._sync_report()
+        if new_query and self.can_start_task:
+            report_id = uuid4().hex
+            report = CodingReport(self.workspace.root, self.core.id, report_id)
+            report.start()
+            self.update_metadata(coding_report=report_id)
+            self.report = report
+            self._report_id = (self.core.id, report_id)
+            self._reports[self._report_id] = report
+            self.workspace.on_command = report.record_command
+        try:
+            result = self._loop.run(operation())
+        except BaseException:
+            self.report.finish(self.core.inspect().status)
+            raise
+        summary = self.report.finish(result.status)
+        if summary and result.status in {"complete", "cancelled", "limit"}:
+            self._notify("run_summary", summary=summary)
+        return result
+
+    def _notify(self, kind, **payload):
+        try:
+            self.on_event(kind, **payload)
+        except Exception:
+            pass  # Display/observer failures cannot change a completed operation.
+
+    def run(self, query: str | None = None) -> RunResult:
+        return self.control(
+            lambda: self._drive(lambda: self._run(query), new_query=query is not None)
+        )
+
+    async def _run(self, query=None):
+        if self.input_request:
+            return RunResult("waiting", waiting=self.core.inspect().waiting)
+        self._prepare()
+        return await self._advance(query)
+
+    def _prepare(self):
+        if self._closing.is_set():
+            raise RuntimeError("Coding session is closing")
+        if self.model is None:
+            raise AuthenticationRequired(
+                "No authenticated model is available. Use /login first."
+            )
+        self.cancellation = CancellationToken()
+        self.clear_stale_snips()
+        self.agent.budget = ResourceBudget(
+            context_tokens=self.model.context_window,
+            reserve_output_tokens=self.model.max_tokens,
+            tool_result_bytes=64 * 1024,
+        )
+
+    def resume(self, request_id: str, reply: str) -> RunResult:
+        return self.control(
+            lambda: self._drive(lambda: self._resume(request_id, reply))
+        )
+
+    async def _resume(self, request_id, reply):
+        request = self.input_request
+        if request is None or request.id != request_id:
+            raise ValueError("Input request is stale or belongs to another session")
+        self._prepare()
+        return await self._answer(request.resolve(reply))
+
+    def _compactor(self, hint=None, *, manual=False):
+        return create_compactor(self, lambda: self.model, hint, manual=manual)
+
+    async def _compact(self, hint=None):
+        if self.input_request:
+            raise ValueError("Answer the pending request before compacting")
+        before = self.core.state.messages
+        await self.agent.compact(
+            self.core, self._compactor(hint, manual=True), cancellation=self.cancellation
+        )
+        self.clear_stale_snips()
+        if self.core.state.messages == before:
+            raise ValueError(
+                "No completed history to compact; the current request is kept intact"
+            )
+
+    def compact(self, hint=None):
+        def execute():
+            self._prepare()
+            try:
+                return self._loop.run(self._compact(hint))
+            finally:
+                self.refresh_context_usage()
+
+        return self.control(execute)
+
+    def refresh_context_usage(self):
+        def refresh():
+            self._context(Context("", self.messages))
+            self.context_usage["scope"] = (
+                "current session's host projection; plugin transforms may add context"
+            )
+            return dict(self.context_usage)
+
+        return self.control(refresh)
+
+    def capability_status(self):
+        return self.control(self.enhancements.snapshot)
+
+    def enable_capability(self, name):
+        return self.control(lambda: self._loop.run(self.enhancements.enable(name)))
+
+    def disable_capability(self, name):
+        return self.control(lambda: self._loop.run(self.enhancements.disable(name)))
+
+    def activate_plugin(self, reference):
+        """Developer entry point for direct Penhin plugin references."""
+        def activate():
+            plugin = load_plugin(reference)
+            self._loop.run(self.plugins.activate(plugin))
+            return plugin.name
+
+        return self.control(activate)
+
+    def deactivate_plugin(self, name):
+        def deactivate():
+            try:
+                return self._loop.run(self.plugins.deactivate(name))
+            finally:
+                self.enhancements.reconcile()
+
+        return self.control(deactivate)
+
+    def invoke_command(self, command, *, args=(), bind_capabilities=None):
+        """Run a local plugin operation on the existing serialized event loop."""
+        def invoke():
+            self.cancellation = CancellationToken()
+            if self._closing.is_set():
+                self.cancellation.cancel()
+            return self._loop.run(command.invoke(
+                args=tuple(args), bind_capabilities=bind_capabilities,
+                cancellation=self.cancellation,
+            ))
+
+        return self.control(invoke)
+
+    @property
+    def busy(self):
+        return self._busy.is_set()
+
+    def resolve(self, call_id, result):
+        return self.control(
+            lambda: self._loop.run(
+                self.agent.resolve_interrupted_async(self.core, call_id, result)
+            )
+        )
+
+    def recovery_info(self):
+        view = self.core.inspect()
+        if view.status != "interrupted":
+            return None
+        call = self._call(view.interrupted_call_id, "")
+        return {
+            "call_id": view.interrupted_call_id,
+            "tool": call.tool_name,
+            "arguments": call.tool_input,
+            "commands": [
+                item
+                for item in self.report.summary().get("commands", [])
+                if item["call_id"] == view.interrupted_call_id
+            ],
+        }
+
+    def control(self, action):
+        with self._lock, using_workspace(self.workspace):
+            if self._closed or self._closing.is_set():
+                raise RuntimeError("Coding session is closed")
+            self._control_depth += 1
+            self._busy.set()
+            try:
+                return action()
+            finally:
+                self._control_depth -= 1
+                if not self._control_depth:
+                    self._busy.clear()
+
+    def cancel(self, *, closing=False):
+        if closing:
+            self._closing.set()
+        self.cancellation.cancel()
+
+    def close(self):
+        self.cancel(closing=True)
+        with self._lock, using_workspace(self.workspace):
+            if self._closed:
+                return
+            self._closing.set()
+            failures = []
+            for close in (
+                lambda: self._loop.run(self.plugins.close()),
+                self.workspace.close,
+                self._loop.close,
+                self._runtime.close if self._runtime is not None else lambda: None,
+            ):
+                try:
+                    close()
+                except BaseException as error:
+                    failures.append(error)
+            self._closed = True
+            if len(failures) == 1:
+                raise failures[0]
+            if failures:
+                raise BaseExceptionGroup("Coding session shutdown failed", failures)
+
 
 
 def session_store(workspace: Path, state_dir: Path | None = None) -> FileSessionStore:

@@ -12,7 +12,7 @@ from tests.helpers import call, text
 
 def set_watermark(runner, query=None, *, ratio=0.9, extra_system=""):
     """Choose a deterministic input waterline using the public budget estimate."""
-    messages = runner.session.core.state.messages
+    messages = runner.core.state.messages
     if query is not None:
         messages.append({"role": "user", "content": query})
     context = runner.control(lambda: runner.agent.transform_context(Context("", messages)))
@@ -31,7 +31,7 @@ def set_watermark(runner, query=None, *, ratio=0.9, extra_system=""):
 def tool_results(runner):
     return [
         block
-        for message in runner.session.core.state.messages
+        for message in runner.core.state.messages
         if isinstance(message["content"], list)
         for block in message["content"]
         if block.get("type") == "tool_result"
@@ -55,11 +55,11 @@ def test_compact_command_summarizes_one_completed_turn(make_runner, monkeypatch)
     monkeypatch.setattr(ui, "print_error", errors.append)
     monkeypatch.setattr(ui, "print_info", lambda _: None)
 
-    handle_compact_command([], runner.session)
+    handle_compact_command([], runner)
 
     assert errors == []
     assert len(provider.requests) == 2
-    assert "Concise summary" in runner.session.messages[0]["content"]
+    assert "Concise summary" in runner.messages[0]["content"]
 
 
 def test_manual_compaction_preserves_unanswered_query_and_reloads(make_runner):
@@ -72,17 +72,17 @@ def test_manual_compaction_preserves_unanswered_query_and_reloads(make_runner):
     runner.run("first task")
     with pytest.raises(RuntimeError, match="temporarily unavailable"):
         runner.run("continue the unfinished task")
-    assert runner.session.core.inspect().can_continue
+    assert runner.core.inspect().can_continue
 
     runner.compact()
 
-    assert runner.session.messages[-1]["content"] == "continue the unfinished task"
+    assert runner.messages[-1]["content"] == "continue the unfinished task"
     assert "continue the unfinished task" not in provider.requests[-1].messages[0]["content"]
-    restored, restored_provider = make_runner(text("done"), session_id=runner.session.core.id)
+    restored, restored_provider = make_runner(text("done"), session_id=runner.core.id)
     assert restored.run().status == "complete"
     assert sum(
         item.get("content") == "continue the unfinished task"
-        for item in restored.session.messages
+        for item in restored.messages
     ) == 1
     assert len(restored_provider.requests) == 1
 
@@ -102,11 +102,11 @@ def test_summary_strips_provider_replay_from_text_only(make_runner, monkeypatch)
     monkeypatch.setattr(provider, "create_message", with_replay)
     for query in ("first", "second", "third"):
         runner.run(query)
-    revision = runner.session.revision
+    revision = runner.revision
     runner.compact()
 
     assert "signed replay" not in provider.requests[-1].messages[0]["content"]
-    assert runner.session.core.store.load(runner.session.core.id, revision).messages[1]["provider_data"]
+    assert runner.core.store.load(runner.core.id, revision).messages[1]["provider_data"]
 
 
 def test_oversized_history_summary_requests_fit_model_budget(make_runner, monkeypatch):
@@ -131,7 +131,7 @@ def test_oversized_history_summary_requests_fit_model_budget(make_runner, monkey
     runner.compact("Keep all decisions")
 
     assert len(provider.requests) > 4
-    assert "Decisions and remaining work" in runner.session.messages[0]["content"]
+    assert "Decisions and remaining work" in runner.messages[0]["content"]
     assert all("Keep all decisions" in request.system for request in provider.requests[3:])
 
 
@@ -177,13 +177,13 @@ def test_failed_later_summary_chunk_preserves_entire_history(make_runner, failur
     runner.run("Investigate thoroughly")
     runner.model.context_window = 3500
     runner.model.max_tokens = 64
-    state = runner.session.core.state
+    state = runner.core.state
 
     with pytest.raises(ValueError):
         runner.compact()
 
     assert len(provider.requests) == 3
-    assert runner.session.core.state == state
+    assert runner.core.state == state
     assert runner.report.summary().get("compactions", []) == []
 
 
@@ -197,7 +197,7 @@ def test_manual_compaction_cancel_drains_without_committing(make_runner):
 
     runner, _ = make_runner(text("long answer " * 1000), summarize)
     runner.run("Investigate this task")
-    state = runner.session.core.state
+    state = runner.core.state
     failures = []
 
     def compact():
@@ -218,7 +218,7 @@ def test_manual_compaction_cancel_drains_without_committing(make_runner):
         worker.join(5)
     assert not worker.is_alive()
     assert len(failures) == 1 and isinstance(failures[0], asyncio.CancelledError)
-    assert runner.session.core.state == state
+    assert runner.core.state == state
 
 
 def test_status_refreshes_current_context_and_compact_updates_it(make_runner, monkeypatch):
@@ -229,20 +229,20 @@ def test_status_refreshes_current_context_and_compact_updates_it(make_runner, mo
     runner, provider = make_runner(text("long answer " * 1000), text("summary"))
     info = []
     monkeypatch.setattr(ui, "print_info", info.append)
-    handle_status_command([], runner.session)
+    handle_status_command([], runner)
     assert any("No conversation history" in value for value in info)
     initial_tokens = runner.context_usage["estimated_input_tokens"]
     runner.run("Investigate this task")
 
-    handle_status_command([], runner.session)
+    handle_status_command([], runner)
     before = runner.context_usage["estimated_input_tokens"]
     assert before > initial_tokens + 1000
-    handle_compact_command(["Preserve decisions"], runner.session)
+    handle_compact_command(["Preserve decisions"], runner)
 
     assert runner.context_usage["estimated_input_tokens"] < before
     assert "Preserve decisions" in provider.requests[-1].system
     assert "input tokens" in info[-1] and "→" in info[-1]
-    handle_status_command([], runner.session)
+    handle_status_command([], runner)
     assert any("Last model usage:" in value for value in info)
     assert any("Last compaction:" in value for value in info)
 
@@ -254,7 +254,7 @@ def test_status_context_works_before_model_login(make_runner, monkeypatch):
     runner, provider = make_runner(with_model=False)
     info = []
     monkeypatch.setattr(ui, "print_info", info.append)
-    handle_status_command([], runner.session)
+    handle_status_command([], runner)
     assert any("window: unknown" in value for value in info)
     assert any("No conversation history" in value for value in info)
     assert provider.requests == []
@@ -266,13 +266,13 @@ def test_compaction_uses_core_store_and_preserves_history(make_runner):
     )
     for query in ("first", "second", "third"):
         runner.run(query)
-    revision = runner.session.revision
-    original = runner.session.messages
+    revision = runner.revision
+    original = runner.messages
     runner.compact("Preserve API decisions")
-    assert len(str(runner.session.messages)) < len(str(original))
-    assert "Short summary" in runner.session.messages[0]["content"]
+    assert len(str(runner.messages)) < len(str(original))
+    assert "Short summary" in runner.messages[0]["content"]
     assert (
-        runner.session.core.store.load(runner.session.core.id, revision).messages
+        runner.core.store.load(runner.core.id, revision).messages
         == original
     )
     assert "Preserve API decisions" in provider.requests[-1].system
@@ -286,15 +286,15 @@ def test_auto_compaction_includes_new_query_and_reports_committed_projection(mak
     )
     runner.run("first")
     runner.run("second")
-    original = runner.session.core.state.messages
+    original = runner.core.state.messages
     set_watermark(runner, "new query " * 1000)
 
     assert runner.run("new query " * 1000).status == "complete"
     assert len(provider.requests) == 4
-    assert "summary" in runner.session.messages[0]["content"]
+    assert "summary" in runner.messages[0]["content"]
     assert sum(
         message.get("content") == "new query " * 1000
-        for message in runner.session.messages
+        for message in runner.messages
     ) == 1
     compacted = [data for kind, data in events if kind == "context_compacted"]
     assert len(compacted) == 1
@@ -324,7 +324,7 @@ def test_plugin_context_triggers_native_watermark(make_runner, monkeypatch):
     assert runner.run("continue").status == "complete"
     assert len(provider.requests) == 4
     assert provider.requests[-1].system.endswith(extra)
-    assert "summary" in runner.session.messages[0]["content"]
+    assert "summary" in runner.messages[0]["content"]
 
 
 def test_auto_compaction_never_summarizes_hidden_turns(make_runner):
@@ -334,14 +334,14 @@ def test_auto_compaction_never_summarizes_hidden_turns(make_runner):
     )
     for query in ("hidden request", "visible", "latest"):
         runner.run(query)
-    runner.session.force_snip_turns([1])
+    runner.force_snip_turns([1])
     set_watermark(runner, "continue")
 
     assert runner.run("continue").status == "complete"
     assert len(provider.requests) == 5
     assert "hidden request" not in str(provider.requests[-2].messages)
-    assert "hidden request" not in str(runner.session.core.state.messages)
-    assert runner.session.core.state.metadata["snipped_turns"] == []
+    assert "hidden request" not in str(runner.core.state.messages)
+    assert runner.core.state.metadata["snipped_turns"] == []
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -353,27 +353,27 @@ def test_hidden_cleanup_preserves_identical_visible_turn_and_allows_new_snips(
     )
     runner.run("same request")
     runner.run("same request")
-    runner.session.force_snip_turns([1])
+    runner.force_snip_turns([1])
     set_watermark(runner, "continue")
     if legacy:
-        runner.session.update_metadata(snipped_generation=None)
-    update = runner.session.update_metadata
+        runner.update_metadata(snipped_generation=None)
+    update = runner.update_metadata
 
     def fail_cleanup(**values):
         if values.get("snipped_turns") == []:
             raise OSError("metadata cleanup failed")
         update(**values)
 
-    monkeypatch.setattr(runner.session, "update_metadata", fail_cleanup)
+    monkeypatch.setattr(runner, "update_metadata", fail_cleanup)
     with pytest.raises(OSError, match="metadata cleanup failed"):
         runner.run("continue")
     # The retained copy occupies the removed copy's index and has identical
     # content; the committed generation keeps it visible before cleanup retries.
-    assert len(runner.session.messages) == 4
-    assert all(not message.get("_meta", {}).get("snipped") for message in runner.session.messages)
-    monkeypatch.setattr(runner.session, "update_metadata", update)
-    runner.session.force_snip_turns([1])
-    assert all(message.get("_meta", {}).get("snipped") for message in runner.session.messages[:2])
+    assert len(runner.messages) == 4
+    assert all(not message.get("_meta", {}).get("snipped") for message in runner.messages)
+    monkeypatch.setattr(runner, "update_metadata", update)
+    runner.force_snip_turns([1])
+    assert all(message.get("_meta", {}).get("snipped") for message in runner.messages[:2])
     runner.model.context_window = 128_000
     assert runner.run("another request").status == "complete"
     assert "same request" not in str(provider.requests[-1].messages)
@@ -407,8 +407,8 @@ def test_resume_compacts_after_result_without_replaying_query_or_tool(
     assert effects == ["executed"]
     assert len(provider.requests) == 5
     assert len(tool_results(runner)) == 1
-    assert sum(message.get("content") == "perform once" for message in runner.session.messages) == 1
-    assert runner.session.core.inspect().can_accept_query
+    assert sum(message.get("content") == "perform once" for message in runner.messages) == 1
+    assert runner.core.inspect().can_accept_query
     with pytest.raises(ValueError, match="stale"):
         runner.resume(request.id, "1")
 
@@ -427,11 +427,11 @@ def test_failed_auto_summary_keeps_sendable_history(make_runner, failure):
     )
     runner.run("first")
     runner.run("second")
-    original = runner.session.core.state.messages
+    original = runner.core.state.messages
     set_watermark(runner, "continue")
 
     assert runner.run("continue").status == "complete"
-    assert runner.session.core.state.messages[:len(original)] == original
+    assert runner.core.state.messages[:len(original)] == original
     assert len(provider.requests) == 4
     assert "context_compacted" not in events
 
@@ -451,8 +451,8 @@ def test_hard_budget_failure_keeps_query_and_suppresses_same_failed_summary(make
         with pytest.raises(BudgetExceeded):
             runner.run(query)
     assert len(provider.requests) == 3
-    assert runner.session.core.inspect().can_continue
-    assert sum(message.get("content") == "continue" for message in runner.session.messages) == 1
+    assert runner.core.inspect().can_continue
+    assert sum(message.get("content") == "continue" for message in runner.messages) == 1
     runner.model.context_window = 128_000
     assert runner.run().status == "complete"
     assert len(provider.requests) == 4
@@ -460,16 +460,16 @@ def test_hard_budget_failure_keeps_query_and_suppresses_same_failed_summary(make
 
 def test_manual_noop_keeps_revision_and_waiting_request_blocks_compaction(make_runner):
     runner, provider = make_runner(text("done"), call("bash", {"command": "true"}))
-    state = runner.session.core.state
+    state = runner.core.state
     with pytest.raises(ValueError, match="No completed history"):
         runner.compact()
-    assert runner.session.core.state == state
+    assert runner.core.state == state
     runner.run("short")
     assert runner.run("wait").status == "waiting"
-    state = runner.session.core.state
+    state = runner.core.state
     with pytest.raises(ValueError, match="Answer the pending request"):
         runner.compact()
-    assert runner.session.core.state == state
+    assert runner.core.state == state
     assert len(provider.requests) == 2
 
 
@@ -483,18 +483,18 @@ def test_compaction_store_failure_preserves_history_and_emits_no_success(
     )
     for query in ("first", "second", "third"):
         runner.run(query)
-    state = runner.session.core.state
-    save = runner.session.core.store.save
+    state = runner.core.state
+    save = runner.core.store.save
 
     def fail_candidate(candidate, *, expected_revision):
         if candidate.messages[0].get("_meta", {}).get("compaction_summary"):
             raise OSError("disk full")
         return save(candidate, expected_revision=expected_revision)
 
-    monkeypatch.setattr(runner.session.core.store, "save", fail_candidate)
+    monkeypatch.setattr(runner.core.store, "save", fail_candidate)
     with pytest.raises(OSError, match="disk full"):
         runner.compact()
-    assert runner.session.core.state == state
+    assert runner.core.state == state
     assert "context_compacted" not in events
     assert len(provider.requests) == 4
 
@@ -512,20 +512,20 @@ def test_auto_save_failure_after_approval_retains_completed_result(
     assert runner.run("perform once").status == "waiting"
     request = runner.input_request
     set_watermark(runner)
-    save = runner.session.core.store.save
+    save = runner.core.store.save
 
     def fail_candidate(candidate, *, expected_revision):
         if candidate.messages[0].get("_meta", {}).get("compaction_summary"):
             raise OSError("disk full")
         return save(candidate, expected_revision=expected_revision)
 
-    monkeypatch.setattr(runner.session.core.store, "save", fail_candidate)
+    monkeypatch.setattr(runner.core.store, "save", fail_candidate)
     with pytest.raises(OSError, match="disk full"):
         runner.resume(request.id, "1")
-    assert runner.session.core.inspect().can_continue
+    assert runner.core.inspect().can_continue
     assert len(tool_results(runner)) == 1
     assert (tmp_path / "count.txt").read_text().splitlines() == ["once"]
-    monkeypatch.setattr(runner.session.core.store, "save", save)
+    monkeypatch.setattr(runner.core.store, "save", save)
     assert runner.run().status == "complete"
     assert len(tool_results(runner)) == 1
     assert (tmp_path / "count.txt").read_text().splitlines() == ["once"]
@@ -547,7 +547,7 @@ def test_cancel_auto_compaction_drains_summary_and_keeps_query(make_runner):
     )
     runner.run("first")
     runner.run("second")
-    original = runner.session.core.state.messages
+    original = runner.core.state.messages
     set_watermark(runner, "continue")
     results = []
     worker = threading.Thread(target=lambda: results.append(runner.run("continue")))
@@ -557,16 +557,16 @@ def test_cancel_auto_compaction_drains_summary_and_keeps_query(make_runner):
         runner.cancel()
         worker.join(0.05)
         assert worker.is_alive()
-        assert runner.session.core.inspect().status == "running"
+        assert runner.core.inspect().status == "running"
     finally:
         release.set()
         worker.join(5)
     assert not worker.is_alive()
     assert results[0].status == "cancelled"
-    assert runner.session.core.state.messages[:len(original)] == original
+    assert runner.core.state.messages[:len(original)] == original
     assert "context_compacted" not in events
     assert runner.run().status == "complete"
-    assert sum(message.get("content") == "continue" for message in runner.session.messages) == 1
+    assert sum(message.get("content") == "continue" for message in runner.messages) == 1
     assert len(provider.requests) == 5
 
 
@@ -579,24 +579,24 @@ def test_planning_submission_stays_correlated_after_compaction_and_cleanup_failu
     runner.run("first")
     runner.run("second")
     reply = "Approved plan reply"
-    runner.session.update_metadata(
-        planning_submission={"message_count": len(runner.session.messages), "query": reply}
+    runner.update_metadata(
+        planning_submission={"message_count": len(runner.messages), "query": reply}
     )
     set_watermark(runner, reply)
-    update = runner.session.update_metadata
+    update = runner.update_metadata
 
     def fail_cleanup(**values):
         if values.get("planning_submission", True) is None:
             raise OSError("metadata cleanup failed")
         update(**values)
 
-    monkeypatch.setattr(runner.session, "update_metadata", fail_cleanup)
+    monkeypatch.setattr(runner, "update_metadata", fail_cleanup)
     with pytest.raises(OSError, match="metadata cleanup failed"):
         runner.run()
-    restored, provider = make_runner(session_id=runner.session.core.id)
-    assert restored.session.core.state.metadata["planning_submission"]
-    monkeypatch.setattr(runner.session, "update_metadata", update)
+    restored, provider = make_runner(session_id=runner.core.id)
+    assert restored.core.state.metadata["planning_submission"]
+    monkeypatch.setattr(runner, "update_metadata", update)
     assert restored.run().status == "complete"
-    assert restored.session.core.state.metadata["planning_submission"] is None
-    assert sum(message.get("content") == reply for message in restored.session.messages) == 1
+    assert restored.core.state.metadata["planning_submission"] is None
+    assert sum(message.get("content") == reply for message in restored.messages) == 1
     assert provider.requests == []

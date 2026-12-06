@@ -65,7 +65,7 @@ def interrupted_runner(make_runner):
 
 
 def user_queries(runner):
-    return [item["content"] for item in runner.session.messages
+    return [item["content"] for item in runner.messages
             if item["role"] == "user" and isinstance(item["content"], str)]
 
 
@@ -75,10 +75,10 @@ def test_limit_continues_only_after_selection_without_repeating_tools(make_runne
     runner.agent.max_turns = 1
     choose("continue")
 
-    assert terminal.drive_runner(runner, "inspect").status == "complete"
+    assert terminal.drive_session(runner, "inspect").status == "complete"
 
     assert len(provider.requests) == 2
-    assert len(results(runner.session)) == 1
+    assert len(results(runner)) == 1
     assert user_queries(runner) == ["inspect"]
     assert restored == []
 
@@ -91,12 +91,12 @@ def test_reopening_paused_work_can_leave_every_execution_fact_unchanged(
     runner, provider = make_runner(call("read", {"path": "."}), text())
     runner.agent.max_turns = 1
     assert runner.run("inspect").status == "limit"
-    before = runner.session.core.state
+    before = runner.core.state
     choose(answer)
 
-    terminal.drive_runner(runner)
+    terminal.drive_session(runner)
 
-    assert runner.session.core.state == before
+    assert runner.core.state == before
     assert len(provider.requests) == 1
     assert restored == []
 
@@ -111,7 +111,7 @@ def test_new_text_is_returned_without_becoming_a_resume_query(
     assert runner.run("inspect").status == "limit"
     choose(answer)
 
-    terminal.drive_runner(runner, "Now inspect a different project")
+    terminal.drive_session(runner, "Now inspect a different project")
 
     assert restored == ["Now inspect a different project"]
     assert len(provider.requests) == (2 if answer == "continue" else 1)
@@ -128,7 +128,7 @@ def test_once_preserves_unsent_text_in_feedback_without_a_terminal(
     choose("pause")
     monkeypatch.setattr(terminal.ui, "restore_prompt", lambda _: False)
 
-    terminal.drive_runner(runner, "Keep this new request")
+    terminal.drive_session(runner, "Keep this new request")
 
     assert "Not sent: Keep this new request" in lines
 
@@ -145,7 +145,7 @@ def test_cancelled_model_request_requires_explicit_continuation(
     runner, provider = make_runner(cancelled, text("finished"))
     choose(answer)
 
-    result = terminal.drive_runner(runner, "inspect")
+    result = terminal.drive_session(runner, "inspect")
 
     assert result.status == ("complete" if answer == "continue" else "cancelled")
     assert len(provider.requests) == (2 if answer == "continue" else 1)
@@ -160,11 +160,11 @@ def test_verified_outcome_is_recorded_then_explicitly_continued_without_replay(
     runner, provider, writes = interrupted_runner(make_runner)
     choose(outcome, "continue", observation="Observed one write; process stopped")
 
-    assert terminal.drive_runner(runner).status == "complete"
+    assert terminal.drive_session(runner).status == "complete"
 
     assert writes == ["once"]
     assert len(provider.requests) == 2
-    assert results(runner.session) == [{
+    assert results(runner) == [{
         "value": "Observed one write; process stopped",
         "error": "verified_failure" if outcome == "failure" else None,
     }]
@@ -180,16 +180,16 @@ def test_unverified_or_dismissed_reconciliation_preserves_the_checkpoint(
 ):
     choose, _lines, _restored = interaction
     runner, provider, writes = interrupted_runner(make_runner)
-    before = runner.session.core.state
+    before = runner.core.state
     choose(answer, observation=observation)
 
-    terminal.drive_runner(runner)
+    terminal.drive_session(runner)
 
-    assert runner.session.core.state == before
+    assert runner.core.state == before
     assert runner.recovery_info()["call_id"] == "write-1"
     assert writes == ["once"]
     assert len(provider.requests) == 1
-    assert results(runner.session) == []
+    assert results(runner) == []
 
 
 def test_recording_an_outcome_does_not_imply_continuation(make_runner, interaction):
@@ -197,13 +197,13 @@ def test_recording_an_outcome_does_not_imply_continuation(make_runner, interacti
     runner, provider, writes = interrupted_runner(make_runner)
     choose("success", "pause")
 
-    terminal.drive_runner(runner, "New work to keep")
+    terminal.drive_session(runner, "New work to keep")
 
     assert runner.recovery_info() is None
-    assert runner.session.core.inspect().can_continue
+    assert runner.core.inspect().can_continue
     assert writes == ["once"]
     assert len(provider.requests) == 1
-    assert results(runner.session)[0]["value"] == "Verified one write"
+    assert results(runner)[0]["value"] == "Verified one write"
     assert restored == ["New work to keep"]
 
 
@@ -220,16 +220,16 @@ def test_inspecting_saved_output_does_not_resolve_or_resume_the_tool(
         "command": "write once",
         "outputs": [{"output": saved["output"], "bytes": saved["saved_bytes"]}],
     }]
-    before = runner.session.core.state
+    before = runner.core.state
     visited = []
     monkeypatch.setattr(runner, "recovery_info", lambda: info)
     monkeypatch.setattr(outputs, "browse_outputs", lambda host, summary: visited.append((host, summary)))
     choose("outputs", "later")
 
-    terminal.drive_runner(runner)
+    terminal.drive_session(runner)
 
     assert visited == [(runner, info)]
-    assert runner.session.core.state == before
+    assert runner.core.state == before
     assert len(provider.requests) == 1
     assert writes == ["once"]
 
@@ -240,7 +240,7 @@ def test_ordinary_reply_can_still_answer_a_pending_approval(make_runner, tmp_pat
     )
     assert runner.run("create file").status == "waiting"
 
-    assert terminal.drive_runner(runner, "1").status == "complete"
+    assert terminal.drive_session(runner, "1").status == "complete"
 
     assert (tmp_path / "created.txt").read_text().strip() == "done"
     assert len(provider.requests) == 2
@@ -256,14 +256,13 @@ def test_real_terminal_returns_new_input_after_dismissing_the_paused_task(
     runner, provider = make_runner(call("read", {"path": "."}), text("finished"))
     runner.agent.max_turns = 1
     assert runner.run("inspect").status == "limit"
-    before = runner.session.core.state
+    before = runner.core.state
     failures = []
-    monkeypatch.setattr(main.runtime_manager, "initialize", lambda **_: None)
-    monkeypatch.setattr(main.runtime_manager, "available", lambda: False)
-    monkeypatch.setattr(main.runtime_manager, "configured_provider", lambda: None)
-    monkeypatch.setattr(main.runtime_manager, "close", lambda: None)
-    monkeypatch.setattr(main, "_session_for_args", lambda _: runner.session)
-    monkeypatch.setattr(main, "AgentRunner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr(main.RuntimeManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main.RuntimeManager, "available", lambda _self: False)
+    monkeypatch.setattr(main.RuntimeManager, "configured_provider", lambda _self: None)
+    monkeypatch.setattr(main.RuntimeManager, "close", lambda _self: None)
+    monkeypatch.setattr(main, "_session_for_args", lambda _, **kwargs: runner)
 
     class Terminal(ui.TerminalInterface):
         def run(self, *, on_start):
@@ -276,7 +275,7 @@ def test_real_terminal_returns_new_input_after_dismissing_the_paused_task(
                     pipe.send_text("\x1b")
                     await until(lambda: self.composer.text == "Preserve this next request")
                     assert self._selection is None
-                    assert runner.session.core.state == before
+                    assert runner.core.state == before
                     assert len(provider.requests) == 1
                 except BaseException as error:
                     failures.append(error)

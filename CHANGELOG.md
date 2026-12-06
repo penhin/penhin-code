@@ -15,6 +15,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Changed
 
+- Merge `AgentRunner` and the coding `Session` into one session owner for execution, planning, replies, model selection, history changes and shutdown. Internal callers now construct `Session(core, model)` or `Session(core, runtime=manager)`; remove the old runner module and global model manager.
+- Share session status, JSON snapshots and semantic input choices across terminal and automation entry points; preserve numeric reply keys, persisted request IDs and native tool fingerprints.
+- Keep tool instructions, edit approval previews and shell review rules beside their implementations; register tool modules once at session composition.
+- Invalidate bound drafts on successful history changes even when display observers fail, and isolate command-test preferences from the user's configuration.
+
 - Resolve Penhin from the package index using its declared version range, so a standalone CLI checkout can install without a sibling core repository or a Git source override.
 - Require Penhin 0.1.1 and use its public metadata update interface; keep context hiding in host metadata instead of rewriting core messages.
 - Apply the same budget recovery to ordinary runs and approval/clarification resumes without repeating completed effects.
@@ -30,6 +35,10 @@ All notable changes to this project will be documented in this file. The format 
 - Move application sources to `src/`, retaining the installed `penhin_code` namespace and CLI entry points.
 - Remove the duplicate tool catalog, execution package, unused persistence helpers and command facades; use native tool contracts for session approvals.
 - Consolidate current usage and ownership documentation in README; remove superseded design, sandbox and workflow documents.
+
+### Fixed
+
+- Make authorization-surface cleanup tolerate concurrent terminal shutdown while preserving unrelated dispatcher errors.
 
 ## [0.1.1] - 2026-08-02
 

@@ -31,7 +31,9 @@ from penhin_code.runtime.models import (
     model_options,
     model_thinking_levels,
     parse_model_reference,
-    runtime_manager,
+    configured_provider,
+    configured_model,
+    setting_source,
     supports_custom_model,
     validate_model,
 )
@@ -51,7 +53,8 @@ def provider_base_url(provider: str) -> tuple[str, str] | None:
     value = os.getenv(env_name, "")
     if not value:
         return None
-    return tr("{provider} base URL", "{provider} 接口地址", provider=provider_display_name(provider)), value
+    name = provider_display_name(provider) if provider in provider_auth_ids() else provider
+    return tr("{provider} base URL", "{provider} 接口地址", provider=name), value
 
 def proxy_url() -> str:
     return (
@@ -72,14 +75,9 @@ def setting_sources() -> str:
         sources.append(tr("Project env", "项目环境变量"))
     return ", ".join(sources) if sources else "-"
 
-def session_id(context: Session | None) -> str:
-    return context.core.id if context is not None else "-"
+def runtime_model(context: Session | None = None) -> str:
+    return context.status().model if context is not None else configured_model(configured_provider()) or "-"
 
-def runtime_model() -> str:
-    try:
-        return runtime_manager.current().model
-    except RuntimeError:
-        return get_provider_model(runtime_manager.configured_provider()) or "-"
 
 def _select_provider_model(provider: str) -> str:
     current = get_provider_model(provider)
@@ -148,20 +146,22 @@ def _effective_thinking_level(provider: str, model: str, requested: str | None =
     return level
 
 def build_status_lines(context: Session | None = None) -> list[str]:
-    provider = runtime_manager.configured_provider()
+    view = context.status() if context is not None else None
+    provider = view.provider if view is not None else configured_provider()
+    model = view.model if view is not None else runtime_model()
     base_url = provider_base_url(provider)
     try:
-        auth_status = auth_resolver().status(provider)
+        auth_status = auth_resolver().status(provider) if provider in provider_auth_ids() else {"configured": False}
     except CredentialStoreUnavailable as error:
         auth_status = {"configured": False, "type": None, "source": str(error), "backend": None}
-    session_name = context.core.state.metadata.get("name", "") if context is not None else ""
+    session_name = view.name if view is not None else ""
     configured_label = tr("configured", "已配置") if auth_status["configured"] else tr("not configured", "未配置")
     lines = [
         tr("Version: {version}", "版本：{version}", version=get_version()),
         tr("Session name: {name}", "会话名称：{name}", name=session_name or tr("/rename to add a name", "使用 /rename 设置名称")),
-        tr("Session ID: {id}", "会话 ID：{id}", id=session_id(context)),
+        tr("Session ID: {id}", "会话 ID：{id}", id=view.session_id if view is not None else "-"),
         tr("cwd: {path}", "工作目录：{path}", path=workspace_info().get("cwd", "-")),
-        tr("API provider: {provider}", "API 服务商：{provider}", provider=provider_display_name(provider)),
+        tr("API provider: {provider}", "API 服务商：{provider}", provider=provider_display_name(provider) if provider in provider_auth_ids() else provider),
         tr(
             "Authentication: {configured} ({kind}; {source})",
             "认证：{configured}（{kind}；{source}）",
@@ -176,14 +176,13 @@ def build_status_lines(context: Session | None = None) -> list[str]:
     lines.extend([
         tr("Proxy: {url}", "代理：{url}", url=proxy_url()),
         "",
-        tr("Model: {model}", "模型：{model}", model=runtime_model()),
-        tr("Thinking: {level}", "推理级别：{level}", level=get_provider_thinking_level(provider) or "-"),
-        model_compatibility_line(provider),
-        tr("Permission mode: {mode}", "权限模式：{mode}", mode=get_permission_mode()),
+        tr("Model: {model}", "模型：{model}", model=model),
+        tr("Thinking: {level}", "推理级别：{level}", level=(view.thinking_level if view is not None else get_provider_thinking_level(provider)) or "-"),
+        model_compatibility_line(provider, model),
+        tr("Permission mode: {mode}", "权限模式：{mode}", mode=view.permission_mode if view is not None else get_permission_mode()),
         tr("Setting sources: {sources}", "配置来源：{sources}", sources=setting_sources()),
     ])
     if context is not None:
-        view = context.core.inspect()
         lines.extend([
             tr("Session status: {status}", "会话状态：{status}", status=view.status),
             tr("Checkpoint: {revision}", "检查点：{revision}", revision=view.revision),
@@ -197,12 +196,12 @@ def build_status_lines(context: Session | None = None) -> list[str]:
         if status.get("configured"):
             configured.append(provider_display_name(candidate))
     lines.append(tr("Authenticated providers: {providers}", "已登录服务商：{providers}", providers=", ".join(configured) or tr("none", "无")))
-    if context is not None and context.runner is not None:
+    if context is not None:
         lines.extend(_context_status_lines(context))
     return lines
 
 def _context_status_lines(context: Session) -> list[str]:
-    usage = context.runner.refresh_context_usage()
+    usage = context.refresh_context_usage()
     window = usage["context_window"]
     lines = [
         tr(
@@ -215,12 +214,12 @@ def _context_status_lines(context: Session) -> list[str]:
         tr(
             "Use /compact [hint] to summarize history. Plugin instructions may add context.",
             "使用 /compact [提示] 压缩历史。插件指令可能增加上下文用量。",
-        ) if context.messages else tr(
+        ) if context.status().has_messages else tr(
             "No conversation history yet; the estimate includes instructions and tool definitions.",
             "暂无对话历史；估算已包含指令和工具定义。",
         ),
     ]
-    report = context.runner.report.summary()
+    report = context.report.summary()
     if report.get("usage"):
         latest = report["usage"][-1]
         lines.append(tr(
@@ -237,9 +236,9 @@ def _context_status_lines(context: Session) -> list[str]:
         ))
     return lines
 
-def model_compatibility_line(provider: str) -> str:
+def model_compatibility_line(provider: str, model: str) -> str:
     try:
-        validate_model(provider, runtime_model())
+        validate_model(provider, model)
     except ValueError as error:
         return tr("Model compatibility: incompatible ({error})", "模型兼容性：不兼容（{error}）", error=error)
     return tr("Model compatibility: compatible", "模型兼容性：兼容")
@@ -249,7 +248,10 @@ def handle_status_command(args: list[str], context: Session | None = None):
         ui.print_info(line)
 
 def handle_model_command(args: list[str], context: Session | None = None):
-    current_provider = runtime_manager.configured_provider()
+    if context is None:
+        ui.print_error(tr("No active coding session.", "没有活动的编码会话。"))
+        return
+    current_provider = context.status().provider
     try:
         if args:
             reference = " ".join(args).strip()
@@ -295,10 +297,9 @@ def _apply_provider_selection(
     *, context: Session | None = None,
 ) -> None:
     level = _effective_thinking_level(provider, model, thinking_level)
-    if context is not None and context.runner is not None:
-        context.runner.switch_model(runtime_manager, provider, model, thinking_level=level)
-    else:
-        runtime_manager.switch_provider(provider, model, thinking_level=level, persist=True)
+    if context is None:
+        raise ValueError("No active coding session")
+    context.switch_model(provider, model, thinking_level=level)
 
 
 class _AuthPromptBack(Exception):
@@ -522,16 +523,12 @@ def handle_logout_command(args: list[str], context: Session | None = None):
             return
         from penhin import AuthService
         AuthService(store=store).logout(provider)
-        if provider == runtime_manager.configured_provider():
-            if context is not None and context.runner is not None:
-                context.runner.reload_model(runtime_manager)
-            else:
-                runtime_manager.close()
-                runtime_manager.initialize(required=False)
+        if context is not None and provider == context.status().provider:
+            context.reload_model()
         ui.print_info(tr("logout: removed local {provider} credential", "退出登录：已移除本地 {provider} 凭据", provider=provider))
         key_name = provider_key_name(provider)
         if key_name and os.getenv(key_name):
-            ui.print_info(tr("warning: {key_name} is still configured in {source}", "提示：{source} 中仍配置了 {key_name}", key_name=key_name, source=runtime_manager.setting_source(key_name)))
+            ui.print_info(tr("warning: {key_name} is still configured in {source}", "提示：{source} 中仍配置了 {key_name}", key_name=key_name, source=setting_source(key_name)))
     except (EOFError, KeyboardInterrupt):
         return
     except Exception as error:

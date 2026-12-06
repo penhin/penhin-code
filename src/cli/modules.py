@@ -230,10 +230,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def module_status(context=None) -> list[dict]:
-    runner = context.runner if context is not None else None
+    session = context
     installed = (
-        runner.capability_status()
-        if runner is not None
+        session.capability_status()
+        if session is not None
         else [{"name": name, "enabled": False} for name in discover_enhancements()]
     )
     states = {entry["name"]: entry["enabled"] for entry in installed}
@@ -304,7 +304,7 @@ def handle_module_command(args, context=None):
             _browse_modules(context)
             return
         action = args[0]
-        runner = context.runner if context is not None else None
+        session = context
         if action == "list" and args[1:] in ([], ["--json"]):
             if args[1:] == ["--json"]:
                 ui.print_json({"modules": module_status(context)})
@@ -313,13 +313,13 @@ def handle_module_command(args, context=None):
         elif action == "active" and len(args) == 1:
             ui.print_json({"enabled": [entry["id"] for entry in module_status(context) if entry["enabled"]]})
         elif action in {"enable", "disable"} and len(args) == 2:
-            if runner is None:
+            if session is None:
                 raise ValueError(tr("No active session", "当前没有活动会话"))
             if action == "enable":
-                name = runner.enable_capability(args[1])
+                name = session.enable_capability(args[1])
                 ui.print_info(tr("Module enabled: {name}", "模块已启用：{name}", name=name))
             else:
-                runner.disable_capability(args[1])
+                session.disable_capability(args[1])
                 ui.print_info(tr("Module disabled: {name}", "模块已停用：{name}", name=args[1]))
         elif action == "install":
             main(args)

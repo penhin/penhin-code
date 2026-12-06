@@ -4,8 +4,7 @@ import pytest
 
 from penhin import Plugin, ToolResult, tool
 
-from penhin_code.agent.session import Session
-from penhin_code.agent.session import open_session
+from penhin_code.agent.session import Session, open_session
 from tests.helpers import call, text
 
 
@@ -121,7 +120,7 @@ def test_report_distinguishes_existing_changes_and_survives_restart(
     assert summary["changes"] == [
         {"path": "note.txt", "operation": "modified", "preexisting_change": True}
     ]
-    resumed, _ = make_runner(session_id=runner.session.core.id)
+    resumed, _ = make_runner(session_id=runner.core.id)
     assert resumed.report.summary() == summary
 
 
@@ -131,10 +130,10 @@ def test_snipping_is_host_metadata_and_does_not_rewrite_execution_history(
     runner, _ = make_runner(text("answer"), text("answer"), text("last"))
     runner.run("same")
     runner.run("same")
-    original = runner.session.core.state.messages
-    runner.session.force_snip_turns([1])
-    assert runner.session.core.state.messages == original
-    restored = Session(open_session(tmp_path, runner.session.core.id))
+    original = runner.core.state.messages
+    runner.force_snip_turns([1])
+    assert runner.core.state.messages == original
+    restored = Session(open_session(tmp_path, runner.core.id))
     assert restored.messages[0]["_meta"]["snipped"]
     assert not restored.messages[2].get("_meta", {}).get("snipped")
     runner.run("continue")
@@ -144,13 +143,13 @@ def test_stale_owner_cannot_replace_active_task_report(make_runner, tmp_path):
     from penhin import SessionConflict
 
     owner, _ = make_runner(call("bash", {"command": "printf hello > new.txt"}), text())
-    stale, _ = make_runner(text(), session_id=owner.session.core.id)
+    stale, _ = make_runner(text(), session_id=owner.core.id)
     owner.run("write a file")
-    reference = owner.session.core.state.metadata["coding_report"]
+    reference = owner.core.state.metadata["coding_report"]
     with pytest.raises(SessionConflict):
         stale.run("another task")
     assert (
-        open_session(tmp_path, owner.session.core.id).state.metadata["coding_report"]
+        open_session(tmp_path, owner.core.id).state.metadata["coding_report"]
         == reference
     )
     assert owner.resume(owner.input_request.id, "1").status == "complete"
@@ -162,14 +161,14 @@ def test_compaction_omits_snipped_turns_without_revealing_them_again(make_runner
     )
     for query in ("hide this", "keep this", "latest"):
         runner.run(query)
-    runner.session.force_snip_turns([1])
+    runner.force_snip_turns([1])
     runner.compact()
-    assert not any("hide this" in str(message) for message in runner.session.messages)
-    assert runner.session.core.state.metadata["snipped_turns"] == []
+    assert not any("hide this" in str(message) for message in runner.messages)
+    assert runner.core.state.metadata["snipped_turns"] == []
     # Manual compaction summarizes the visible completed turns, including the latest.
     assert len(provider.requests) == 4
     assert "hide this" not in provider.requests[-1].messages[0]["content"]
-    assert "summary" in runner.session.messages[0]["content"]
+    assert "summary" in runner.messages[0]["content"]
 
 
 def test_preview_represents_newline_only_changes(tmp_path, make_runner):

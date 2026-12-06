@@ -14,7 +14,6 @@ from penhin import Compactor, Context, ResourceBudget, ToolResult
 from penhin.context import estimate_text_tokens
 from penhin_code.skills import load_skill
 from penhin_code.tools.workspace import workspace_root
-from .session import TASK_WORKFLOW_SECTION
 
 if TYPE_CHECKING:
     from .session import Session
@@ -80,13 +79,13 @@ IDENTITY_SECTION = "You are Penhin Code, a tiny coding agent."
 TOOL_USAGE_SECTION = (
     "Use the available tools according to their descriptions. "
     "Prefer structured tools over ad hoc shell commands for file operations. "
-    'Discover with read(path="."), filter filenames with read(path=".", pattern="**/*.py"), '
-    'or search contents with read(path="src", query="literal text"). Ignored files are excluded automatically. '
-    "Follow next_offset for complete listings and file reads; obtain a file's snapshot_id before editing. "
     "Tool results use Penhin ToolResult JSON: value contains the coding tool's ok/message/data/error/meta fields; the outer error marks failures. Prefer value.data for structured facts. "
 )
 
-FILE_SCOPE_SECTION = "Workspace discovery excludes .venv, .git, __pycache__, credentials and internal state files. These exclusions are handled by read, not by writing shell exclusion lists. Shell approval is not an OS sandbox."
+COMPLETION_INSTRUCTIONS = (
+    "- Verify the requested behavior before claiming completion: test a representative case and a boundary or counterexample that could invalidate the result. For data transformations, preserve the requested order of operations, reconcile counts/totals with source records, and state what the checks actually cover.\n"
+    "- Final replies should lead with the outcome, affected files, checks actually run and any remaining blocker. Keep simple outcomes brief; raw commands and logs are already retained by the host. Do not equate a finished turn or an exit code with the user's task being achieved.\n"
+)
 
 
 def available_tools_section(tools) -> str:
@@ -102,23 +101,22 @@ def available_skills_section() -> str:
     )
 
 
-def build_main_system_sections(tools) -> list[str]:
+def build_main_system_sections(tools, workflow="", tool_instructions="") -> list[str]:
     return [
         xml_section("identity", IDENTITY_SECTION + f" Working directory: {workspace_root()}."),
-        xml_section("tool_usage", TOOL_USAGE_SECTION),
-        xml_section("file_scope", FILE_SCOPE_SECTION),
-        xml_section("task_workflow", TASK_WORKFLOW_SECTION),
+        xml_section("tool_usage", TOOL_USAGE_SECTION + "\n" + tool_instructions),
+        xml_section("task_workflow", workflow + COMPLETION_INSTRUCTIONS),
         xml_section("available_tools", available_tools_section(tools)),
         xml_section("available_skills", available_skills_section()),
     ]
 
 
-def build_main_system_base(tools) -> str:
-    return "\n\n".join(section.strip() for section in build_main_system_sections(tools) if section.strip())
+def build_main_system_base(tools, workflow="", tool_instructions="") -> str:
+    return "\n\n".join(section.strip() for section in build_main_system_sections(tools, workflow, tool_instructions) if section.strip())
 
 
-def build_main_system(tools, planning_instructions: str = "") -> str:
-    system = build_main_system_base(tools)
+def build_main_system(tools, planning_instructions: str = "", workflow: str = "", tool_instructions: str = "") -> str:
+    system = build_main_system_base(tools, workflow, tool_instructions)
     if planning_instructions:
         system += "\n\n" + planning_instructions
     return system
@@ -139,16 +137,11 @@ def prepare_context(session, model, tools, context: Context, reduce_result):
                     original = ToolResult.model_validate_json(block["content"])
                     block["content"] = reduce_result(original, None).model_dump_json()
     ensure_project_instructions_message(messages)
-    system = build_main_system(tools, session.planning_instructions())
-    system += "\n\n" + xml_section("permissions", (
-        f"Current permission mode: {session.permission_mode}. "
-        "In auto-review, recognized routine inspection/test commands run automatically; file changes use a diff approval and uncertain commands ask the user. "
-        "A pending tool approval is handled by the host; do not ask for duplicate approval in prose. "
-        "For a policy failure, follow value.meta.next_step and explain the named subject; approval cannot bypass workspace restrictions. "
-        "A permission_denied result without policy details means the user rejected execution. Do not repeat it or route the same change through another tool. "
-        "If the task remains blocked, state the unperformed step and a concrete next action, not 'continue to fix permissions'. "
-        "The user can inspect/change the mode using /permission; never imply that a clarification answer changes permissions."
-    ))
+    system = build_main_system(
+        tools, session.planning_instructions(), session.workflow_instructions(),
+        session.tool_instructions(),
+    )
+    system += "\n\n" + xml_section("permissions", session.approval.instructions(session.permission_mode))
     estimated = estimate_text_tokens(
         json.dumps(
             {

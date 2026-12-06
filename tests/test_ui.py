@@ -11,25 +11,44 @@ from prompt_toolkit.data_structures import Point
 from penhin_code.cli import ui
 
 
-def test_status_line_uses_the_active_runtime_context_window(monkeypatch) -> None:
-    from penhin_code.runtime.models import runtime_manager
+@pytest.mark.parametrize("closing", [True, False])
+def test_auth_surface_cleanup_handles_concurrent_close_without_hiding_other_failures(monkeypatch, closing):
+    terminal = ui.TerminalInterface(lambda _: pytest.fail("cleanup must not submit"))
+    dispatch = terminal._ui.call
 
-    monkeypatch.setattr(ui, "status_context", SimpleNamespace(messages=[]))
-    monkeypatch.setattr(runtime_manager, "current", lambda: SimpleNamespace(context_window=200_000))
-    monkeypatch.setattr(runtime_manager, "configured_provider", lambda: "openai")
-    monkeypatch.setattr(runtime_manager, "status", lambda: SimpleNamespace(model="gpt-test"))
+    def interrupt_dispatch(action):
+        if closing:
+            terminal.close()
+            return dispatch(action)
+        raise ui.CapabilityUnavailable("UI dispatcher unavailable")
+
+    terminal.show_waiting("Waiting for authorization")
+    monkeypatch.setattr(terminal._ui, "call", interrupt_dispatch)
+    try:
+        if closing:
+            terminal.clear_temporary_surface()
+            assert terminal._closed and terminal._waiting_interrupted.is_set()
+            terminal.clear_temporary_surface()
+        else:
+            with pytest.raises(ui.CapabilityUnavailable, match="dispatcher unavailable"):
+                terminal.clear_temporary_surface()
+    finally:
+        terminal.close()
+
+
+def test_status_line_uses_the_active_runtime_context_window(monkeypatch) -> None:
+    from tests.helpers import display_session
+
+    monkeypatch.setattr(ui, "status_context", display_session())
     monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: "default")
 
     assert "0.0% · 0.0k / 200k" in ui._status_line()
 
 
 def test_status_line_keeps_runtime_identity_rightmost_and_within_the_toolbar(monkeypatch) -> None:
-    from penhin_code.runtime.models import runtime_manager
+    from tests.helpers import display_session
 
-    monkeypatch.setattr(ui, "status_context", SimpleNamespace(messages=[]))
-    monkeypatch.setattr(runtime_manager, "current", lambda: SimpleNamespace(context_window=200_000))
-    monkeypatch.setattr(runtime_manager, "configured_provider", lambda: "deepseek")
-    monkeypatch.setattr(runtime_manager, "status", lambda: SimpleNamespace(model="deepseek-v4-flash"))
+    monkeypatch.setattr(ui, "status_context", display_session())
     monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: "default")
     monkeypatch.setattr(ui, "get_terminal_size", lambda _fallback: SimpleNamespace(columns=100))
 
@@ -42,16 +61,16 @@ def test_status_line_keeps_runtime_identity_rightmost_and_within_the_toolbar(mon
 
 
 def test_status_line_allows_starting_before_runtime_authentication(monkeypatch) -> None:
-    from penhin.auth.models import AuthenticationRequired
-    from penhin_code.runtime.models import runtime_manager
+    from penhin import Session as CoreSession
+    from penhin_code.agent.session import Session
 
-    monkeypatch.setattr(ui, "status_context", SimpleNamespace(messages=[]))
-    monkeypatch.setattr(runtime_manager, "current", lambda: (_ for _ in ()).throw(AuthenticationRequired("login required")))
-    monkeypatch.setattr(runtime_manager, "configured_provider", lambda: "not configured")
-    monkeypatch.setattr(runtime_manager, "status", lambda: SimpleNamespace(model="not configured"))
-    monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: "default")
-
-    assert "0.0% · 0.0k / 128k" in ui._status_line()
+    session = Session(CoreSession())
+    monkeypatch.setattr(ui, "status_context", session)
+    try:
+        assert session.model is None
+        assert "0.0% · 0.0k / 128k" in ui._status_line()
+    finally:
+        session.close()
 
 
 def test_full_screen_transcript_keeps_structured_message_cards() -> None:

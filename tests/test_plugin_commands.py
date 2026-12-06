@@ -8,7 +8,6 @@ from prompt_toolkit.document import Document
 
 from penhin import Command, Plugin, PluginRuntime, Session as CoreSession
 from penhin.capabilities import DraftEditor, InvocationExpired
-from penhin_code.agent.runner import AgentRunner
 from penhin_code.agent.session import Session
 from penhin_code.cli.commands.router import CommandRouter, LocalCommandCompleter
 from penhin_code.tools.workspace import Workspace
@@ -19,11 +18,10 @@ def make_host(tmp_path, monkeypatch, *, capabilities=()):
     runtime = PluginRuntime(
         supported_capabilities=capabilities, contribution_handlers={Command: router},
     )
-    session = Session(CoreSession())
-    runner = AgentRunner(session, None, plugins=runtime, workspace=Workspace(tmp_path))
+    session = runner = Session(CoreSession(), plugins=runtime, workspace=Workspace(tmp_path))
 
     def activate(plugin):
-        monkeypatch.setattr("penhin_code.agent.runner.load_plugin", lambda _: plugin)
+        monkeypatch.setattr("penhin_code.agent.session.load_plugin", lambda _: plugin)
         runner.activate_plugin("fixture")
 
     return router, runtime, session, runner, activate

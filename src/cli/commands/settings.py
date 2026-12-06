@@ -9,17 +9,18 @@ from penhin_code.infrastructure.config import (
     set_language,
     set_permission_mode,
 )
-from penhin_code.permissions import ApprovalFlow, PERMISSION_CYCLE, PERMISSION_MODES
+from penhin_code.permissions import PERMISSION_CYCLE, PERMISSION_MODES
 
 from . import CommandSpec
 
 
 def handle_permission_command(args: list[str], context: Session | None = None):
     if not args:
+        current = context.status().permission_mode if context is not None else get_permission_mode()
         try:
             mode = ui.prompt_select(
                 tr("Choose permission mode", "选择权限模式"),
-                tuple((value, value + (tr(" (current)", "（当前）") if value == get_permission_mode() else "")) for value in PERMISSION_CYCLE),
+                tuple((value, value + (tr(" (current)", "（当前）") if value == current else "")) for value in PERMISSION_CYCLE),
             )
         except KeyboardInterrupt:
             return
@@ -30,10 +31,10 @@ def handle_permission_command(args: list[str], context: Session | None = None):
         ui.print_info(tr("Available modes: {modes}", "可用模式：{modes}", modes=", ".join(sorted(PERMISSION_MODES))))
         return
 
-    set_permission_mode(mode)
     if context is not None:
-        context.permission_mode = mode
-        context.approval = ApprovalFlow()
+        context.set_permission_mode(mode)
+    else:
+        set_permission_mode(mode)
     ui.print_info(tr("permission: {mode}", "权限：{mode}", mode=mode))
 
 

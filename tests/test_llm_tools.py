@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from penhin_code.result import Result
-from penhin_code.agent.runner import CODING_TOOLS
+from penhin_code.agent.session import CODING_TOOLS
 from penhin import ToolContext, CancellationToken
 import asyncio
 
@@ -133,8 +133,9 @@ def test_llm_calls_requested_tool() -> None:
     if not require_real_llm_enabled():
         return
 
-    from penhin_code.runtime.models import runtime_manager
+    from penhin_code.runtime.models import RuntimeManager
 
+    runtime_manager = RuntimeManager()
     runtime_manager.initialize()
     runtime = runtime_manager.current()
 
@@ -148,6 +149,7 @@ def test_llm_calls_requested_tool() -> None:
                 if handler_result.ok is False:
                     raise AssertionError(f"{tool_name} handler failed: {handler_result.to_json()}")
     finally:
+        runtime_manager.close()
         restore_handler_state()
 
 
@@ -157,40 +159,45 @@ def test_llm_calls_requested_tool_and_finishes() -> None:
     if os.getenv("RUN_LLM_TOOL_FINAL_TEST") != "1":
         return
 
-    from penhin_code.runtime.models import runtime_manager
+    from penhin_code.runtime.models import RuntimeManager
     from penhin.models.client import log_usage
 
+    runtime_manager = RuntimeManager()
     runtime_manager.initialize()
     runtime = runtime_manager.current()
-    expected_tool = os.getenv("LLM_TOOL_TEST_NAME", "read")
-    tool_use, response, messages = call_expected_tool(runtime, expected_tool)
-    handler_result = run_spec_handler(tool_use["name"], **tool_use["input"])
-    messages.append({"role": "assistant", "content": response.content})
-    messages.append(
-        {
-            "role": "user",
-            "content": [
-                {
-                    "type": "tool_result",
-                    "tool_use_id": dict.get(tool_use, "id"),
-                    "content": handler_result.to_json(),
-                }
-            ],
-        }
-    )
+    try:
+        expected_tool = os.getenv("LLM_TOOL_TEST_NAME", "read")
+        tool_use, response, messages = call_expected_tool(runtime, expected_tool)
+        handler_result = run_spec_handler(tool_use["name"], **tool_use["input"])
+        messages.append({"role": "assistant", "content": response.content})
+        messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": dict.get(tool_use, "id"),
+                        "content": handler_result.to_json(),
+                    }
+                ],
+            }
+        )
 
-    final_response = runtime.call_with_retry(
-        system=SYSTEM,
-        messages=messages,
-        tools=[item.descriptor() for item in CODING_TOOLS],
-        max_tokens=256,
-    )
-    log_usage("llm-tool-final", final_response)
+        final_response = runtime.call_with_retry(
+            system=SYSTEM,
+            messages=messages,
+            tools=[item.descriptor() for item in CODING_TOOLS],
+            max_tokens=256,
+        )
+        log_usage("llm-tool-final", final_response)
 
-    if final_response.stop_reason == "tool_use":
-        raise AssertionError("expected final text after tool_result, got another tool_use")
-    if not text_blocks(final_response.content).strip():
-        raise AssertionError("expected non-empty final text")
+        if final_response.stop_reason == "tool_use":
+            raise AssertionError("expected final text after tool_result, got another tool_use")
+        if not text_blocks(final_response.content).strip():
+            raise AssertionError("expected non-empty final text")
+    finally:
+        runtime_manager.close()
+
 
 
 def main() -> None:

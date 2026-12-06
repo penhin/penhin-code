@@ -9,7 +9,6 @@ import pytest
 from penhin import AuthenticationRequired, ModelClient
 from penhin.auth import AuthService, InMemoryCredentialStore
 
-from penhin_code.agent.runner import AgentRunner
 from penhin_code.agent.session import Session, open_session
 from penhin_code.infrastructure import config
 from penhin_code.runtime import models as runtime
@@ -51,8 +50,8 @@ def lifecycle(tmp_path, monkeypatch):
 
     monkeypatch.setattr("penhin.models.client.create_provider", connect)
     monkeypatch.setattr(runtime, "configured_context_window", lambda *_: 32_000)
-    runner = AgentRunner(
-        Session(open_session(tmp_path)), previous, workspace=Workspace(tmp_path)
+    runner = Session(
+        open_session(tmp_path), runtime=manager, workspace=Workspace(tmp_path)
     )
     runner.context_usage = {"estimated_input_tokens": 100}
     yield SimpleNamespace(
@@ -70,7 +69,7 @@ def test_switch_commits_model_and_executes_the_new_client(lifecycle):
     state = lifecycle
 
     state.runner.switch_model(
-        state.manager, "openai", "new", thinking_level="high"
+        "openai", "new", thinking_level="high"
     )
 
     assert state.runner.model is state.runner.agent.model is state.manager.current()
@@ -99,7 +98,7 @@ def test_failed_switch_preserves_the_executable_model(lifecycle, monkeypatch, fa
         monkeypatch.setattr(runtime, "set_model_selection", fail)
 
     with pytest.raises(OSError, match=f"{failure} failed"):
-        state.runner.switch_model(state.manager, "openai", "new")
+        state.runner.switch_model("openai", "new")
 
     assert state.runner.model is state.runner.agent.model is state.previous
     assert state.manager.current() is state.previous
@@ -118,7 +117,7 @@ def test_cleanup_failure_keeps_the_new_model_executable(lifecycle):
     state.previous_transport.close_error = OSError("old transport close failed")
 
     with pytest.raises(runtime.RuntimeCleanupError, match="old transport close failed"):
-        state.runner.switch_model(state.manager, "openai", "new")
+        state.runner.switch_model("openai", "new")
 
     assert state.runner.model is state.runner.agent.model is state.manager.current()
     assert state.runner.model is not state.previous
@@ -135,7 +134,7 @@ def test_reload_reconnects_the_execution_model(lifecycle, monkeypatch):
     monkeypatch.setattr(runtime, "configured_model", lambda _: "old")
     saved_config = config.CONFIG_FILE.read_bytes()
 
-    state.runner.reload_model(state.manager)
+    state.runner.reload_model()
 
     assert state.runner.model is state.runner.agent.model is state.manager.current()
     assert state.runner.model is not state.previous
@@ -158,9 +157,9 @@ def test_reload_without_live_credentials_clears_execution_model(
     if cleanup_fails:
         state.previous_transport.close_error = OSError("old transport close failed")
         with pytest.raises(OSError, match="old transport close failed"):
-            state.runner.reload_model(state.manager)
+            state.runner.reload_model()
     else:
-        state.runner.reload_model(state.manager)
+        state.runner.reload_model()
 
     assert state.runner.model is state.runner.agent.model is None
     assert not state.manager.available()
@@ -172,15 +171,52 @@ def test_reload_without_live_credentials_clears_execution_model(
     assert state.previous_transport.requests == []
 
 
-def test_runner_does_not_close_a_client_owned_by_its_caller(lifecycle):
+def test_session_closes_its_owned_runtime(lifecycle):
     state = lifecycle
-
     state.runner.close()
-
-    assert state.previous_transport.close_calls == 0
-    assert state.previous.generate_text(system="", prompt="Still owned by caller") == "old answer"
-    state.manager.close()
     assert state.previous_transport.close_calls == 1
+    assert not state.manager.available()
+
+
+def test_session_closes_owned_model_after_plugin_shutdown_failure(lifecycle, monkeypatch):
+    async def fail_shutdown():
+        raise OSError("plugin shutdown failed")
+
+    monkeypatch.setattr(lifecycle.runner.plugins, "close", fail_shutdown)
+    with pytest.raises(OSError, match="plugin shutdown failed"):
+        lifecycle.runner.close()
+    assert lifecycle.previous_transport.close_calls == 1
+    assert not lifecycle.manager.available()
+
+
+def test_sessions_keep_independent_model_ownership(lifecycle, tmp_path):
+    other_transport = Transport(text("other session"))
+    other_manager = runtime.RuntimeManager(lifecycle.manager.auth)
+    other_model = ModelClient(other_transport, "other", provider_id="openai")
+    other_manager._runtime = other_model
+    other = Session(open_session(tmp_path / "other"), runtime=other_manager)
+    try:
+        lifecycle.runner.switch_model("openai", "new", persist=False)
+        lifecycle.runner.close()
+
+        assert other.model is other_model
+        assert other.status().model == "other"
+        assert other_transport.close_calls == 0
+        assert other.run("Continue independently").text == "other session"
+    finally:
+        other.close()
+    assert other_transport.close_calls == 1
+
+
+def test_session_does_not_close_a_borrowed_client(tmp_path):
+    transport = Transport(text("still available"))
+    model = ModelClient(transport, "offline")
+    session = Session(open_session(tmp_path), model)
+    session.close()
+    assert transport.close_calls == 0
+    assert model.generate_text(system="", prompt="Continue") == "still available"
+    model.close()
+    assert transport.close_calls == 1
 
 
 def test_switch_waits_for_the_inflight_run_to_finish(lifecycle):
@@ -209,7 +245,7 @@ def test_switch_waits_for_the_inflight_run_to_finish(lifecycle):
 
     def switch():
         switch_thread.append(get_ident())
-        state.runner.switch_model(state.manager, "openai", "new")
+        state.runner.switch_model("openai", "new")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         running = pool.submit(state.runner.run, "Finish this request first")

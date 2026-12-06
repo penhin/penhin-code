@@ -74,7 +74,7 @@ def test_shell_permission_choices(tmp_path, make_runner, reply, expected):
     assert runner.run("create").status == "waiting"
     assert runner.resume(runner.input_request.id, reply).status == "complete"
     assert (tmp_path / "created.txt").exists() == expected
-    assert runner.session.approval.is_approved(
+    assert runner.approval.is_approved(
         bash, {"command": "touch created.txt"}
     ) == (reply in {"2", "3"})
 
@@ -94,7 +94,7 @@ def test_invalid_nested_arguments_never_reach_tools(tmp_path, make_runner):
         mode="full-access",
     )
     assert runner.run("fix").status == "complete"
-    assert results(runner.session)[0]["error"]
+    assert results(runner)[0]["error"]
     assert (tmp_path / "note.txt").read_text() == "before"
 
 
@@ -123,11 +123,11 @@ def test_auto_review_allows_inspection_reviews_edit_and_waits_for_uncertain_shel
     assert runner.run("inspect and update").status == "waiting"
     assert (tmp_path / "note.txt").read_text() == "before"
     assert not (tmp_path / "created.txt").exists()
-    assert [item["error"] for item in results(runner.session)] == [None]
+    assert [item["error"] for item in results(runner)] == [None]
     assert "-before" in runner.input_request.message
     assert runner.resume(runner.input_request.id, "1").status == "waiting"
     assert (tmp_path / "note.txt").read_text() == "after"
-    assert [item["error"] for item in results(runner.session)] == [None, None, None]
+    assert [item["error"] for item in results(runner)] == [None, None, None]
     assert len(provider.requests) == 4
     assert runner.resume(runner.input_request.id, "1").status == "complete"
     assert (tmp_path / "created.txt").read_text() == "content"
@@ -149,7 +149,7 @@ def test_project_instructions_and_skills_refresh_on_each_request(tmp_path, make_
     assert "Keep things modular" in provider.requests[1].messages[0]["content"]
     assert "Review changes carefully" in provider.requests[1].system
     assert not any(
-        "project_instructions" in str(message) for message in runner.session.messages
+        "project_instructions" in str(message) for message in runner.messages
     )
 
 
@@ -157,8 +157,8 @@ def test_metadata_revision_conflict_does_not_overwrite_another_owner(
     tmp_path, make_runner
 ):
     runner, _ = make_runner(text())
-    second = Session(open_session(tmp_path, runner.session.core.id))
-    runner.session.update_metadata(name="first")
+    second = Session(open_session(tmp_path, runner.core.id))
+    runner.update_metadata(name="first")
     with pytest.raises(SessionConflict):
         second.update_metadata(name="second")
     assert open_session(tmp_path, second.core.id).state.metadata["name"] == "first"
@@ -224,7 +224,7 @@ def test_deactivation_prevents_a_waiting_plugin_call(make_runner, monkeypatch):
     runner.deactivate_plugin("counter")
     assert runner.resume(request.id, "1").status == "complete"
     assert "executed" not in events
-    assert "tool_changed" in results(runner.session)[0]["error"]
+    assert "tool_changed" in results(runner)[0]["error"]
 
 
 def test_limit_can_continue_without_repeating_completed_tool(make_runner):
@@ -232,19 +232,20 @@ def test_limit_can_continue_without_repeating_completed_tool(make_runner):
     runner.agent.max_turns = 1
     assert runner.run("inspect").status == "limit"
     assert runner.run().status == "complete"
-    assert len(results(runner.session)) == 1
+    assert len(results(runner)) == 1
     assert len(provider.requests) == 2
 
 
-def test_prefix_approval_is_scoped_to_the_offered_command_family(make_runner):
+@pytest.mark.parametrize("reply", ["3", "permission.allow_prefix"])
+def test_prefix_approval_is_scoped_to_the_offered_command_family(make_runner, reply):
     runner, _ = make_runner(call("bash", {"command": "git status --short"}), text())
     runner.run("inspect")
     assert "3" in dict(runner.input_request.options)
-    runner.resume(runner.input_request.id, "3")
-    assert runner.session.approval.is_approved(
+    runner.resume(runner.input_request.id, reply)
+    assert runner.approval.is_approved(
         bash, {"command": "git status --porcelain"}
     )
-    assert not runner.session.approval.is_approved(
+    assert not runner.approval.is_approved(
         bash, {"command": "git push"}
     )
 
@@ -268,11 +269,11 @@ def test_plugin_session_approval_does_not_cover_different_arguments(
     runner.activate_plugin("approval_plugin:create")
     runner.run("write")
     assert runner.resume(runner.input_request.id, "2").status == "waiting"
-    assert runner.session.core.inspect().waiting.payload["arguments"] == {
+    assert runner.core.inspect().waiting.payload["arguments"] == {
         "value": "two"
     }
     runner.resume(runner.input_request.id, "4")
-    assert results(runner.session)[-1]["error"] == "permission_denied"
+    assert results(runner)[-1]["error"] == "permission_denied"
 
 
 def test_approving_a_removed_plugin_does_not_grant_future_tools(
@@ -288,11 +289,11 @@ def test_approving_a_removed_plugin_does_not_grant_future_tools(
     runner.deactivate_plugin("counter")
     runner.agent.max_turns = 1
     runner.resume(request.id, "2")
-    assert not runner.session.approval.approved
+    assert not runner.approval.approved
     runner.activate_plugin(reference)
     # The removed calls were recorded as changed/unknown, without invoking the new instance.
     runner.run()
-    assert not runner.session.approval.is_approved(
+    assert not runner.approval.is_approved(
         runner.plugins.catalog()["counter__count"], {}
     )
 
@@ -329,4 +330,4 @@ def test_session_grant_reuses_exact_calls_but_expires_on_plugin_version_change(
     assert runner.run("write again").status == "waiting"
     assert executed == ["one", "one"]
     assert runner.resume(runner.input_request.id, "4").status == "complete"
-    assert results(runner.session)[-1]["error"] == "permission_denied"
+    assert results(runner)[-1]["error"] == "permission_denied"

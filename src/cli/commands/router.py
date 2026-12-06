@@ -120,9 +120,9 @@ class CommandRouter:
         return PluginInvocation(text, command, args)
 
     def invoke_plugin(self, invocation, context, *, bind_capabilities=None) -> str | None:
-        if context is None or context.runner is None:
+        if context is None:
             raise ValueError("No active session")
-        feedback = context.runner.invoke_command(
+        feedback = context.invoke_command(
             invocation.command, args=invocation.args, bind_capabilities=bind_capabilities,
         )
         if feedback is not None:

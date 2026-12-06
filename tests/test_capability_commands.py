@@ -18,9 +18,7 @@ from penhin import (
 )
 from penhin.capabilities import DraftEditor, InvocationExpired
 from penhin_code import core_host
-from penhin_code.agent.runner import AgentRunner
-from penhin_code.agent.session import Session
-from penhin_code.agent.session import open_session, session_store
+from penhin_code.agent.session import Session, open_session, session_store
 from penhin_code.cli import main as main_module
 from penhin_code.cli.commands.router import CommandRouter, LocalCommandCompleter
 from penhin_code.infrastructure import config
@@ -69,20 +67,19 @@ def forbid_model(*args, **kwargs):
 
 
 def terminal_model(monkeypatch, model):
-    monkeypatch.setattr(main_module.runtime_manager, "initialize", lambda **_: None)
-    monkeypatch.setattr(main_module.runtime_manager, "current", lambda: model)
+    monkeypatch.setattr(main_module.RuntimeManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main_module.RuntimeManager, "current", lambda _self: model)
     monkeypatch.setattr(
-        main_module.runtime_manager, "available", lambda: model is not None
+        main_module.RuntimeManager, "available", lambda _self: model is not None
     )
-    monkeypatch.setattr(main_module.runtime_manager, "close", lambda: None)
+    monkeypatch.setattr(main_module.RuntimeManager, "close", lambda _self: None)
 
 
 @pytest.fixture
 def local_host(tmp_path):
     router = CommandRouter()
     runtime = PluginRuntime(contribution_handlers={Command: router})
-    session = Session(CoreSession())
-    runner = AgentRunner(session, None, plugins=runtime, workspace=Workspace(tmp_path))
+    session = runner = Session(CoreSession(), plugins=runtime, workspace=Workspace(tmp_path))
     try:
         yield router, session, runner
     finally:
@@ -98,8 +95,8 @@ def test_discovery_and_help_need_neither_factory_nor_model(
         EntryPoint(name, lambda: pytest.fail("factory must stay unloaded"))
         for name in ("voice", "spellcheck")
     )
-    monkeypatch.setattr(main_module.runtime_manager, "initialize", forbid_model)
-    monkeypatch.setattr(main_module.runtime_manager, "current", forbid_model)
+    monkeypatch.setattr(main_module.RuntimeManager, "initialize", forbid_model)
+    monkeypatch.setattr(main_module.RuntimeManager, "current", forbid_model)
     monkeypatch.setattr(ModelClient, "connect", forbid_model)
     outputs = []
     monkeypatch.setattr(main_module.ui, "print_json", outputs.append)

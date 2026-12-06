@@ -250,19 +250,22 @@ penhin-core --workspace ./my-project --session SESSION_ID --resolve CALL_ID --re
 | `penhin` 依赖 | Agent 执行、原生工具校验、会话存储、恢复、压缩、Provider、认证、插件运行 |
 | `cli/` | `main.py` 管理输入队列与执行生命周期，`ui.py` 管理展示、草稿及录音交互；`audio.py` 隔离设备采集，`modules.py` 负责模块管理，`outputs.py` 负责报告展示 |
 | `cli/commands/` | `providers.py` 负责登录与模型选择，`settings.py` 负责偏好设置，`session.py` 负责会话操作 |
-| `agent/` | `runner.py` 编排执行，`session.py` 完整管理规划、澄清、持久化与续跑，`context.py` 构建模型请求并管理历史压缩 |
+| `agent/` | `session.py` 统一执行、规划、澄清、模型与历史切换及资源关闭，`context.py` 构建模型请求并管理历史压缩 |
 | `tools/` | `files.py` 定义和执行 read/edit，`shell.py` 定义命令工具及限制，`processes.py` 管理命令进程与后台句柄，`workspace.py` 管理工作区及资源归属，`outputs.py` 管理工具输出 |
-| `permissions.py` | 权限模式、决策、预览、审批选项、回复处理与会话授权 |
+| `permissions.py` | 权限模式、决策、审批动作及标签、回复处理与会话授权；工具专属校验与预览归工具模块 |
+| `interaction.py` | 终端与 JSON 共用的请求身份、选项显示、动作解析及序列化 |
 | `runtime/models.py` | 模型目录、配置解析、客户端构建与切换 |
 | `runtime/enhancements.py` | 可选能力的发现、启停和当前实例关联 |
 | `auth.py` | 宿主凭据位置与存储后端策略 |
 | `infrastructure/` | 配置持久化、可选模块安装、原子文件写入、进程指标 |
 
+终端和 JSON 共用 `Session` 的完整操作与状态快照，不访问其执行内部对象。每次启动独立创建模型管理器并交给会话关闭；不存在命令执行后由入口补做模型同步的流程。
+
 领域术语见 [CONTEXT.md](CONTEXT.md)。工具、会话与插件的内核接口以 [Penhin 文档](https://github.com/penhin/penhin#readme)为准。
 
 文件归属、合并依据和内部导入迁移见 [模块职责审计](docs/module-responsibilities.md)。源码新增或移动文件后，strict editable 开发环境需执行 `uv pip install --no-deps -e .` 刷新安装映射。
 
-后续 Runtime 职责收敛、公开 API 与导入、模型与认证、结果契约以及插件系统的目标和实施顺序，见 [架构设计与实施计划](docs/architecture-design.md)。该文档区分现有能力、拟新增接口和各阶段验收条件。
+Runtime、公开 API、模型与认证、结果契约及插件系统的分阶段设计与历史验收记录，见 [架构设计与实施计划](docs/architecture-design.md)。当前宿主边界以模块职责文档为准。
 
 ```sh
 uv run pytest -q

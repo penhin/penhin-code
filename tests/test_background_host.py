@@ -59,7 +59,7 @@ def test_command_reports_do_not_merge_unrelated_foreground_commands(make_runner)
 def test_restored_report_and_background_completion_share_current_evidence(make_runner):
     runner, _ = make_runner(text("started"), text("another task"))
     runner.run("start service")
-    revision = runner.session.revision
+    revision = runner.revision
     record = runner.workspace.on_command
     record(command_record())
     original = runner.report

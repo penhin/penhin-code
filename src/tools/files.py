@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 from typing import Annotated, Callable
 
-from penhin import ToolInput, ToolResult, tool
+from penhin import ToolInput, ToolResult, redact_text, tool
 from pydantic import Field
 
 from penhin_code.infrastructure.atomic_io import atomic_write_text
@@ -21,6 +21,15 @@ from penhin_code.tools.workspace import (
     is_ignored_path,
     iter_workspace_files,
     workspace_root,
+)
+
+
+USAGE_INSTRUCTIONS = (
+    "Workspace discovery excludes .venv, .git, __pycache__, credentials and internal state files. These exclusions are handled by read, not by writing shell exclusion lists.\n"
+    'Discover with read(path="."), filter filenames with pattern="**/*.py", or search contents with query="literal text". '
+    "Follow next_offset for complete listings and file reads; obtain a file snapshot_id before editing. "
+    "- Use edit(edits=[...], creates=[...]) to group related file changes into one diff. creates is only for new paths; existing files need exact replacements and current read snapshots. Use bash for command-line workflows and verification.\n"
+    "- For truncated results, read the output: reference using its next_offset. Outputs are retained locally, up to the stated storage limit.\n"
 )
 
 
@@ -97,6 +106,9 @@ def edit(
     if batch is not None or creates is not None:
         return run_edit_batch(batch or [], creates=[item.model_dump() for item in creates or []]).to_tool_result()
     return run_edit(path, old, new).to_tool_result()
+
+
+TOOLS = (read, edit)
 
 
 def file_signature(path: Path) -> tuple[int, int]:
@@ -256,6 +268,25 @@ def _read_directory(path: str, limit: int | None, offset: int, pattern: str | No
               "complete": next_offset is None},
         count=len(page), truncated=next_offset is not None or bounded.truncated,
     )
+
+
+def edit_approval_preview(arguments: dict, outputs) -> Result:
+    """Prepare a bounded review, or explain why this edit cannot be applied."""
+    try:
+        preview = redact_text(edit_preview(arguments))
+        if len(preview.encode("utf-8")) > 12_000:
+            saved = outputs.save(preview)
+            preview = (
+                bound_text(preview, max_bytes=12_000).text
+                + f"\nFull diff: {saved['output']}"
+            )
+        return Result.success(preview)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return Result.failure(
+            f"File change cannot be applied: {redact_text(str(error))}. Read the affected files and prepare a new change; repeating or approving this request will not fix it.",
+            code="invalid_edit", origin="edit_preflight",
+            next_step="Read current files, refresh snapshots and submit a corrected edit. creates requires a new path.",
+        )
 
 
 def edit_preview(arguments: dict) -> str:

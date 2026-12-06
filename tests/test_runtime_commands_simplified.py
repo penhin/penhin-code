@@ -3,7 +3,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from penhin import ModelClient
+from penhin import ModelClient, Session as CoreSession
+from penhin_code.agent.session import Session
 from penhin_code.cli import ui
 from penhin_code.cli.commands import providers as commands
 from penhin_code.cli.commands.router import CommandRouter, LocalCommandCompleter
@@ -20,21 +21,20 @@ def selection(tmp_path, monkeypatch):
     config.set_model_selection("deepseek", "deepseek-v4-pro", "low")
     manager = runtime.RuntimeManager()
     previous = SimpleNamespace(
-        provider_id="deepseek", model="deepseek-v4-pro", thinking_level="low", close=Mock(),
+        provider_id="deepseek", model="deepseek-v4-pro", thinking_level="low", context_window=128_000, max_tokens=8_000, close=Mock(),
     )
     manager._runtime = previous
     connections = []
 
     def connect(provider, model, **kwargs):
         client = SimpleNamespace(
-            provider_id=provider, model=model, thinking_level=kwargs["thinking_level"], close=Mock(),
+            provider_id=provider, model=model, thinking_level=kwargs["thinking_level"], context_window=128_000, max_tokens=8_000, close=Mock(),
         )
         connections.append(client)
         return client
 
     monkeypatch.setattr(ModelClient, "connect", connect)
     monkeypatch.setattr(runtime, "auth_service", lambda: object())
-    monkeypatch.setattr(commands, "runtime_manager", manager)
     monkeypatch.setattr(commands, "provider_auth_ids", lambda: ("deepseek",))
     monkeypatch.setattr(commands, "auth_resolver", lambda: SimpleNamespace(
         status=lambda provider: {"configured": True, "type": "api_key", "source": "test"},
@@ -42,9 +42,11 @@ def selection(tmp_path, monkeypatch):
     messages, errors = [], []
     monkeypatch.setattr(ui, "print_info", messages.append)
     monkeypatch.setattr(ui, "print_error", errors.append)
-    return SimpleNamespace(
-        manager=manager, previous=previous, connections=connections, messages=messages, errors=errors,
+    session = Session(CoreSession(), runtime=manager)
+    yield SimpleNamespace(
+        session=session, manager=manager, previous=previous, connections=connections, messages=messages, errors=errors,
     )
+    session.close()
 
 
 @pytest.mark.parametrize("language, thinking_title", [("en", "Choose a thinking level"), ("zh", "选择推理级别")])
@@ -60,7 +62,7 @@ def test_model_picker_applies_model_and_thinking_after_both_choices(selection, m
         return "deepseek/deepseek-v4-pro" if len(prompts) == 1 else "high"
 
     monkeypatch.setattr(ui, "prompt_select", choose)
-    assert CommandRouter().dispatch("/model")
+    assert CommandRouter().dispatch("/model", selection.session)
 
     assert prompts[1][0] == thinking_title
     assert prompts[1][2]["initial_value"] == "low"
@@ -86,7 +88,7 @@ def test_cancel_model_or_thinking_picker_preserves_runtime_and_settings(selectio
             raise interruption
 
     monkeypatch.setattr(ui, "prompt_select", choose)
-    commands.handle_model_command([])
+    commands.handle_model_command([], selection.session)
 
     assert selection.manager.current() is selection.previous
     assert config.CONFIG_FILE.read_bytes() == original_config
@@ -101,7 +103,7 @@ def test_unsupported_saved_thinking_level_uses_valid_initial_choice(selection, m
     prompts = Mock(side_effect=["deepseek/deepseek-v4-pro", "high"])
     monkeypatch.setattr(ui, "prompt_select", prompts)
 
-    commands.handle_model_command([])
+    commands.handle_model_command([], selection.session)
 
     assert prompts.call_args.kwargs["initial_value"] == "high"
     assert selection.manager.current().thinking_level == "high"
@@ -112,7 +114,7 @@ def test_model_without_thinking_support_skips_thinking_picker(selection, monkeyp
     prompt = Mock(side_effect=AssertionError("Unexpected thinking prompt"))
     monkeypatch.setattr(ui, "prompt_select", prompt)
 
-    commands.handle_model_command([])
+    commands.handle_model_command([], selection.session)
 
     prompt.assert_not_called()
     assert selection.manager.current().model == "custom-model"
@@ -124,7 +126,7 @@ def test_explicit_model_thinking_reference_remains_noninteractive(selection, mon
     prompt = Mock(side_effect=AssertionError("Explicit selection must not prompt"))
     monkeypatch.setattr(ui, "prompt_select", prompt)
 
-    assert CommandRouter().dispatch("/model deepseek/deepseek-v4-pro:max")
+    assert CommandRouter().dispatch("/model deepseek/deepseek-v4-pro:max", selection.session)
 
     prompt.assert_not_called()
     assert selection.manager.current().thinking_level == "max"
@@ -165,7 +167,7 @@ def test_escape_from_custom_model_returns_to_model_picker(selection, monkeypatch
     monkeypatch.setattr(ui, "prompt_select", select)
     monkeypatch.setattr(ui, "prompt_text", Mock(side_effect=ui.PromptBack))
 
-    commands.handle_model_command([])
+    commands.handle_model_command([], selection.session)
 
     assert select.call_count == 2
     assert selection.connections == []
@@ -189,7 +191,7 @@ def test_status_before_login_estimates_context_without_model_calls(selection, ma
     runner, provider = make_runner(with_model=False)
     selection.manager._runtime = None
 
-    assert CommandRouter().dispatch("/status", runner.session)
+    assert CommandRouter().dispatch("/status", runner)
 
     context_line = next(line for line in selection.messages if line.startswith(context_label))
     assert window_label in context_line
@@ -203,16 +205,16 @@ def test_status_before_login_estimates_context_without_model_calls(selection, ma
 def test_status_refreshes_context_and_includes_latest_usage_and_compaction(selection, make_runner):
     runner, provider = make_runner(text("long answer " * 1000), text("concise summary"))
     router = CommandRouter()
-    router.dispatch("/status", runner.session)
+    router.dispatch("/status", runner)
     initial_tokens = runner.context_usage["estimated_input_tokens"]
     runner.run("Investigate this task")
-    router.dispatch("/status", runner.session)
+    router.dispatch("/status", runner)
     assert runner.context_usage["estimated_input_tokens"] > initial_tokens + 1000
     runner.compact()
     requests_before = len(provider.requests)
     selection.messages.clear()
 
-    router.dispatch("/status", runner.session)
+    router.dispatch("/status", runner)
 
     usage = runner.context_usage
     assert any(f"{usage['reserve_output_tokens']:,} reserved for output" in line for line in selection.messages)

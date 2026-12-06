@@ -362,7 +362,3 @@ class RuntimeManager:
     setting_source = staticmethod(setting_source)
     mark_setting_source = staticmethod(mark_setting_source)
     load_environment = staticmethod(load_environment)
-
-
-# The CLI application has one manager. Core execution always receives a client explicitly.
-runtime_manager = RuntimeManager()

@@ -41,6 +41,7 @@ def test_kernel_implementations_and_old_plugin_platform_are_retired():
 
 def test_same_responsibility_fragments_are_retired():
     retired = (
+        "agent/runner.py",
         "approval_rules.py",
         "agent/clarification.py",
         "agent/dialogue.py",
@@ -78,7 +79,7 @@ def test_same_responsibility_fragments_are_retired():
 
 
 def test_host_imports_core_and_does_not_import_terminal_into_business_tools():
-    assert "penhin" in imports(PACKAGE / "agent/runner.py")
+    assert "penhin" in imports(PACKAGE / "agent/session.py")
     for module in ("tools/files.py", "tools/shell.py", "agent/session.py"):
         assert "penhin" in imports(PACKAGE / module)
     for area in ("agent", "tools", "runtime", "infrastructure"):
@@ -86,10 +87,24 @@ def test_host_imports_core_and_does_not_import_terminal_into_business_tools():
             assert not {name for name in imports(path) if name.startswith("penhin_code.cli")}
 
 
+def test_presenters_use_session_operations_instead_of_execution_internals():
+    paths = [*(PACKAGE / "cli").rglob("*.py"), PACKAGE / "core_host.py"]
+    for path in paths:
+        tree = ast.parse(path.read_text())
+        forbidden = {"core", "agent", "runner", "runtime_manager"}
+        leaked = {
+            node.attr for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute) and node.attr in forbidden
+        }
+        assert not leaked, (path, leaked)
+        if path != PACKAGE / "cli/main.py":
+            assert "penhin_code.runtime.models.RuntimeManager" not in imports(path)
+
+
 def test_importing_host_does_not_load_terminal_or_vendor_sdks():
     result = subprocess.run([sys.executable, "-c", '''
 import sys
-from penhin_code.agent.runner import AgentRunner
+from penhin_code.agent.session import Session
 from penhin import Agent
 assert not [name for name in sys.modules if name.startswith(('penhin_code.cli', 'openai.', 'anthropic.'))]
 '''], cwd=ROOT, text=True, capture_output=True)

@@ -19,22 +19,19 @@ from penhin_code.permissions import PERMISSION_CYCLE
 
 @pytest.fixture
 def runtime_status(monkeypatch):
-    from penhin_code.runtime.models import runtime_manager
-
-    context = SimpleNamespace(messages=[])
-    runtime = SimpleNamespace(context_window=200_000, provider_id="deepseek", model="deepseek-v4-flash")
+    from tests.helpers import display_session
+    context = display_session()
     monkeypatch.setattr(ui, "status_context", context)
-    monkeypatch.setattr(runtime_manager, "current", lambda: runtime)
-    monkeypatch.setattr(runtime_manager, "configured_provider", lambda: "openai")
-    monkeypatch.setattr(runtime_manager, "status", lambda: SimpleNamespace(model="configured-but-not-active"))
-    monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: "default")
-    return context, runtime
+    yield context, context.model
+    context.close()
+    context.model.close()
+
 
 
 @pytest.mark.parametrize("width", [48, 56, 80, 100])
 @pytest.mark.parametrize("mode", PERMISSION_CYCLE)
 def test_status_fits_one_line_with_permission_before_right_aligned_identity(runtime_status, monkeypatch, width, mode):
-    monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: mode)
+    runtime_status[0].set_permission_mode(mode, persist=False)
     line = ui._status_line(width)
     left = "0.0% · 0.0k / 200k"
 
@@ -48,15 +45,15 @@ def test_status_fits_one_line_with_permission_before_right_aligned_identity(runt
 
 @pytest.mark.parametrize("width", [1, 12, 24, 32, 40])
 def test_extremely_small_status_prioritizes_permissions(runtime_status, monkeypatch, width):
-    monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: "full-access")
+    runtime_status[0].set_permission_mode("full-access", persist=False)
     line = ui._status_line(width)
     assert ui._terminal_width(line) <= width
     if width >= len("permissions:full-access"):
         assert "permissions:full-access" in line
 
 
-def test_status_uses_live_settings(runtime_status, monkeypatch):
-    monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: "auto-review")
+def test_status_uses_live_session_settings(runtime_status, monkeypatch):
+    runtime_status[0].set_permission_mode("auto-review", persist=False)
     assert "permissions:auto-review" in ui._status_line(100)
     assert ui._status_line(100).endswith("deepseek/v4-flash")
     assert "sandbox:on" not in ui._status_line(100)

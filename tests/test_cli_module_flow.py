@@ -23,7 +23,7 @@ def english_interface(monkeypatch, tmp_path):
 
 @pytest.fixture
 def local_commands_only(monkeypatch):
-    monkeypatch.setattr(main, "drive_runner", forbid_agent_or_installation)
+    monkeypatch.setattr(main, "drive_session", forbid_agent_or_installation)
     monkeypatch.setattr(ModelClient, "connect", forbid_agent_or_installation)
     monkeypatch.setattr(modules, "install_modules", forbid_agent_or_installation)
 
@@ -87,10 +87,10 @@ def test_once_bare_module_lists_locally_without_a_model_or_history(
 ):
     session = Session(CoreSession())
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(main.runtime_manager, "initialize", lambda **_: None)
-    monkeypatch.setattr(main.runtime_manager, "available", lambda: False)
-    monkeypatch.setattr(main.runtime_manager, "close", lambda: None)
-    monkeypatch.setattr(main, "_session_for_args", lambda _: session)
+    monkeypatch.setattr(main.RuntimeManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main.RuntimeManager, "available", lambda _self: False)
+    monkeypatch.setattr(main.RuntimeManager, "close", lambda _self: None)
+    monkeypatch.setattr(main, "_session_for_args", lambda _, **kwargs: session)
     monkeypatch.setattr(modules.sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(ui, "prompt_select", forbid_agent_or_installation)
 

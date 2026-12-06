@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from penhin_code.permissions import ALLOW, ASK_USER, review_bash
+from penhin_code.tools.shell import ALLOW, ASK_USER, review_bash
 from penhin_code.tools.shell import run_bash
 from penhin_code.tools.workspace import using_workspace
 from tests.helpers import call, text
@@ -41,7 +41,7 @@ def test_preflight_blocks_before_asking_and_matches_execution(make_runner):
         mode="auto-review",
     )
     assert runner.run("inspect").status == "complete"
-    result = results(runner.session)[0]
+    result = results(runner)[0]
     assert result["error"] == "permission_denied"
     assert result["value"]["meta"]["code"] == "workspace_escape"
     assert result["value"]["meta"]["subject"] == "/etc/passwd"
@@ -86,7 +86,7 @@ def test_create_rechecks_nonexistence_after_approval(tmp_path, make_runner):
     assert runner.run("create").status == "waiting"
     (tmp_path / "new.txt").write_text("user")
     assert runner.resume(runner.input_request.id, "1").status == "complete"
-    assert results(runner.session)[0]["value"]["meta"]["code"] == "invalid_edit"
+    assert results(runner)[0]["value"]["meta"]["code"] == "invalid_edit"
     assert (tmp_path / "new.txt").read_text() == "user"
 
 

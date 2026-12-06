@@ -23,15 +23,19 @@ async def until(predicate):
 
 
 def run_terminal(tmp_path, monkeypatch, plugin, scenario, *, use_capability=False):
-    session = Session(CoreSession())
+    sessions = []
     failures, terminals = [], []
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(main.runtime_manager, "initialize", lambda **_: None)
-    monkeypatch.setattr(main.runtime_manager, "available", lambda: False)
-    monkeypatch.setattr(main.runtime_manager, "configured_provider", lambda: None)
-    monkeypatch.setattr(main.runtime_manager, "close", lambda: None)
-    monkeypatch.setattr(main, "_session_for_args", lambda _: session)
-    monkeypatch.setattr("penhin_code.agent.runner.load_plugin", lambda _: plugin)
+    monkeypatch.setattr(main.RuntimeManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main.RuntimeManager, "available", lambda _self: False)
+    monkeypatch.setattr(main.RuntimeManager, "configured_provider", lambda _self: None)
+    monkeypatch.setattr(main.RuntimeManager, "close", lambda _self: None)
+    def open_session(args, **kwargs):
+        session = Session(CoreSession(), **kwargs)
+        sessions.append(session)
+        return session
+    monkeypatch.setattr(main, "_session_for_args", open_session)
+    monkeypatch.setattr("penhin_code.agent.session.load_plugin", lambda _: plugin)
     if use_capability:
         point = SimpleNamespace(name="workflows", load=lambda: lambda: plugin)
         monkeypatch.setattr(
@@ -66,7 +70,7 @@ def run_terminal(tmp_path, monkeypatch, plugin, scenario, *, use_capability=Fals
             assert ui.active_terminal is None
             assert ui.restore_queued_prompts is None
             assert all(item._closed for item in terminals)
-            assert session.messages == []
+            assert sessions[0].messages == []
             if failures:
                 raise failures[0]
     return terminals[0]
@@ -145,11 +149,11 @@ def test_exit_cancels_command_and_reports_worker_shutdown_failure(tmp_path, monk
 def test_once_rejects_draft_plugin_before_startup_without_model(tmp_path, monkeypatch):
     started = []
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(main.runtime_manager, "initialize", lambda **_: None)
-    monkeypatch.setattr(main.runtime_manager, "available", lambda: False)
-    monkeypatch.setattr(main.runtime_manager, "close", lambda: None)
-    monkeypatch.setattr(main, "_session_for_args", lambda _: Session(CoreSession()))
-    monkeypatch.setattr("penhin_code.agent.runner.load_plugin", lambda _: Plugin(
+    monkeypatch.setattr(main.RuntimeManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main.RuntimeManager, "available", lambda _self: False)
+    monkeypatch.setattr(main.RuntimeManager, "close", lambda _self: None)
+    monkeypatch.setattr(main, "_session_for_args", lambda _, **kwargs: Session(CoreSession(), **kwargs))
+    monkeypatch.setattr("penhin_code.agent.session.load_plugin", lambda _: Plugin(
         "draft", "1", requires=(DraftEditor,), startup=lambda: started.append(True),
         contributions=(Command("insert", "Insert", lambda ctx: None),),
     ))
@@ -230,7 +234,7 @@ def test_restore_queue_during_question_keeps_pending_commands_and_answer_separat
         assert terminal.composer.text == "/work:later!"
         assert executed == []
         release.set()
-        await until(lambda: not ui.status_context.runner.busy)
+        await until(lambda: not ui.status_context.busy)
         assert executed == []
 
     run_terminal(tmp_path, monkeypatch, plugin, scenario)
@@ -273,7 +277,7 @@ def test_restore_queue_waits_until_special_input_finishes(tmp_path, monkeypatch,
         await until(lambda: terminal.composer.text.endswith("?"))
         assert terminal.composer.text == "/work:later\n\nworking draft!?"
         release.set()
-        await until(lambda: not ui.status_context.runner.busy)
+        await until(lambda: not ui.status_context.busy)
         assert executed == []
 
     run_terminal(tmp_path, monkeypatch, plugin, scenario)

@@ -26,10 +26,36 @@ async def until(predicate):
     await asyncio.wait_for(poll(), 5)
 
 
+@pytest.mark.parametrize("operation", ["restore_session", "fork_session"])
+def test_history_change_invalidates_bound_draft_even_if_observer_fails(make_runner, operation):
+    def broken_observer(*_args, **_kwargs):
+        raise OSError("display unavailable")
+
+    session, _ = make_runner(text("first"), text("second"), on_event=broken_observer)
+    session.run("first")
+    revision = session.revision
+    session.run("second")
+
+    async def exercise():
+        terminal = TerminalInterface(lambda _: pytest.fail("must not submit"))
+        try:
+            editor = terminal.bind_draft(terminal.capture_draft(session), InvocationScope())
+            draft = await editor.read()
+            getattr(session, operation)(revision)
+            with pytest.raises(CapabilityUnavailable, match="session changed"):
+                await editor.replace("obsolete plugin result", expected_revision=draft.revision)
+            assert terminal.composer.text == draft.text
+        finally:
+            terminal.close()
+
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        asyncio.run(exercise())
+
+
 def test_draft_revisions_edits_session_identity_and_invocation_lifetime():
     async def exercise():
         terminal = TerminalInterface(lambda _: pytest.fail("draft edits must not submit"))
-        session = SimpleNamespace(core=object())
+        session = SimpleNamespace(interaction_identity=object())
         token = CancellationToken()
         scope = InvocationScope(token)
         editor = terminal.bind_draft(terminal.capture_draft(session), scope)
@@ -52,7 +78,7 @@ def test_draft_revisions_edits_session_identity_and_invocation_lifetime():
             with pytest.raises(InvocationExpired):
                 await editor.read()
             current = terminal.bind_draft(terminal.capture_draft(session), InvocationScope())
-            session.core = object()
+            session.interaction_identity = object()
             with pytest.raises(CapabilityUnavailable, match="session changed"):
                 await current.read()
             current = terminal.bind_draft(terminal.capture_draft(session), InvocationScope())
@@ -80,12 +106,12 @@ def test_only_successful_history_changes_invalidate_draft_capabilities(make_runn
     adapter = TerminalAgentAdapter()
     runner, _provider = make_runner(text("first"), text("second"), on_event=adapter.emit)
     runner.run("first")
-    revision = runner.session.revision
+    revision = runner.revision
     runner.run("second")
 
     async def exercise(pipe):
         terminal = TerminalInterface(lambda _: pytest.fail("history changes must not submit"))
-        ui.activate_terminal(terminal, runner.session)
+        ui.activate_terminal(terminal, runner)
         task = asyncio.create_task(terminal.app.run_async(set_exception_handler=False))
         try:
             await until(lambda: terminal.app.is_running)
@@ -94,33 +120,33 @@ def test_only_successful_history_changes_invalidate_draft_capabilities(make_runn
             # The event must invalidate even a capability without a core-identity guard.
             editor = terminal.bind_draft(terminal.capture_draft(), InvocationScope())
             snapshot = await editor.read()
-            core = runner.session.core
-            current_revision = runner.session.revision
+            core = runner.core
+            current_revision = runner.revision
 
             await asyncio.wait_for(asyncio.to_thread(
-                session_commands.handle_tree_command, [], runner.session,
+                session_commands.handle_tree_command, [], runner,
             ), 5)
             assert await editor.read() == snapshot
 
             await asyncio.wait_for(asyncio.to_thread(
-                command, [str(current_revision + 1000)], runner.session,
+                command, [str(current_revision + 1000)], runner,
             ), 5)
-            assert runner.session.core is core
-            assert runner.session.revision == current_revision
+            assert runner.core is core
+            assert runner.revision == current_revision
             assert await editor.read() == snapshot
             await editor.replace("still editable", expected_revision=snapshot.revision)
             snapshot = await editor.read()
             draft = terminal.composer.buffer.document
 
             await asyncio.wait_for(asyncio.to_thread(
-                command, [str(revision)], runner.session,
+                command, [str(revision)], runner,
             ), 5)
             assert terminal.composer.buffer.document == draft
             with pytest.raises(CapabilityUnavailable):
                 await editor.read()
             with pytest.raises(CapabilityUnavailable):
                 await editor.replace("late overwrite", expected_revision=snapshot.revision)
-            current = terminal.bind_draft(terminal.capture_draft(runner.session), InvocationScope())
+            current = terminal.bind_draft(terminal.capture_draft(runner), InvocationScope())
             assert (await current.read()).text == draft.text
         finally:
             ui.deactivate_terminal()

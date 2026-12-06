@@ -24,12 +24,13 @@ def language(monkeypatch):
 
 @pytest.fixture
 def runtime_status(monkeypatch):
-    from penhin_code.runtime.models import runtime_manager
+    from tests.helpers import display_session
+    context = display_session()
+    monkeypatch.setattr(ui, "status_context", context)
+    yield context
+    context.close()
+    context.model.close()
 
-    monkeypatch.setattr(ui, "status_context", SimpleNamespace(messages=[], permission_mode="default"))
-    monkeypatch.setattr(runtime_manager, "current", lambda: SimpleNamespace(context_window=200_000))
-    monkeypatch.setattr(runtime_manager, "configured_provider", lambda: "deepseek")
-    monkeypatch.setattr(runtime_manager, "status", lambda: SimpleNamespace(model="deepseek-v4-flash"))
 
 
 @pytest.mark.parametrize("width", [40, 56, 100])
@@ -213,9 +214,9 @@ def test_standalone_module_list_has_one_output_line_at_40_columns(locale, langua
 def test_module_list_stays_borderless_and_one_line_per_entry_after_resize(locale, language, runtime_status, monkeypatch):
     language[0] = locale
     size = [Size(rows=18, columns=100)]
-    context = SimpleNamespace(runner=SimpleNamespace(
+    context = SimpleNamespace(
         capability_status=lambda: [{"name": "custom-中文-extension", "enabled": True}],
-    ))
+    )
 
     async def exercise():
         terminal = ui.TerminalInterface(lambda _message: None)
