@@ -13,7 +13,7 @@ from penhin_code.tools.workspace import Workspace
 
 from penhin_code.agent.session import Session as CodingSession
 from penhin_code.agent.session import load_session
-from penhin_code.runtime.enhancements import discover_enhancements
+from penhin_code.modules import discover_enhancements
 
 
 def main(argv=None, *, connect=None) -> int:

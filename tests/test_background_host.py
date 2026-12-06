@@ -6,7 +6,7 @@ import pytest
 
 from penhin import ModelClient
 from penhin_code import core_host
-from penhin_code.cli import i18n, outputs
+from penhin_code.cli import outputs, ui
 from penhin_code.permissions import ApprovalFlow
 from penhin_code.tools.shell import task_output, task_stop
 from tests.helpers import Provider, call, text
@@ -122,7 +122,7 @@ def test_runner_closes_workspace_even_when_plugin_shutdown_fails(
 def test_report_shows_running_command_without_a_fake_exit_code(
     monkeypatch, language, label
 ):
-    monkeypatch.setattr(i18n, "get_language", lambda: language)
+    monkeypatch.setattr(ui, "get_language", lambda: language)
     rendered = outputs.report_text({"status": "complete", "commands": [command_record()]})
     assert f"[{label}]" in rendered
     assert "None" not in rendered

@@ -15,6 +15,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Changed
 
+- Consolidate terminal event handling into `cli/main.py`, UI language and process status into `cli/ui.py`, small commands and registration into `cli/commands.py`, and optional-module installation and activation into `modules.py`. Move provider dialogs to `cli/providers.py`; reduce Python source files from 39 to 32 without forwarding modules.
 - Merge `AgentRunner` and the coding `Session` into one session owner for execution, planning, replies, model selection, history changes and shutdown. Internal callers now construct `Session(core, model)` or `Session(core, runtime=manager)`; remove the old runner module and global model manager.
 - Share session status, JSON snapshots and semantic input choices across terminal and automation entry points; preserve numeric reply keys, persisted request IDs and native tool fingerprints.
 - Keep tool instructions, edit approval previews and shell review rules beside their implementations; register tool modules once at session composition.

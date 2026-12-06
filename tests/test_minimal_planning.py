@@ -3,7 +3,7 @@ import json
 import pytest
 
 from penhin_code.agent.session import PlanningState
-from penhin_code.cli.commands.session import handle_plan_command
+from penhin_code.cli.commands import handle_plan_command
 from tests.helpers import call, text
 from tests.test_runner import results
 

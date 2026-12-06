@@ -329,13 +329,13 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
     from prompt_toolkit.data_structures import Size
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.output.vt100 import Vt100_Output
-    from penhin_code.cli.commands.router import CommandRouter, LocalCommandCompleter
+    from penhin_code.cli.commands import CommandRouter, LocalCommandCompleter
     from penhin_code.skills import SkillLoader
 
     skill = tmp_path / "skills" / "review" / "SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: review\ndescription: Review code changes\n---\nReview the diff.\n")
-    monkeypatch.setattr("penhin_code.cli.commands.router.load_skill", SkillLoader(tmp_path / "skills"))
+    monkeypatch.setattr("penhin_code.cli.commands.load_skill", SkillLoader(tmp_path / "skills"))
     monkeypatch.setattr(ui.TerminalInterface, "_bottom_toolbar", lambda self: "STATUS")
 
     async def until(predicate):
@@ -577,7 +577,7 @@ def test_planning_choice_switches_to_blank_composer_and_returns_free_text(monkey
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.output.vt100 import Vt100_Output
     from prompt_toolkit.data_structures import Size
-    from penhin_code.cli.commands.router import CommandRouter, LocalCommandCompleter
+    from penhin_code.cli.commands import CommandRouter, LocalCommandCompleter
 
     async def exercise(pipe, output):
         terminal = ui.TerminalInterface(

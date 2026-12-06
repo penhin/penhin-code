@@ -105,7 +105,7 @@ penhin-code 使用可独立安装的增强模块，默认不安装或启用可�
 | penhin `src/plugins.py` | `Plugin` 提供 tools、上下文变换、观察者和无参 startup/shutdown；Runtime 管理激活及 Agent 租约 | 增加宿主贡献、必需能力校验、注册所有权和命令调用生命周期 |
 | penhin `src/plugins.py` | `load_plugin()` 支持 entry point 和 `module:factory`；标准 CLI 调用无参工厂 | 保留发现、显式激活和工厂形式 |
 | penhin-code [Session](../src/agent/session.py) | 组合编码策略与 Agent；还自行预估压缩阈值、捕获预算错误并继续执行 | 收敛通用执行编排；保留编码规划、展示投影、工作区和报告策略 |
-| penhin-code [命令路由](../src/cli/commands/router.py) | 内置命令静态注册，处理器直接接收宿主 `Session` | 增加可撤销的插件命令注册；内部 `CommandSpec` 不直接变成插件 SDK |
+| penhin-code [命令路由](../src/cli/commands.py) | 内置命令静态注册，处理器直接接收宿主 `Session` | 增加可撤销的插件命令注册；内部 `CommandSpec` 不直接变成插件 SDK |
 | penhin-code [终端入口](../src/cli/main.py) | 启动插件早于创建终端和路由器；终端与 Agent 工作线程分离 | 先装配扩展点，再激活插件；提供明确的跨线程能力调用 |
 | penhin-code [终端 UI](../src/cli/ui.py) | 拥有输入缓冲区、特殊输入状态及退出状态 | 实现绑定具体草稿的 `DraftEditor`，处理冲突和迟到结果 |
 | penhin-code [JSON 入口](../src/core_host.py) | 使用同一 AgentRunner，但没有交互式输入框 | 继续运行工具插件；明确拒绝需要终端能力的插件 |
@@ -656,7 +656,7 @@ Esc 走即时取消路径，取消当前 Agent 或插件命令；不能将取消
 
 ### 第八步 在 penhin-code 接入动态命令
 
-**仓库与位置**：[router.py](../src/cli/commands/router.py)、[modules.py](../src/cli/modules.py)、[session.py](../src/agent/session.py)、[main.py](../src/cli/main.py)、命令及 runner 测试。
+**仓库与位置**：[commands.py](../src/cli/commands.py)、[modules.py](../src/cli/modules.py)、[session.py](../src/agent/session.py)、[main.py](../src/cli/main.py)、命令及 runner 测试。
 
 **工作**：新增一次性的命令注册处理器，维护命名空间和注册快照；将插件命令送入 Runtime 入口；帮助、补全和停用同步更新；支持即时取消和明确的忙碌诊断；调整装配及激活顺序。
 

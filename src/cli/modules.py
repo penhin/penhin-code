@@ -8,15 +8,14 @@ from pathlib import Path
 import sys
 
 from penhin_code.cli import ui
-from penhin_code.cli.i18n import tr
-from penhin_code.infrastructure.modules import (
+from penhin_code.cli.ui import tr
+from penhin_code.modules import (
+    discover_enhancements,
     install_modules,
     installation_requirements,
     module_catalog,
     module_named,
 )
-
-from penhin_code.runtime.enhancements import discover_enhancements
 
 
 class _ModuleArgumentParser(argparse.ArgumentParser):

@@ -10,7 +10,7 @@ import time
 import pytest
 
 from penhin import CancellationToken
-from penhin_code.cli.commands.session import handle_plan_command
+from penhin_code.cli.commands import handle_plan_command
 from penhin_code.tools.shell import run_bash, run_task_output, run_task_stop
 from penhin_code.tools.workspace import Workspace, using_workspace
 from tests.helpers import call, text

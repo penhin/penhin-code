@@ -1,9 +1,11 @@
 import asyncio
 import json
 import math
+import os
 from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from pathlib import Path
 from queue import Queue
 from shutil import get_terminal_size
 from threading import Event, Lock, get_ident
@@ -13,7 +15,7 @@ from penhin.capabilities import AudioClip, CapabilityUnavailable, DraftChanged, 
 from penhin.commands import InvocationScope
 from penhin.auth import provider_auth_ids, provider_display_name
 from penhin_code.cli.audio import capture_pcm16
-from penhin_code.cli.i18n import tr
+from penhin_code.infrastructure.config import get_language
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import ConditionalCompleter
@@ -43,8 +45,54 @@ from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.text import Text
 
-from penhin_code.infrastructure.observability import cli_status_line
 from penhin_code.cli.tool_preview import MAX_TOOL_CARD_LINES, terminal_text, tool_preview
+
+
+try:
+    import resource
+except ModuleNotFoundError:  # Windows has no POSIX resource module.
+    resource = None
+
+
+def tr(english: str, chinese: str, **values) -> str:
+    """Localize host interface text without changing IDs or external content."""
+    text = chinese if get_language() == "zh" else english
+    return text.format(**values) if values else text
+
+
+@dataclass(frozen=True)
+class _ProcessSnapshot:
+    pid: int
+    rss_bytes: int
+
+    @property
+    def rss_label(self) -> str:
+        value = float(self.rss_bytes)
+        for unit in ("B", "KiB", "MiB", "GiB"):
+            if value < 1024 or unit == "GiB":
+                return f"{value:.1f} {unit}"
+            value /= 1024
+        return f"{value:.1f} GiB"
+
+
+def _process_snapshot() -> _ProcessSnapshot:
+    """Return the current process PID and resident memory without optional dependencies."""
+    rss_bytes = 0
+    statm = Path("/proc/self/statm")
+    try:
+        rss_pages = int(statm.read_text(encoding="utf-8").split()[1])
+        rss_bytes = rss_pages * os.sysconf("SC_PAGE_SIZE")
+    except (FileNotFoundError, IndexError, OSError, ValueError):
+        # macOS reports bytes while Linux reports KiB for ru_maxrss.
+        if resource is not None:
+            peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            rss_bytes = peak if os.name == "posix" and os.uname().sysname == "Darwin" else peak * 1024
+    return _ProcessSnapshot(pid=os.getpid(), rss_bytes=rss_bytes)
+
+
+def _process_status_line() -> str:
+    snapshot = _process_snapshot()
+    return f"PID {snapshot.pid}  ·  Memory {snapshot.rss_label}"
 
 
 console = Console()
@@ -376,7 +424,7 @@ def configure_status(context=None) -> None:
 def _status_line(width: int | None = None) -> str:
     width = max(0, get_terminal_size((100, 24)).columns - 4 if width is None else width)
     if status_context is None:
-        return _clip_terminal_width(cli_status_line(), width)
+        return _clip_terminal_width(_process_status_line(), width)
     status = status_context.status()
     used = status.estimated_input_tokens
     context_window = status.context_window

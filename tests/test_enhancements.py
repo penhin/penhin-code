@@ -6,7 +6,7 @@ import pytest
 from penhin import Plugin, PluginBusy, PluginRuntime
 from penhin.capabilities import AudioInput
 from penhin.plugins import PluginCapabilityError
-from penhin_code.runtime.enhancements import EnhancementManager, discover_enhancements
+from penhin_code.modules import EnhancementManager, discover_enhancements
 
 
 class EntryPoint:

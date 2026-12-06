@@ -13,8 +13,8 @@ from penhin import CancellationToken
 from penhin.capabilities import CapabilityUnavailable, DraftChanged, InvocationExpired
 from penhin.commands import InvocationScope
 from penhin_code.cli import ui
-from penhin_code.cli.agent_adapter import TerminalAgentAdapter
-from penhin_code.cli.commands import session as session_commands
+from penhin_code.cli.main import TerminalAgentAdapter
+from penhin_code.cli import commands as session_commands
 from penhin_code.cli.ui import TerminalInterface, _UiDispatcher
 from tests.helpers import text
 

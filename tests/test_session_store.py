@@ -2,7 +2,7 @@ import json
 
 import pytest
 from penhin_code.agent.session import open_session
-from penhin_code.cli.commands import session as commands
+from penhin_code.cli import commands as commands
 from tests.helpers import call, text
 
 

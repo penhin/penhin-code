@@ -7,7 +7,7 @@ from penhin import Plugin
 from prompt_toolkit.document import Document
 
 from penhin_code.cli import ui
-from penhin_code.cli.commands.router import CommandRouter, LocalCommandCompleter
+from penhin_code.cli.commands import CommandRouter, LocalCommandCompleter
 from tests.test_cli_plugin_lifecycle import run_terminal, until
 
 
@@ -20,7 +20,7 @@ RETAINED = {
 
 @pytest.mark.parametrize("language", ["en", "zh"])
 def test_retired_commands_leave_help_completion_and_dispatch(language, monkeypatch):
-    monkeypatch.setattr("penhin_code.cli.i18n.get_language", lambda: language)
+    monkeypatch.setattr("penhin_code.cli.ui.get_language", lambda: language)
     router = CommandRouter()
     monkeypatch.setattr(router, "skill_descriptions", lambda *_: {})
     lines, errors = [], []
@@ -68,7 +68,7 @@ def test_unsent_prompt_restores_beside_new_input_and_does_not_replace_dialogs(tm
 
 
 def test_pause_and_reconciliation_prompts_preserve_an_existing_draft(tmp_path, monkeypatch):
-    from penhin_code.cli.agent_adapter import _continue_task
+    from penhin_code.cli.main import _continue_task
 
     async def scenario(terminal, pipe):
         terminal.app.ttimeoutlen = 0.01

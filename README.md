@@ -248,16 +248,16 @@ penhin-core --workspace ./my-project --session SESSION_ID --resolve CALL_ID --re
 | 模块 | 职责 |
 | --- | --- |
 | `penhin` 依赖 | Agent 执行、原生工具校验、会话存储、恢复、压缩、Provider、认证、插件运行 |
-| `cli/` | `main.py` 管理输入队列与执行生命周期，`ui.py` 管理展示、草稿及录音交互；`audio.py` 隔离设备采集，`modules.py` 负责模块管理，`outputs.py` 负责报告展示 |
-| `cli/commands/` | `providers.py` 负责登录与模型选择，`settings.py` 负责偏好设置，`session.py` 负责会话操作 |
+| `cli/` | `main.py` 管理输入队列、执行事件展示和交互续跑，`ui.py` 管理展示、界面语言、进程状态、草稿及录音交互；`audio.py` 隔离设备采集，`modules.py` 负责模块管理对话，`outputs.py` 负责报告展示 |
+| `cli/commands.py` | 命令声明、注册、补全，以及偏好设置和会话操作的小处理器；复杂登录与模型选择流程在 `cli/providers.py` |
 | `agent/` | `session.py` 统一执行、规划、澄清、模型与历史切换及资源关闭，`context.py` 构建模型请求并管理历史压缩 |
 | `tools/` | `files.py` 定义和执行 read/edit，`shell.py` 定义命令工具及限制，`processes.py` 管理命令进程与后台句柄，`workspace.py` 管理工作区及资源归属，`outputs.py` 管理工具输出 |
 | `permissions.py` | 权限模式、决策、审批动作及标签、回复处理与会话授权；工具专属校验与预览归工具模块 |
 | `interaction.py` | 终端与 JSON 共用的请求身份、选项显示、动作解析及序列化 |
 | `runtime/models.py` | 模型目录、配置解析、客户端构建与切换 |
-| `runtime/enhancements.py` | 可选能力的发现、启停和当前实例关联 |
+| `modules.py` | 可选模块目录、安装、发现、启停和当前实例关联；安装与启用仍是独立操作 |
 | `auth.py` | 宿主凭据位置与存储后端策略 |
-| `infrastructure/` | 配置持久化、可选模块安装、原子文件写入、进程指标 |
+| `infrastructure/` | 配置持久化与原子文件写入 |
 
 终端和 JSON 共用 `Session` 的完整操作与状态快照，不访问其执行内部对象。每次启动独立创建模型管理器并交给会话关闭；不存在命令执行后由入口补做模型同步的流程。
 

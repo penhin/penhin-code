@@ -8,7 +8,7 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from penhin_code.cli import agent_adapter as terminal
+from penhin_code.cli import main as terminal
 from tests.helpers import call, text
 from tests.test_runner import results
 
@@ -18,7 +18,7 @@ def interaction(monkeypatch):
     lines, restored = [], []
     monkeypatch.setattr(terminal.ui, "print_info", lines.append)
     monkeypatch.setattr(terminal.ui, "restore_prompt", lambda query: restored.append(query) or True)
-    monkeypatch.setattr("penhin_code.cli.i18n.get_language", lambda: "en")
+    monkeypatch.setattr("penhin_code.cli.ui.get_language", lambda: "en")
 
     def choose(*answers, observation="Verified one write"):
         replies = iter(answers)

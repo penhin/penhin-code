@@ -65,6 +65,16 @@ def test_same_responsibility_fragments_are_retired():
         "cli/commands/types.py",
         "cli/prompt_queue.py",
         "cli/drafts.py",
+        "cli/agent_adapter.py",
+        "cli/i18n.py",
+        "cli/commands/__init__.py",
+        "cli/commands/router.py",
+        "cli/commands/providers.py",
+        "cli/commands/session.py",
+        "cli/commands/settings.py",
+        "infrastructure/observability.py",
+        "infrastructure/modules.py",
+        "runtime/enhancements.py",
     )
     assert not [name for name in retired if (PACKAGE / name).exists()]
     old_modules = tuple(
@@ -85,6 +95,7 @@ def test_host_imports_core_and_does_not_import_terminal_into_business_tools():
     for area in ("agent", "tools", "runtime", "infrastructure"):
         for path in (PACKAGE / area).rglob("*.py"):
             assert not {name for name in imports(path) if name.startswith("penhin_code.cli")}
+    assert not {name for name in imports(PACKAGE / "modules.py") if name.startswith("penhin_code.cli")}
 
 
 def test_presenters_use_session_operations_instead_of_execution_internals():
@@ -104,8 +115,15 @@ def test_presenters_use_session_operations_instead_of_execution_internals():
 def test_importing_host_does_not_load_terminal_or_vendor_sdks():
     result = subprocess.run([sys.executable, "-c", '''
 import sys
+import penhin
+def forbid_factory(*args, **kwargs):
+    raise AssertionError("metadata inspection must not activate plugins")
+penhin.load_plugin = forbid_factory
 from penhin_code.agent.session import Session
+from penhin_code.modules import module_catalog, discover_enhancements
 from penhin import Agent
+module_catalog()
+discover_enhancements()
 assert not [name for name in sys.modules if name.startswith(('penhin_code.cli', 'openai.', 'anthropic.'))]
 '''], cwd=ROOT, text=True, capture_output=True)
     assert result.returncode == 0, result.stderr

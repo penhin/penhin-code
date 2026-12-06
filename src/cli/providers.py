@@ -17,7 +17,7 @@ from penhin.auth import (
 from penhin_code.agent.session import Session
 from penhin_code.auth import auth_resolver, credential_store
 from penhin_code.cli import ui
-from penhin_code.cli.i18n import tr
+from penhin_code.cli.ui import tr
 from penhin_code.infrastructure.config import (
     CONFIG_FILE,
     ENV_FILE,
@@ -39,7 +39,6 @@ from penhin_code.runtime.models import (
 )
 from penhin_code.tools.workspace import workspace_info
 
-from . import CommandSpec
 
 
 def provider_base_url(provider: str) -> tuple[str, str] | None:
@@ -533,11 +532,3 @@ def handle_logout_command(args: list[str], context: Session | None = None):
         return
     except Exception as error:
         ui.print_error(str(error))
-
-
-COMMANDS = (
-    CommandSpec("/status", "Show session, runtime and context status", handle_status_command, description_zh="查看会话、运行和上下文状态"),
-    CommandSpec("/model", "Select model and thinking level", handle_model_command, description_zh="选择模型和推理级别"),
-    CommandSpec("/login", "Configure provider authentication", handle_login_command, description_zh="配置服务商登录凭据"),
-    CommandSpec("/logout", "Remove a stored provider credential", handle_logout_command, description_zh="移除已保存的服务商凭据"),
-)

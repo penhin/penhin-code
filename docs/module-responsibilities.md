@@ -4,6 +4,8 @@
 
 2026-12-06 重构删除了 `AgentRunner` 与业务 `Session` 的双对象结构及反向引用。`agent/session.py` 现在直接接收 Penhin 的持久化 Session 和模型资源，没有代理类或旧路径转发层。文件长度不作为拆分依据；能否只在一个所有者中理解和修改同一行为，才是边界的验收标准。
 
+随后把只服务一个所有者的辅助逻辑并回该所有者：终端事件适配归入口，界面语言及进程状态归 UI，小命令的声明、注册和处理归命令模块，可选模块的安装与启停归模块管理。源码从 **39 个 Python 文件减为 32 个**（均含 `__init__.py`），没有增加旧路径转发文件。设备采集、复杂登录对话和工具执行仍保留各自边界，避免混入不相干的依赖和状态。
+
 ## 当前所有者
 
 以下路径相对于 `src/`。
@@ -21,9 +23,12 @@
 | 交互请求 | `interaction.py` | `InputRequest`、`Choice`、稳定请求 ID、选项显示与动作解析、JSON 形状；不读取会话、配置或 UI |
 | 任务证据 | `agent/report.py` | 文件基线、变更、命令结果、用量与输出引用；不承担执行恢复 |
 | 工作区资源 | `tools/workspace.py`、`tools/outputs.py` | 工作区遍历及资源归属；输出限长、脱敏存储与分页 |
-| 终端入口 | `cli/main.py` | 组装每次启动的会话、输入队列、worker 和终端退出流程 |
-| 终端适配 | `cli/agent_adapter.py`、`cli/commands/` | 展示事件和请求、命令语法及输入选择；调用完整会话操作 |
-| 终端状态 | `cli/ui.py` | 展示、草稿版本、交互身份检查、线程调度、录音浮层及取消 |
+| 终端入口 | `cli/main.py` | 组装每次启动的会话、输入队列、worker、执行事件展示、请求应答、交互续跑和退出流程 |
+| 终端命令 | `cli/commands.py` | 命令声明、注册、补全、插件命令的注册与撤销，以及偏好设置和会话操作的小处理器 |
+| 登录与模型选择 | `cli/providers.py` | 登录导航、认证对话和模型选择；通过会话操作完成切换 |
+| 终端状态 | `cli/ui.py` | 展示、界面语言、进程状态、草稿版本、交互身份检查、线程调度、录音浮层及取消 |
+| 可选模块管理 | `modules.py` | 模块目录、安装包检查、安装、元数据发现、启停和激活实例关联；安装不会自动启用 |
+| 模块管理对话 | `cli/modules.py` | 模块选择、安装参数和终端反馈；调用模块管理与会话操作 |
 | 麦克风采集 | `cli/audio.py` | 可选设备依赖、PCM16 采集、设备限制及关闭，不操作终端草稿 |
 | JSON 入口 | `core_host.py` | 参数校验、连接注入、调用会话操作、序列化统一快照 |
 
@@ -59,6 +64,9 @@ flowchart TD
 | 改规划阶段、恢复或批准后的行为 | `agent/session.py` | 不需要协调另一个 Runner 对象及其锁、会话反向引用 |
 | 改模型切换或历史恢复后的状态更新 | `agent/session.py` | 命令分派之后没有补做同步或缓存清理 |
 | 改草稿冲突、线程检查或录音交互 | `cli/ui.py` | 插件无需访问终端私有字段 |
+| 增加普通命令或修改其说明、补全与行为 | `cli/commands.py` | 不再跨类型文件、注册表和小处理器文件；复杂流程调用已有所有者 |
+| 改执行事件展示、暂停核对或交互续跑 | `cli/main.py` | 终端入口与事件适配器不再隔着文件协商私有流程 |
+| 改可选模块目录、安装规则或启停关联 | `modules.py` | 不再跨基础设施和运行时目录维护同一模块生命周期 |
 
 内置工具模块通过 `TOOLS` 和 `USAGE_INSTRUCTIONS` 同时提供声明和使用说明。已有工具族增加工具时，在族内登记；增加全新的工具族时，在 Session 的 `TOOL_MODULES` 组装一次。原生 Penhin `Tool` 继续承担 schema、版本和指纹，不建立第二套工具描述系统。权限模块仍负责全局授权规则；新工具默认需要审批，只有明确的安全策略才增加自动授权。
 
@@ -77,6 +85,17 @@ flowchart TD
 | `drive_runner(...)` | `drive_session(...)` |
 | 自行组装 JSON 状态、审批数字和规划等待状态 | `snapshot()`、`reply_permission()`、`reply_question()` |
 
+文件合并后的导入位置：
+
+| 原位置 | 当前位置 |
+| --- | --- |
+| `cli/agent_adapter.py` | `cli/main.py`，包含 `TerminalAgentAdapter` 和 `drive_session()` |
+| `cli/i18n.py` | `cli/ui.py` 的 `tr()` |
+| `infrastructure/observability.py` | `cli/ui.py` 的私有进程状态辅助函数 |
+| `cli/commands/__init__.py`、`router.py`、`settings.py`、`session.py` | `cli/commands.py`，包含 `CommandSpec`、`CommandRouter`、补全器和小处理器 |
+| `cli/commands/providers.py` | `cli/providers.py`；命令声明归 `cli/commands.py` |
+| `infrastructure/modules.py`、`runtime/enhancements.py` | `modules.py` |
+
 先前重构的路径迁移仍有效：
 
 | 原位置 | 当前位置 |
@@ -94,29 +113,30 @@ flowchart TD
 | `tools/builtin/shell.py` | `tools/shell.py` |
 | `tools/builtin/workspace.py`、`builtin/cache.py` | `tools/workspace.py`；文件签名与校验器在 `files.py` |
 | `tools/artifacts.py`、`output_budget.py` | `tools/outputs.py` |
-| `cli/commands/auth.py`、`runtime.py` | `cli/commands/providers.py` |
-| `cli/commands/language.py`、`permissions.py` | `cli/commands/settings.py` |
+| `cli/commands/auth.py`、`runtime.py` | `cli/providers.py` |
+| `cli/commands/language.py`、`permissions.py` | `cli/commands.py` |
 | `cli/commands/modules.py` | `cli/modules.py` |
-| `cli/commands/types.py` | `cli/commands/__init__.py` |
+| `cli/commands/types.py` | `cli/commands.py` |
 | `cli/agent_adapter.py` 的 `report_text` | `cli/outputs.py` |
 | `cli/prompt_queue.py` | `cli/main.py` 的私有 `_PromptQueue` |
 | `cli/drafts.py` | `cli/ui.py` 的私有调度器、草稿目标和绑定器；调用方使用 `TerminalInterface` 的方法 |
 | `cli/audio.py` 的 `BoundAudioInput` | `cli/ui.py` 的私有录音绑定器，由 `TerminalInterface.bind_audio()` 创建 |
 | `cli/audio.py` 的 `_capture_pcm16` | `cli/audio.py` 的 `capture_pcm16`，作为设备采集边界供 UI 调用 |
 
-
 源码新增或移动后，strict editable 开发环境需执行 `uv pip install --no-deps -e .` 刷新安装映射。
 
 ## 验证依据
 
-重构前离线基线为 582 项通过。本次保持 CLI 命令、JSON 字段、持久化元数据和原生工具契约；删除的是内部双对象 API，不为它保留兼容转发层。
+Session 重构前离线基线为 582 项通过。重构保持 CLI 命令、JSON 字段、持久化元数据和原生工具契约；删除的是内部双对象 API，不为它保留兼容转发层。
 
 已使用重构前的源代码实际生成暂停会话，再由新实现续跑：bash（含已完成的副作用）、带快照的 edit、回答到一半的 ask_user、待审核计划、已批准但尚未提交模型的计划。五类均沿用原请求 ID 完成，六个内置工具的 fingerprint 逐值相同；没有重复命令、答案或批准提交。
 
-最终离线回归为 **593 项通过**。覆盖模型切换失败与清理失败、独立会话的连接归属、借用客户端的关闭语义、展示观察者失败时的草稿失效、工具说明变化自动进入模型请求，以及 CLI 不依赖执行内部状态的边界检查。
+Session 重构后的离线回归为 **593 项通过**。覆盖模型切换失败与清理失败、独立会话的连接归属、借用客户端的关闭语义、展示观察者失败时的草稿失效、工具说明变化自动进入模型请求，以及 CLI 不依赖执行内部状态的边界检查。
+
+本次文件合并前后均为 **593 项通过**。更新了所有调用和测试导入、打包列表及退役路径检查；冷启动检查还验证模块目录与已安装模块的发现不加载插件工厂、终端或模型 SDK。
 
 分批提交前的独立快照验证还发现了登录清理与终端关闭的竞态：关闭可能发生在状态检查和 UI 调度之间。清理现在忽略已关闭终端的调度拒绝，其他调度错误继续传播；新增确定性回归覆盖这两个分支。
 
-sdist 和 wheel 构建通过；wheel 中的 39 个 Python 文件与当前源码逐字节一致，没有退役模块残留。在源码目录外新建隔离环境安装实际 wheel 后，验证了入口、延迟导入、结果映射、可选模块目录，以及无需模型的状态/核对、审批、拒绝、过期编辑与中断恢复。
+文件合并后的 sdist 和 wheel 构建通过；wheel 中的 32 个 Python 文件与当前源码逐字节一致，没有退役模块残留。在源码目录外新建隔离环境安装实际 wheel 后，验证了入口、延迟导入、结果映射、可选模块目录，以及无需模型的状态/核对、审批、拒绝、过期编辑与中断恢复。
 
 安装烟测还修正了一个基线中已有的过期断言：过期快照现在由编辑预检拒绝，原生错误为 `permission_denied`，业务原因是 `invalid_edit` / `edit_preflight`。已用重构前源码复现；新断言同时检查原因和文件内容，未放宽过期编辑保护。本次没有执行真实模型或麦克风验收。

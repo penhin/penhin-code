@@ -13,7 +13,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 from penhin_code.cli import ui
-from penhin_code.cli.commands import providers
+from penhin_code.cli import providers
 
 
 async def until(predicate):

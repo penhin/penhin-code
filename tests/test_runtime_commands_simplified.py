@@ -6,8 +6,8 @@ import pytest
 from penhin import ModelClient, Session as CoreSession
 from penhin_code.agent.session import Session
 from penhin_code.cli import ui
-from penhin_code.cli.commands import providers as commands
-from penhin_code.cli.commands.router import CommandRouter, LocalCommandCompleter
+from penhin_code.cli import providers as commands
+from penhin_code.cli.commands import CommandRouter, LocalCommandCompleter
 from penhin_code.infrastructure import config
 from penhin_code.runtime import models as runtime
 from prompt_toolkit.document import Document

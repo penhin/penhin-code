@@ -57,7 +57,7 @@
 
 这导致用户失去结构化编辑本来能提供的 diff，转而阅读大段代码。CLI 功能任务中的一份审批展示文本长达 **7,480 字符**，包含实现和测试。模型回复还曾说“需要你在本地放行该文件的编辑权限，或者你说一声，我再试一次”，但没有指出当前权限模式或明确操作入口。再次说“继续”后，`edit` 仍被拒绝，随后才走到 Shell 审批。
 
-相关位置：[permissions.py](../../src/permissions.py) 的 `ApprovalFlow.permission()`；[context.py](../../src/agent/context.py) 的提示构建；[agent_adapter.py](../../src/cli/agent_adapter.py) 的审批展示。
+相关位置：[permissions.py](../../src/permissions.py) 的 `ApprovalFlow.permission()`；[context.py](../../src/agent/context.py) 的提示构建；[main.py](../../src/cli/main.py) 的审批展示。
 
 **建议：** 在产品上明确自动复核对写入的语义，让允许人工决定的编辑进入现有 diff 审批。向模型提供当前模式和实际可用的恢复路径；用户应能理解“这次为什么停、确认后能做什么”。
 

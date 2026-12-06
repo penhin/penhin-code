@@ -1,7 +1,7 @@
 """Present task reports and browse saved evidence outside the model context."""
 
 from penhin_code.cli import ui
-from penhin_code.cli.i18n import tr
+from penhin_code.cli.ui import tr
 from penhin_code.cli.tool_preview import terminal_text
 
 

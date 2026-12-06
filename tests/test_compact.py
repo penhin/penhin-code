@@ -46,7 +46,7 @@ def install_plugin(runner, monkeypatch, plugin):
 
 
 def test_compact_command_summarizes_one_completed_turn(make_runner, monkeypatch):
-    from penhin_code.cli.commands.session import handle_compact_command
+    from penhin_code.cli.commands import handle_compact_command
     from penhin_code.cli import ui
 
     runner, provider = make_runner(text("long answer " * 1000), text("Concise summary"))
@@ -222,8 +222,8 @@ def test_manual_compaction_cancel_drains_without_committing(make_runner):
 
 
 def test_status_refreshes_current_context_and_compact_updates_it(make_runner, monkeypatch):
-    from penhin_code.cli.commands.providers import handle_status_command
-    from penhin_code.cli.commands.session import handle_compact_command
+    from penhin_code.cli.providers import handle_status_command
+    from penhin_code.cli.commands import handle_compact_command
     from penhin_code.cli import ui
 
     runner, provider = make_runner(text("long answer " * 1000), text("summary"))
@@ -248,7 +248,7 @@ def test_status_refreshes_current_context_and_compact_updates_it(make_runner, mo
 
 
 def test_status_context_works_before_model_login(make_runner, monkeypatch):
-    from penhin_code.cli.commands.providers import handle_status_command
+    from penhin_code.cli.providers import handle_status_command
     from penhin_code.cli import ui
 
     runner, provider = make_runner(with_model=False)

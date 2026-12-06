@@ -18,7 +18,7 @@ from penhin_code.cli.modules import handle_module_command
 @pytest.fixture
 def language(monkeypatch):
     value = ["en"]
-    monkeypatch.setattr("penhin_code.cli.i18n.get_language", lambda: value[0])
+    monkeypatch.setattr("penhin_code.cli.ui.get_language", lambda: value[0])
     return value
 
 

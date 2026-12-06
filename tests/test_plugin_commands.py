@@ -9,7 +9,7 @@ from prompt_toolkit.document import Document
 from penhin import Command, Plugin, PluginRuntime, Session as CoreSession
 from penhin.capabilities import DraftEditor, InvocationExpired
 from penhin_code.agent.session import Session
-from penhin_code.cli.commands.router import CommandRouter, LocalCommandCompleter
+from penhin_code.cli.commands import CommandRouter, LocalCommandCompleter
 from penhin_code.tools.workspace import Workspace
 
 
