@@ -11,6 +11,7 @@ from typing import Callable, TypeVar
 
 from penhin.capabilities import AudioClip, CapabilityUnavailable, DraftChanged, DraftSnapshot, InvocationExpired
 from penhin.commands import InvocationScope
+from penhin.auth import provider_display_name
 from penhin_code.cli.audio import capture_pcm16
 from penhin_code.cli.i18n import tr
 
@@ -54,6 +55,28 @@ active_terminal = None
 LATEST_SCROLL = 1_000_000
 
 
+def _configure_key_timeouts(app: Application) -> None:
+    # A lone Escape waits twice: once for terminal bytes, once for a possible
+    # Alt binding. Keep those waits short while preserving human-paced Emacs
+    # sequences such as Ctrl-X Ctrl-X and complete Alt/arrow sequences.
+    app.ttimeoutlen = 0.01
+    default_timeout = app.timeoutlen
+
+    def adjust_timeout(processor) -> None:
+        pending = processor.key_buffer
+        app.timeoutlen = (
+            0.05 if len(pending) == 1 and pending[0].key == Keys.Escape
+            else default_timeout
+        )
+
+    # prompt_toolkit fires this event before scheduling the next key timeout.
+    app.key_processor.after_key_press += adjust_timeout
+
+
+class PromptBack(KeyboardInterrupt):
+    """Esc leaves one prompt; Ctrl-C and EOF abort the enclosing interaction."""
+
+
 TERMINAL_STYLE = Style.from_dict({
     "prompt": "bold #67e8f9",
     "prompt-label": "#64748b",
@@ -79,6 +102,8 @@ IDENTITY_COLORS = {
     "deepseek": "#3b82f6",
     "claude code": "#f97316",
     "claude": "#f97316",
+    "anthropic": "#f97316",
+    "openai codex": "#f8fafc",
     "system": "#94a3b8",
     "error": "#f87171",
     "warning": "#fbbf24",
@@ -329,7 +354,7 @@ class SelectionSurface:
 
     title: str
     options: tuple[tuple[str, str], ...]
-    reply: Queue[str | None]
+    reply: Queue[str | None | PromptBack]
     scroll_position: int
     selected: int = 0
     group_by_prefix: bool = True
@@ -732,7 +757,7 @@ class TerminalInterface:
         self._submit = submit
         self._cycle_permission = cycle_permission
         self._cancel_run = cancel_run
-        self._input_request: Queue[str | None] | None = None
+        self._input_request: Queue[str | None | PromptBack] | Future | None = None
         self._input_draft = Document()
         self._input_request_lock = Lock()
         self._quiet_input = False
@@ -746,6 +771,7 @@ class TerminalInterface:
         self._selection: SelectionSurface | None = None
         self._waiting: str | None = None
         self._waiting_cancelled = False
+        self._waiting_interrupted = Event()
         self._output_cursor_line = 0
         self._follow_latest = False
         self.transcript = Transcript(on_change=self._refresh_transcript)
@@ -796,7 +822,12 @@ class TerminalInterface:
             index = state.complete_index or 0
             buffer.go_to_completion((index + direction) % len(state.completions))
 
-        def finish_selection(value: str | None) -> None:
+        def accept_completion(buffer) -> None:
+            if buffer.complete_state.current_completion is None:
+                buffer.go_to_completion(0)
+            buffer.complete_state = None
+
+        def finish_selection(value: str | None | PromptBack) -> None:
             selection = self._selection
             if selection is None:
                 return
@@ -818,7 +849,7 @@ class TerminalInterface:
                         self._selection.selected = index
                         self.app.invalidate()
 
-        def finish_input(value: str | None) -> None:
+        def finish_input(value: str | None | PromptBack) -> None:
             request, self._input_request = self._input_request, None
             if request is None:
                 return
@@ -827,8 +858,18 @@ class TerminalInterface:
             self.composer.buffer.reset(document=self._input_draft)
             self._input_draft = Document()
             self._configure_composer()
-            request.put(value)
+            if isinstance(request, Future):
+                if not request.done():
+                    request.set_result(value)
+            else:
+                request.put(value)
             self.app.invalidate()
+
+        def cancel_input_request(request) -> None:
+            if self._input_request is request:
+                finish_input(None)
+
+        self._cancel_input_request = cancel_input_request
 
         def cancel_requests() -> None:
             finish_selection(None)
@@ -847,10 +888,7 @@ class TerminalInterface:
                     finish_selection(options[min(self._selection.selected, len(options) - 1)][0])
                 return
             if completion_enabled() and self.composer.buffer.complete_state is not None:
-                buffer = self.composer.buffer
-                if buffer.complete_state.current_completion is None:
-                    buffer.go_to_completion(0)
-                buffer.complete_state = None
+                accept_completion(self.composer.buffer)
                 return
             value = self.composer.text.strip()
             if not value:
@@ -874,6 +912,8 @@ class TerminalInterface:
 
         @bindings.add("c-c")
         def exit_terminal(event) -> None:
+            self._waiting_cancelled = False
+            self._waiting_interrupted.set()
             self._cancel_requests()
             self.app.exit()
 
@@ -905,11 +945,11 @@ class TerminalInterface:
             self.app.invalidate()
 
         @bindings.add("tab")
-        def select_next_with_tab(event) -> None:
+        def complete_or_select_next(event) -> None:
             if self._selection is None:
                 if completion_enabled():
                     if event.current_buffer.complete_state is not None:
-                        move_completion(event.current_buffer, 1)
+                        accept_completion(event.current_buffer)
                     else:
                         event.current_buffer.start_completion(select_first=True)
                 return
@@ -938,11 +978,12 @@ class TerminalInterface:
             if completion_enabled() and event.current_buffer.complete_state is not None:
                 event.current_buffer.cancel_completion()
             elif self._selection is not None:
-                finish_selection(None)
+                finish_selection(PromptBack())
             elif self._input_request is not None:
-                finish_input(None)
+                finish_input(PromptBack())
             elif self._waiting is not None:
                 self._waiting_cancelled = True
+                self._waiting_interrupted.set()
                 self.clear_temporary_surface()
             elif self._cancel_run is not None:
                 self._cancel_run()
@@ -1004,6 +1045,7 @@ class TerminalInterface:
             mouse_support=True,
             before_render=lambda _app: self._apply_transcript_refresh(),
         )
+        _configure_key_timeouts(self.app)
         self._ui = _UiDispatcher(lambda: self.app.loop)
 
     def _new_draft(self) -> None:
@@ -1085,6 +1127,7 @@ class TerminalInterface:
 
     def close(self) -> None:
         self._closed = True
+        self._waiting_interrupted.set()
         self._new_draft()
         self._recording_stop = None
         self._ui.close()
@@ -1195,9 +1238,9 @@ class TerminalInterface:
         if self._inline_selection() or self._quiet_input:
             return FormattedText()
         if self._selection is not None:
-            help_text = tr("  ↑/↓ move · Enter confirm · Esc cancel · type to filter  ", "  ↑/↓ 移动 · Enter 确认 · Esc 取消 · 输入筛选  ")
+            help_text = tr("  ↑/↓ move · Enter confirm · Esc back · type to filter  ", "  ↑/↓ 移动 · Enter 确认 · Esc 返回 · 输入筛选  ")
             if _terminal_width(help_text) > width:
-                help_text = tr("↑/↓ move · Enter select · Esc cancel", "↑/↓ 移动 · Enter 确认 · Esc 取消")
+                help_text = tr("↑/↓ move · Enter select · Esc back", "↑/↓ 移动 · Enter 确认 · Esc 返回")
             return FormattedText([("class:bottom-toolbar", _clip_terminal_width(help_text, width))])
         try:
             text = _status_line(max(0, width - len(padding) * 2))
@@ -1217,7 +1260,7 @@ class TerminalInterface:
         """Present a temporary selection page and restore the transcript on exit."""
         if not options:
             raise ValueError("selection requires at least one option")
-        reply: Queue[str | None] = Queue(maxsize=1)
+        reply: Queue[str | None | PromptBack] = Queue(maxsize=1)
         selected = next((index for index, (value, _label) in enumerate(options) if value == initial_value), 0)
         def begin():
             draft = self.composer.buffer.document
@@ -1239,6 +1282,8 @@ class TerminalInterface:
         except CapabilityUnavailable:
             raise KeyboardInterrupt from None
         value = reply.get()
+        if isinstance(value, PromptBack):
+            raise value
         if value is None:
             raise KeyboardInterrupt
         return value
@@ -1248,13 +1293,23 @@ class TerminalInterface:
         def begin():
             self._new_draft()
             self._waiting_cancelled = False
+            self._waiting_interrupted.clear()
             self._waiting = message
             self.app.invalidate()
 
         self._ui.call(begin)
 
+    def wait_temporary(self, seconds: float) -> None:
+        """Pause an auth polling loop until its deadline, Esc, or shutdown."""
+        if self._waiting_interrupted.wait(seconds):
+            if self._waiting_cancelled:
+                raise PromptBack
+            raise KeyboardInterrupt
+
     def clear_temporary_surface(self) -> None:
         def clear():
+            if self._waiting is not None and isinstance(self._input_request, Future):
+                self._cancel_input_request(self._input_request)
             self._waiting = None
             self.app.invalidate()
 
@@ -1265,28 +1320,51 @@ class TerminalInterface:
     def temporary_surface_cancelled(self) -> bool:
         return self._waiting_cancelled
 
+    def _begin_input(self, request, message: str, secret: bool) -> None:
+        if self._input_request is not None:
+            raise RuntimeError("Another input request is already active")
+        self._input_draft = self.composer.buffer.document
+        self._new_draft()
+        self._input_request = request
+        self._quiet_input = not message
+        self.composer.buffer.reset()
+        suffix = tr(" (hidden)", "（隐藏输入）") if secret else ""
+        self._configure_composer(f"{message}{suffix}: " if message else "❯ ", placeholder=False, secret=secret)
+        self.app.invalidate()
+
+    @staticmethod
+    def _input_value(value) -> str:
+        if isinstance(value, PromptBack):
+            raise value
+        if value is None:
+            raise KeyboardInterrupt
+        return value
+
     def request_input(self, message: str, *, secret: bool = False) -> str:
         """Request a value through the pinned composer from a command worker."""
         with self._input_request_lock:
-            request: Queue[str | None] = Queue(maxsize=1)
-            def begin():
-                self._input_draft = self.composer.buffer.document
-                self._new_draft()
-                self._input_request = request
-                self._quiet_input = not message
-                self.composer.buffer.reset()
-                suffix = tr(" (hidden)", "（隐藏输入）") if secret else ""
-                self._configure_composer(f"{message}{suffix}: " if message else "❯ ", placeholder=False, secret=secret)
-                self.app.invalidate()
+            request: Queue[str | None | PromptBack] = Queue(maxsize=1)
 
             try:
-                self._ui.call(begin)
+                self._ui.call(lambda: self._begin_input(request, message, secret))
             except CapabilityUnavailable:
                 raise KeyboardInterrupt from None
-            value = request.get()
-            if value is None:
-                raise KeyboardInterrupt
-            return value
+            return self._input_value(request.get())
+
+    async def request_input_async(self, message: str, *, secret: bool = False) -> str:
+        """Allow browser completion to race user input without a blocked thread."""
+        request = Future()
+        try:
+            self._ui.call(lambda: self._begin_input(request, message, secret))
+            return self._input_value(await asyncio.wrap_future(request))
+        except CapabilityUnavailable:
+            raise KeyboardInterrupt from None
+        finally:
+            if not self._closed:
+                try:
+                    self._ui.call(lambda: self._cancel_input_request(request))
+                except CapabilityUnavailable:
+                    pass  # Terminal shutdown already releases its pending input.
 
 
 def activate_terminal(terminal: TerminalInterface, context) -> None:
@@ -1372,7 +1450,14 @@ def temporary_surface_cancelled() -> bool:
 def get_prompt_session() -> PromptSession:
     global prompt_session
     if prompt_session is None:
+        bindings = KeyBindings()
+
+        @bindings.add("escape")
+        def go_back(event):
+            event.app.exit(exception=PromptBack())
+
         prompt_session = PromptSession(
+            key_bindings=bindings,
             bottom_toolbar=lambda: [("class:bottom-toolbar", f"  {_status_line()}  ")],
             reserve_space_for_menu=8,
             complete_while_typing=True,
@@ -1389,14 +1474,14 @@ def get_prompt_session() -> PromptSession:
                 "scrollbar.button": "bg:#334155",
             }),
         )
+        _configure_key_timeouts(prompt_session.app)
     return prompt_session
 
 
 
 async def prompt_text_async(message: str) -> str:
-    terminal_value = _request_terminal_input(message)
-    if terminal_value is not None:
-        return terminal_value.strip()
+    if active_terminal is not None:
+        return (await active_terminal.request_input_async(message)).strip()
     value = await get_prompt_session().prompt_async(f"{message}: ", is_password=False)
     return value.strip()
 
@@ -1533,10 +1618,7 @@ class AssistantStream:
         if active_terminal is not None:
             from penhin_code.runtime.models import runtime_manager
             provider = runtime_manager.configured_provider() if runtime_manager.available() else "penhin"
-            name = {
-                "openai": "ChatGPT", "openai-codex": "ChatGPT", "anthropic": "Claude Code",
-                "deepseek": "DeepSeek",
-            }.get(provider, provider.title())
+            name = provider_display_name(provider) if provider != "penhin" else "Penhin"
             self.terminal_stream = active_terminal.start_stream(name)
             return
         console.print()

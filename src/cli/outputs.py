@@ -6,31 +6,35 @@ from penhin_code.cli.tool_preview import terminal_text
 
 
 def report_text(summary):
-    lines = [tr("Task: {status}", "任务：{status}", status=summary.get("status", tr("unknown", "未知")))]
+    status = summary.get("status", tr("unknown", "未知"))
+    labels = {
+        "complete": tr("Turn ended", "本轮结束"),
+        "waiting": tr("Waiting for input", "等待输入"),
+        "cancelled": tr("Run cancelled", "本轮已取消"),
+        "limit": tr("Run limit reached; work may remain", "达到本轮执行上限，可能仍有未完成工作"),
+    }
+    lines = [labels.get(status, tr("Run: {status}", "本轮状态：{status}", status=status))]
     if summary.get("save_error"):
         lines.append(tr("Report could not be saved: {error}", "报告保存失败：{error}", error=summary["save_error"]))
-    for item in summary.get("changes", []):
+    changes = summary.get("changes", [])
+    for item in changes[:5]:
         existing = tr(" (already modified before this task)", "（此任务开始前已有修改）") if item["preexisting_change"] else ""
         lines.append(f"{item['operation']}: {item['path']}{existing}")
-    for item in summary.get("commands", []):
-        status = tr("cancelled", "已取消") if item["cancelled"] else tr("timeout", "超时") if item["timeout"] else tr("exit {code}", "退出码 {code}", code=item["returncode"])
-        lines.append(tr("Command [{status}]: {command}", "命令 [{status}]：{command}", status=status, command=item["command"]))
-        for channel, output in zip(("stdout", "stderr"), item.get("outputs", [])):
-            if output["bytes"]:
-                suffix = tr(" (saved prefix reached 32 MiB limit)", "（已保存内容达到 32 MiB 上限）") if output["storage_truncated"] else ""
-                lines.append(f"  {channel}: {output['output']}{suffix}")
-    for output in summary.get("outputs", []):
-        lines.append(tr("Saved result: {output} ({size} bytes retained)", "已保存结果：{output}（保留 {size} 字节）", output=output["output"], size=output["saved_bytes"]))
-    for item in summary.get("failures", []):
-        lines.append(tr("Tool failure: {tool} — {error}", "工具失败：{tool} — {error}", tool=item["tool"], error=item["error"]))
-    usage = summary.get("usage", [])
-    if usage:
+    if len(changes) > 5:
+        lines.append(tr("… and {count} more files", "…另有 {count} 个文件", count=len(changes) - 5))
+    commands = summary.get("commands", [])
+    if commands:
+        passed = sum(item.get("returncode") == 0 and not item.get("timeout") and not item.get("cancelled") and item.get("state") != "running" for item in commands)
         lines.append(tr(
-            "Model usage: {input_tokens} input / {output_tokens} output tokens",
-            "模型用量：输入 {input_tokens} / 输出 {output_tokens} token",
-            input_tokens=sum(item["input_tokens"] for item in usage),
-            output_tokens=sum(item["output_tokens"] for item in usage),
+            "Commands: {count} recorded, {passed} exited with code 0",
+            "命令：共 {count} 条记录，{passed} 条退出码为 0",
+            count=len(commands), passed=passed,
         ))
+        running = [item for item in commands if item.get("state") == "running"]
+        if running:
+            lines.append(tr("Background [running]: {count}", "后台任务 [运行中]：{count}", count=len(running)))
+    if summary.get("failures"):
+        lines.append(tr("Earlier tool failures: {count}", "过程记录含 {count} 次工具失败", count=len(summary["failures"])))
     return terminal_text("\n".join(lines))
 
 

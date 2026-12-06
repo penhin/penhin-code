@@ -9,6 +9,8 @@ def atomic_write_text(
     path: Path,
     content: str,
     mode: int | None = None,
+    *,
+    exclusive: bool = False,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -18,7 +20,12 @@ def atomic_write_text(
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        temp_path.replace(path)
+        if exclusive:
+            # Publish complete bytes without ever replacing a concurrently created path.
+            os.link(temp_path, path)
+            temp_path.unlink()
+        else:
+            temp_path.replace(path)
         if mode is not None:
             os.chmod(path, mode)
     except Exception:

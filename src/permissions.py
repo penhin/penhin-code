@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shlex
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 
 from penhin import Permission, Tool, redact_text, safe_value
+from penhin_code.tools.shell import bash_command_operations, command_preflight
 
 
 class PermissionMode(str, Enum):
@@ -62,10 +63,13 @@ class ApprovalFlow:
         """Apply execution rules and prepare the durable approval request."""
         if planning_active and tool.name not in {"read", "ask_user"}:
             return Permission("deny", "Implementation waits for final plan approval")
-        if mode == "auto-review" and tool.name == "edit":
-            return Permission("deny", "Denied by permission policy")
+        if tool.name == "bash":
+            blocked = command_preflight(arguments.get("command", ""))
+            if blocked is not None:
+                return Permission("deny", blocked.to_tool_result().value)
         if (
-            tool.name in {"read", "ask_user"}
+            tool.name in {"read", "ask_user", "task_output"}
+            or mode == "auto-review" and tool.name == "task_stop"
             or mode == "full-access"
             or self.is_approved(tool, arguments)
         ):
@@ -87,7 +91,13 @@ class ApprovalFlow:
                         + f"\nFull diff: {saved['output']}"
                     )
             except (OSError, ValueError, KeyError, TypeError) as error:
-                preview = f"Preview unavailable: {redact_text(str(error))}"
+                from penhin_code.result import Result
+
+                return Permission("deny", Result.failure(
+                    f"File change cannot be applied: {redact_text(str(error))}. Read the affected files and prepare a new change; repeating or approving this request will not fix it.",
+                    code="invalid_edit", origin="edit_preflight",
+                    next_step="Read current files, refresh snapshots and submit a corrected edit. creates requires a new path.",
+                ).to_tool_result().value)
         return Permission(
             "wait",
             {
@@ -164,40 +174,6 @@ SAFE_TWO_WORD_PREFIXES = {
     ("python3", "-m"),
 }
 
-UNSAFE_SHELL_OPERATORS = {"&&", "||", ";", "|", "&"}
-SHELL_PUNCTUATION = ";|&<>"
-
-
-def bash_command_operations(command: str) -> list[list[str]] | None:
-    """Parse simple shell operations without treating a compound command as one grant.
-
-    Shell substitution and redirection deliberately return ``None``: callers must
-    ask for a one-off review rather than infer a reusable prefix from syntax that
-    can hide another operation.
-    """
-    if "\n" in command:
-        return None
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=SHELL_PUNCTUATION)
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
-        return None
-    if not tokens or any("`" in token or "$(" in token for token in tokens):
-        return None
-    operations: list[list[str]] = [[]]
-    for token in tokens:
-        if token in UNSAFE_SHELL_OPERATORS:
-            if not operations[-1]:
-                return None
-            operations.append([])
-        elif any(character in SHELL_PUNCTUATION for character in token):
-            return None
-        else:
-            operations[-1].append(token)
-    return operations if operations[-1] else None
-
-
 def suggest_bash_prefix(command: str) -> str | None:
     operations = bash_command_operations(command)
     if operations is None or len(operations) != 1:
@@ -251,17 +227,14 @@ def review_bash(command: object, runtime=None) -> ReviewDecision:
     if not isinstance(command, str) or not command.strip() or len(command) > 1_000:
         return ReviewDecision(ASK_USER, "invalid_or_oversized")
     operations = bash_command_operations(command)
-    if operations is None or len(operations) != 1:
+    if operations is None:
         return ReviewDecision(ASK_USER, "compound_or_unsupported")
-    from penhin_code.tools.shell import (
-        command_is_dangerous,
-        command_references_ignored_path,
-    )
-
-    if command_is_dangerous(command) or command_references_ignored_path(command):
+    if command_preflight(command) is not None:
         return ReviewDecision(ASK_USER, "high_risk_static")
     if readonly_command_is_allowed(command):
         return ReviewDecision(ALLOW, "static_readonly")
+    if len(operations) != 1 or operations[0][0] in READONLY_COMMANDS:
+        return ReviewDecision(ASK_USER, "unsupported_arguments")
     try:
         if runtime is None:
             return ReviewDecision(ASK_USER, "reviewer_unavailable")
@@ -275,22 +248,72 @@ def review_bash(command: object, runtime=None) -> ReviewDecision:
     return ReviewDecision(ALLOW if text == ALLOW else ASK_USER, "semantic" if text in {ALLOW, ASK_USER} else "reviewer_uncertain")
 
 
-READONLY_COMMANDS = {"cat", "find", "git", "grep", "head", "ls", "pwd", "pytest", "rg", "sed", "tail", "wc"}
+READONLY_COMMANDS = {"cat", "cd", "echo", "find", "git", "grep", "head", "ls", "pwd", "pytest", "rg", "sed", "tail", "wc", "python", "python3", ".venv/bin/python"}
 READONLY_GIT_SUBCOMMANDS = {"diff", "grep", "log", "show", "status"}
 
 
-def readonly_command_is_allowed(command: str) -> bool:
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return False
-    if not tokens or any(operator in command for operator in (";", "&&", "||", ">", "<", "|", "`", "$(`")):
-        return False
-    executable = tokens[0]
-    if executable in READONLY_COMMANDS - {"git"}:
+def _known_flags(args, short: str, long: set[str], values: set[str] = frozenset()) -> bool:
+    """Accept only documented inspection flags; unknown variants need review."""
+    pending = False
+    for arg in args:
+        if pending:
+            pending = False
+        elif arg == "--":
+            return True
+        elif arg in values:
+            pending = True
+        elif arg.startswith("--"):
+            name, separator, _value = arg.partition("=")
+            if name not in long and not (separator and name in values):
+                return False
+        elif arg.startswith("-") and arg != "-":
+            if not all(char in short or char.isdigit() for char in arg[1:]):
+                return False
+    return not pending
+
+
+def _routine_operation(tokens: list[str]) -> bool:
+    name, args = tokens[0], tokens[1:]
+    if name in {"python", "python3", ".venv/bin/python"}:
+        return args in (["--version"], ["-V"]) or len(args) >= 2 and args[0] == "-m" and args[1] in {"pytest", "unittest"}
+    if name == "echo":
         return True
-    if executable in {"python", "python3", ".venv/bin/python"}:
-        return len(tokens) >= 3 and tokens[1:3] == ["-m", "pytest"]
-    if executable == "git" and len(tokens) >= 2:
-        return tokens[1] in READONLY_GIT_SUBCOMMANDS
-    return False
+    if name == "cd":
+        return len(args) == 1 and not args[0].startswith("-")
+    if name == "pytest":
+        return True  # Local test execution is routine; it still runs project code.
+    if name == "git":
+        return bool(args) and args[0] in READONLY_GIT_SUBCOMMANDS and _known_flags(
+            args[1:], "psbuzUnwMCRrh", {"--short", "--stat", "--numstat", "--name-only", "--name-status", "--cached", "--staged", "--check", "--oneline", "--no-pager", "--no-ext-diff", "--no-textconv", "--color", "--no-color", "--patch", "--quiet", "--exit-code", "--all", "--porcelain"},
+            {"-n", "-U", "-S", "-G", "--max-count", "--format", "--pretty", "--porcelain", "--color"},
+        )
+    if name == "find":
+        predicates = {"-type", "-name", "-iname", "-path", "-ipath", "-maxdepth", "-mindepth"}
+        pending = False
+        for arg in args:
+            if pending:
+                pending = False
+            elif arg in predicates:
+                pending = True
+            elif arg.startswith("-") and arg not in {"-not", "-a", "-o", "-print", "-print0", "-prune"}:
+                return False
+        return not pending
+    if name == "sed":
+        # Only simple line selection, not sed's write/execute/in-place language.
+        return len(args) >= 2 and args[0] == "-n" and bool(re.fullmatch(r"\d+(?:,\$|,\d+)?p", args[1])) and all(not arg.startswith("-") for arg in args[2:])
+    flags = {
+        "ls": ("alhAFRdSrt1", {"--all", "--almost-all", "--human-readable", "--recursive", "--directory"}, set()),
+        "pwd": ("LP", set(), set()),
+        "cat": ("nbsETvA", {"--number", "--show-all"}, set()),
+        "head": ("ncvq", {"--quiet", "--verbose"}, {"-n", "-c", "--lines", "--bytes"}),
+        "tail": ("ncvq", {"--quiet", "--verbose"}, {"-n", "-c", "--lines", "--bytes"}),
+        "wc": ("lwmcL", {"--lines", "--words", "--chars", "--bytes"}, set()),
+        "rg": ("nilsoqvFwcxHNrU", {"--files", "--hidden", "--line-number", "--count", "--files-with-matches", "--fixed-strings", "--no-heading", "--ignore-case", "--no-ignore", "--no-messages"}, {"-e", "-f", "-g", "-t", "-A", "-B", "-C", "-m", "--glob", "--iglob", "--regexp", "--file", "--type", "--max-count", "--max-depth"}),
+        "grep": ("nilsqvFwcxHrRE", {"--line-number", "--count", "--fixed-strings", "--recursive", "--ignore-case"}, {"-e", "-f", "-A", "-B", "-C", "-m", "--regexp", "--file", "--include", "--exclude", "--exclude-dir"}),
+    }
+    return name in flags and _known_flags(args, *flags[name])
+
+
+def readonly_command_is_allowed(command: str) -> bool:
+    operations = bash_command_operations(command)
+    return bool(operations) and all(_routine_operation(tokens) for tokens in operations)

@@ -24,12 +24,12 @@ def make_runner(tmp_path):
 
     opened = []
 
-    def create(*responses, mode="default", session_id=None, on_event=None):
+    def create(*responses, mode="default", session_id=None, on_event=None, with_model=True):
         provider = Provider(*responses)
         session = Session(open_session(tmp_path, session_id), permission_mode=mode)
         runner = AgentRunner(
             session,
-            ModelClient(provider, "offline"),
+            ModelClient(provider, "offline") if with_model else None,
             workspace=Workspace(tmp_path),
             on_event=on_event,
         )

@@ -80,10 +80,13 @@ IDENTITY_SECTION = "You are Penhin Code, a tiny coding agent."
 TOOL_USAGE_SECTION = (
     "Use the available tools according to their descriptions. "
     "Prefer structured tools over ad hoc shell commands for file operations. "
+    'Discover with read(path="."), filter filenames with read(path=".", pattern="**/*.py"), '
+    'or search contents with read(path="src", query="literal text"). Ignored files are excluded automatically. '
+    "Follow next_offset for complete listings and file reads; obtain a file's snapshot_id before editing. "
     "Tool results use Penhin ToolResult JSON: value contains the coding tool's ok/message/data/error/meta fields; the outer error marks failures. Prefer value.data for structured facts. "
 )
 
-FILE_SCOPE_SECTION = "Ignore .venv, .git, __pycache__, and internal state files."
+FILE_SCOPE_SECTION = "Workspace discovery excludes .venv, .git, __pycache__, credentials and internal state files. These exclusions are handled by read, not by writing shell exclusion lists. Shell approval is not an OS sandbox."
 
 
 def available_tools_section(tools) -> str:
@@ -137,6 +140,15 @@ def prepare_context(session, model, tools, context: Context, reduce_result):
                     block["content"] = reduce_result(original, None).model_dump_json()
     ensure_project_instructions_message(messages)
     system = build_main_system(tools, session.planning_instructions())
+    system += "\n\n" + xml_section("permissions", (
+        f"Current permission mode: {session.permission_mode}. "
+        "In auto-review, recognized routine inspection/test commands run automatically; file changes use a diff approval and uncertain commands ask the user. "
+        "A pending tool approval is handled by the host; do not ask for duplicate approval in prose. "
+        "For a policy failure, follow value.meta.next_step and explain the named subject; approval cannot bypass workspace restrictions. "
+        "A permission_denied result without policy details means the user rejected execution. Do not repeat it or route the same change through another tool. "
+        "If the task remains blocked, state the unperformed step and a concrete next action, not 'continue to fix permissions'. "
+        "The user can inspect/change the mode using /permission; never imply that a clarification answer changes permissions."
+    ))
     estimated = estimate_text_tokens(
         json.dumps(
             {

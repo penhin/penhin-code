@@ -11,10 +11,10 @@ from penhin_code.cli.commands.router import CommandRouter, LocalCommandCompleter
 from tests.test_cli_plugin_lifecycle import run_terminal, until
 
 
-RETIRED = {"/force-snip", "/thinking", "/context", "/recover", "/continue", "/output", "/cancel"}
+RETIRED = {"/force-snip", "/thinking", "/context", "/recover", "/continue", "/output", "/cancel", "/changes", "/report"}
 RETAINED = {
     "/help", "/login", "/logout", "/model", "/permission", "/status", "/plan",
-    "/compact", "/changes", "/tree", "/fork", "/rename", "/language", "/module",
+    "/compact", "/tree", "/fork", "/rename", "/language", "/module",
 }
 
 

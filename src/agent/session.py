@@ -31,11 +31,11 @@ def valid_plan_input(questions: object, content: object) -> bool:
             if not isinstance(item["question"], str) or not item["question"].strip():
                 return False
             options = item["options"]
-            if not isinstance(options, list) or len(options) != 3:
+            if not isinstance(options, list) or len(options) > 3:
                 return False
             if not all(isinstance(option, str) and option.strip() for option in options):
                 return False
-            if len({" ".join(option.casefold().split()) for option in options}) != 3:
+            if len({" ".join(option.casefold().split()) for option in options}) != len(options):
                 return False
     return content is None or isinstance(content, str) and bool(content.strip())
 
@@ -51,7 +51,8 @@ PROTOCOL = (
     '(no Markdown fences or surrounding prose): '
     '{"questions":[{"question":"...","options":["...","...","..."]}]} '
     'to clarify requirements, OR {"content":"complete Markdown plan"} for final review. '
-    'Each question needs exactly three distinct options; the host adds Other. '
+    'Each question accepts zero to three distinct, relevant suggestions; never invent choices just to fill slots. '
+    'Use options=[] for free text; otherwise the host adds Other. '
     'You may ask multiple groups, or further questions after answers. '
     'The final plan must cover scope, approach, risks, cost, and verification. '
     'Answers and feedback never approve implementation. Only the host records final user approval. '
@@ -72,11 +73,12 @@ def parse_response(blocks: list[dict]) -> tuple[list[PlanningQuestion] | None, s
 
 def answer_question(question: PlanningQuestion, reply: str, *, free_text: bool) -> str | None:
     """None selects free-text entry; numeric text inside that entry stays literal."""
-    if not free_text:
-        if reply == "4":
+    options = question["options"]
+    if not free_text and options:
+        if reply == str(len(options) + 1):
             return None
-        if reply in {"1", "2", "3"}:
-            return question["options"][int(reply) - 1]
+        if reply in {str(index) for index in range(1, len(options) + 1)}:
+            return options[int(reply) - 1]
     return reply
 
 
@@ -111,7 +113,12 @@ TASK_WORKFLOW_SECTION = (
     "- When planning mode is active, follow the host planning response protocol. Answers clarify requirements; only final user approval allows implementation.\n"
     "- Once the host records final approval, implement immediately under ordinary tool permissions. Do not repeat approval.\n"
     "- Simple explicit edits may proceed directly without planning.\n"
-    "- Use edit for existing files and bash for new files, command-line workflows and verification. Run relevant checks before reporting completion.\n"
+    "- Use edit(edits=[...], creates=[...]) to group related file changes into one diff. creates is only for new paths; existing files need exact replacements and current read snapshots. Use bash for command-line workflows and verification.\n"
+    "- Verify the requested behavior before claiming completion: test a representative case and a boundary or counterexample that could invalidate the result. For data transformations, preserve the requested order of operations, reconcile counts/totals with source records, and state what the checks actually cover.\n"
+    "- Final replies should lead with the outcome, affected files, checks actually run and any remaining blocker. Keep simple outcomes brief; raw commands and logs are already retained by the host. Do not equate a finished turn or an exit code with the user's task being achieved.\n"
+    "- Use bash(run_in_background=true) for development servers or other long-running commands. A returned running task is not proof that a service is ready; check its logs and make a real request before relying on it.\n"
+    "- Use task_output(task_id=...) to inspect or briefly wait for a background command; omit task_id to list commands in this host. Use task_stop(task_id=...) to stop a command when it is no longer needed.\n"
+    "- Background commands belong to the current host process and remain discoverable across conversation forks and restores. They are stopped when the host exits, including --once and JSON invocations; task IDs cannot be resumed after restarting the host.\n"
     "- For truncated results, read the output: reference using its next_offset. Outputs are retained locally, up to the stated storage limit.\n"
     "- Automatic context compaction and the user's /compact command remain available."
 )
@@ -119,20 +126,20 @@ TASK_WORKFLOW_SECTION = (
 
 class Question(ToolInput):
     question: Annotated[str, Field(min_length=1)]
-    options: Annotated[list[str], Field(min_length=3, max_length=3)]
+    options: Annotated[list[str], Field(max_length=3)] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_options(self):
         if not valid_plan_input([self.model_dump()], None):
             raise ValueError(
-                "Provide a question with three distinct nonempty suggestions"
+                "Provide a question with zero to three distinct nonempty suggestions"
             )
         return self
 
 
 @tool
 def ask_user(questions: Annotated[list[Question], Field(min_length=1)]) -> ToolWait:
-    """Ask clarification questions with three suggestions plus host-provided free text. Answers never grant plan or tool approval."""
+    """Ask clarification questions with zero to three relevant suggestions; do not invent extra choices. Omit options or use [] for free text. The host adds Other when suggestions exist. Answers never grant plan or tool approval."""
     return ToolWait(
         {"kind": "ask_user", "questions": [item.model_dump() for item in questions]}
     )
@@ -313,12 +320,13 @@ class Session:
         state = self.clarification if wait is not None and self.clarification.awaiting else self.planning
         kind, message, options = "", "", ()
         if state.awaiting in {"question", "answer"}:
-            kind = "question" if state.awaiting == "question" else "text"
+            question = state.questions[0]
+            kind = "question" if state.awaiting == "question" and question["options"] else "text"
+            message = question["question"]
             if kind == "question":
-                message = state.questions[0]["question"]
                 options = tuple(
-                    (str(i), label) for i, label in enumerate(state.questions[0]["options"], 1)
-                ) + (("4", "其它"),)
+                    (str(i), label) for i, label in enumerate(question["options"], 1)
+                ) + ((str(len(question["options"]) + 1), "其它"),)
         elif state.awaiting == "approval":
             kind, message = "plan_review", state.content
             options = (("1", "实施计划"), ("2", "计划有问题"))

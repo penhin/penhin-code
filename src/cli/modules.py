@@ -99,6 +99,70 @@ def choose_installation(name: str) -> tuple[list[str], list[Path]]:
     return [name], [Path(value.strip())]
 
 
+def _install(names, wheels, *, confirmed=False) -> int:
+    modules, requirements = installation_requirements(names, wheels)
+    ui.print_info(tr("Environment: {path}", "安装环境：{path}", path=sys.prefix))
+    ui.print_info(
+        tr("Install: {packages}", "将安装：{packages}", packages=", ".join(requirements))
+    )
+    for module in modules:
+        if module.setup_hint:
+            hint = module.setup_hint
+            if module.id == "voice-input":
+                hint = tr(
+                    hint,
+                    "按语音模块文档准备模型并设置 PENHIN_ASR_MODEL_DIR；"
+                    "录音还需要系统 PortAudio 和可用输入设备。",
+                )
+            ui.print_info(hint)
+    if not confirmed:
+        if ui.active_terminal is None and not sys.stdin.isatty():
+            raise ValueError(
+                tr(
+                    "Pass --yes for non-interactive installation; "
+                    "listing modules needs no confirmation.",
+                    "非交互安装请显式传入 --yes；查看模块无需确认。",
+                )
+            )
+        if not ui.prompt_confirm(
+            tr("Install these modules and dependencies?", "安装以上模块及依赖？"),
+            default=False,
+        ):
+            ui.print_info(
+                tr("Cancelled. No modules installed or enabled.", "已取消，未安装或启用模块。")
+            )
+            return 0
+    ui.print_info(tr("Installing modules and dependencies…", "正在安装模块及依赖…"))
+    if ui.active_terminal is not None:
+        install_modules(names, wheels, output=ui.print_info)
+    else:
+        install_modules(names, wheels)
+    ui.print_info(
+        tr(
+            "Modules installed, not yet enabled. Complete setup, then enable in a new process:",
+            "模块安装完成，尚未启用。准备好配置后，在新进程中显式启用：",
+        )
+    )
+    ui.print_info(
+        "penhin " + " ".join(f"--enable {module.id}" for module in modules)
+    )
+    return 0
+
+
+def _choose_and_install(name: str) -> int:
+    while True:
+        names, wheels = choose_installation(name)
+        if not names:
+            ui.print_info(tr("No modules installed or enabled.", "未安装或启用任何模块。"))
+            return 0
+        try:
+            return _install(names, wheels)
+        except ui.PromptBack:
+            if module_named(name).requirement:
+                raise
+            # The wheel path was the preceding page; let the user revisit it.
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _ModuleArgumentParser(
         prog="penhin modules",
@@ -141,61 +205,16 @@ def main(argv: list[str] | None = None) -> int:
                 show_catalog()
             return 0
         if args.action == "install":
-            names, wheels, confirmed = args.names, args.wheel, args.yes
-        else:
+            return _install(args.names, args.wheel, confirmed=args.yes)
+        while True:
             name = choose_module()
-            names, wheels = choose_installation(name) if name else ([], [])
-            confirmed = False
-        if not names:
-            ui.print_info(tr("No modules installed or enabled.", "未安装或启用任何模块。"))
-            return 0
-        modules, requirements = installation_requirements(names, wheels)
-        ui.print_info(tr("Environment: {path}", "安装环境：{path}", path=sys.prefix))
-        ui.print_info(
-            tr("Install: {packages}", "将安装：{packages}", packages=", ".join(requirements))
-        )
-        for module in modules:
-            if module.setup_hint:
-                hint = module.setup_hint
-                if module.id == "voice-input":
-                    hint = tr(
-                        hint,
-                        "按语音模块文档准备模型并设置 PENHIN_ASR_MODEL_DIR；"
-                        "录音还需要系统 PortAudio 和可用输入设备。",
-                    )
-                ui.print_info(hint)
-        if not confirmed:
-            if ui.active_terminal is None and not sys.stdin.isatty():
-                raise ValueError(
-                    tr(
-                        "Pass --yes for non-interactive installation; "
-                        "listing modules needs no confirmation.",
-                        "非交互安装请显式传入 --yes；查看模块无需确认。",
-                    )
-                )
-            if not ui.prompt_confirm(
-                tr("Install these modules and dependencies?", "安装以上模块及依赖？"),
-                default=False,
-            ):
-                ui.print_info(
-                    tr("Cancelled. No modules installed or enabled.", "已取消，未安装或启用模块。")
-                )
+            if not name:
+                ui.print_info(tr("No modules installed or enabled.", "未安装或启用任何模块。"))
                 return 0
-        ui.print_info(tr("Installing modules and dependencies…", "正在安装模块及依赖…"))
-        if ui.active_terminal is not None:
-            install_modules(names, wheels, output=ui.print_info)
-        else:
-            install_modules(names, wheels)
-        ui.print_info(
-            tr(
-                "Modules installed, not yet enabled. Complete setup, then enable in a new process:",
-                "模块安装完成，尚未启用。准备好配置后，在新进程中显式启用：",
-            )
-        )
-        ui.print_info(
-            "penhin " + " ".join(f"--enable {module.id}" for module in modules)
-        )
-        return 0
+            try:
+                return _choose_and_install(name)
+            except ui.PromptBack:
+                continue
     except (EOFError, KeyboardInterrupt):
         ui.print_info(
             tr(
@@ -240,46 +259,50 @@ def module_status(context=None) -> list[dict]:
     return entries
 
 
-def _select_action(context=None) -> list[str] | None:
-    entries = module_status(context)
-    name = choose_module(entries)
-    if not name:
-        return None
-    entry = next(entry for entry in entries if entry["id"] == name)
-    if entry["available"]:
-        action = "disable" if entry["enabled"] else "enable"
-        action_label = (
-            tr("Disable this module", "停用此模块")
-            if entry["enabled"]
-            else tr("Enable for this session", "在当前会话启用")
-        )
-        options = [(action, action_label)]
-        if entry["release"] != "installed":
-            options.append(
-                ("install", tr("Reinstall (restart required)", "重新安装（安装后需重启）"))
-            )
-        selected = ui.prompt_select(
-            selected_module_label(entry),
-            tuple(options) + (("", tr("Back", "返回")),),
-            group_by_prefix=False,
-        )
-        if not selected:
-            return None
-        if selected != "install":
-            return [selected, name]
-    names, wheels = choose_installation(name)
-    if not names:
-        return None
-    return ["install", *names, *(part for wheel in wheels for part in ("--wheel", str(wheel)))]
+def _browse_modules(context=None) -> None:
+    while True:
+        entries = module_status(context)
+        name = choose_module(entries)
+        if not name:
+            ui.print_info(tr("Returned. Modules unchanged.", "已返回，未更改模块。"))
+            return
+        entry = next(entry for entry in entries if entry["id"] == name)
+        while True:
+            if entry["available"]:
+                action = "disable" if entry["enabled"] else "enable"
+                action_label = (
+                    tr("Disable this module", "停用此模块")
+                    if entry["enabled"] else tr("Enable for this session", "在当前会话启用")
+                )
+                options = [(action, action_label)]
+                if entry["release"] != "installed":
+                    options.append(("install", tr("Reinstall (restart required)", "重新安装（安装后需重启）")))
+                try:
+                    selected = ui.prompt_select(
+                        selected_module_label(entry),
+                        tuple(options) + (("", tr("Back", "返回")),),
+                        group_by_prefix=False,
+                    )
+                except ui.PromptBack:
+                    break
+                if not selected:
+                    break
+                if selected != "install":
+                    handle_module_command([selected, name], context)
+                    return
+            try:
+                _choose_and_install(name)
+                return
+            except ui.PromptBack:
+                if not entry["available"]:
+                    break
 
 
 def handle_module_command(args, context=None):
     try:
         if not args:
-            args = _select_action(context)
-            if not args:
-                ui.print_info(tr("Returned. Modules unchanged.", "已返回，未更改模块。"))
-                return
+            _browse_modules(context)
+            return
         action = args[0]
         runner = context.runner if context is not None else None
         if action == "list" and args[1:] in ([], ["--json"]):

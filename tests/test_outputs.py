@@ -4,6 +4,51 @@ from penhin_code.tools.files import read
 from penhin_code.tools.workspace import Workspace, using_workspace
 
 
+def test_short_readiness_log_is_visible_while_stream_is_still_open(tmp_path, monkeypatch):
+    from penhin_code.tools import outputs
+
+    monkeypatch.setattr(outputs, "registered_secrets", lambda: ("long-synthetic-credential-for-stream-test",))
+    seen = []
+    store = outputs.OutputStore(tmp_path)
+    with store.stream(seen.append) as stream:
+        stream.write(b"ready 12345\n")
+        assert stream.text == "ready 12345\n"
+        assert seen == ["ready 12345\n"]
+        assert store.read(stream.reference).message == "ready 12345\n"
+
+
+def test_stream_keeps_only_potential_secret_prefix_until_next_chunk(tmp_path, monkeypatch):
+    from penhin_code.tools import outputs
+
+    secret = "synthetic-secret-value"
+    monkeypatch.setattr(outputs, "registered_secrets", lambda: (secret,))
+    store = outputs.OutputStore(tmp_path)
+    with store.stream() as stream:
+        stream.write(b"ready\nsynthetic-")
+        assert stream.text == "ready\n"
+        stream.write(b"secret-value\nhealthy\n")
+        assert stream.text == "ready\n<redacted>\nhealthy\n"
+
+
+def test_redaction_is_independent_of_chunk_split_with_overlapping_secrets(tmp_path, monkeypatch):
+    from penhin_code.tools import outputs
+
+    secrets = ("synthetic-token-long", "synthetic-token", "token-long-suffix")
+    monkeypatch.setattr(outputs, "registered_secrets", lambda: secrets)
+    original = "就绪\nsynthetic-token-long / synthetic-token / token-long-suffix\n"
+    expected = original
+    for secret in sorted(secrets, key=len, reverse=True):
+        expected = expected.replace(secret, "<redacted>")
+    raw = original.encode()
+    store = outputs.OutputStore(tmp_path)
+    for cut in range(1, len(raw)):
+        with store.stream() as stream:
+            stream.write(raw[:cut])
+            assert not any(secret in stream.text for secret in secrets)
+            stream.write(raw[cut:])
+        assert stream.text == expected
+
+
 def test_stream_redacts_chunk_boundaries_without_losing_unicode(tmp_path):
     secret = "a-unique-output-secret"
     register_secret(secret)

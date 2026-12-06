@@ -1,7 +1,7 @@
 import pytest
 from types import SimpleNamespace
 from penhin import ModelClient
-from penhin.auth import AuthService, InMemoryCredentialStore
+from penhin.auth import AuthService, InMemoryCredentialStore, provider_auth_ids
 from penhin.models import model_profiles
 from penhin_code.runtime import models as runtime
 from penhin_code.runtime.models import (
@@ -13,7 +13,8 @@ from penhin_code.runtime.models import configured_context_window
 
 
 def test_model_choices_come_from_the_core():
-    for provider in ("anthropic", "openai", "gemini", "deepseek"):
+    for provider in provider_auth_ids():
+        assert model_options(provider)
         assert {item.id for item in model_options(provider)} == {
             item.model for item in model_profiles(provider)
         }
@@ -23,6 +24,13 @@ def test_model_choices_come_from_the_core():
         "deepseek-v4-pro",
         "max",
     )
+
+
+def test_codex_catalog_excludes_api_only_models():
+    assert "gpt-5.5" in {item.id for item in model_options("openai")}
+    assert "gpt-5.5" not in {item.id for item in model_options("openai-codex")}
+    with pytest.raises(ValueError, match="Unknown model"):
+        parse_model_reference("openai-codex/gpt-5.5", "openai-codex")
 
 
 def test_context_window_override(monkeypatch):

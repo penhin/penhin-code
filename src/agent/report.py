@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from copy import deepcopy
 from pathlib import Path
 from threading import RLock
 
@@ -99,6 +100,22 @@ class CodingReport:
                 self.state.setdefault(field, []).append(safe_value(value))
                 self._save()
 
+    def record_command(self, value):
+        """Update a background command as it progresses, retaining one record."""
+        with self.lock:
+            if not self.state:
+                return
+            value = safe_value(value)
+            commands = self.state.setdefault("commands", [])
+            task_id = value.get("task_id")
+            for index, existing in enumerate(commands):
+                if task_id and existing.get("task_id") == task_id:
+                    commands[index] = value
+                    break
+            else:
+                commands.append(value)
+            self._save()
+
     def finish(self, status):
         with self.lock:
             if not self.state:
@@ -127,6 +144,6 @@ class CodingReport:
 
     def summary(self):
         with self.lock:
-            return {
+            return deepcopy({
                 key: value for key, value in self.state.items() if key != "baseline"
-            }
+            })

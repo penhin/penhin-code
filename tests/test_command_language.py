@@ -67,15 +67,15 @@ def test_login_menu_reads_language_on_each_call(monkeypatch):
     prompt = Mock(return_value="oauth")
     monkeypatch.setattr(auth.ui, "prompt_select", prompt)
     for language, title, account, key in (
-        ("en", "Choose authentication type", "Account", "API key"),
-        ("zh", "选择认证方式", "账号", "API 密钥"),
+        ("en", "Choose how to sign in", "Sign in with an account", "Sign in with an API key"),
+        ("zh", "选择登录方式", "使用账号登录", "使用 API 密钥登录"),
     ):
         monkeypatch.setattr(i18n, "get_language", lambda: language)
         assert auth._choose_login_auth_type() == "oauth"
-        prompt.assert_called_with(title, (("oauth", account), ("api_key", key)))
+        prompt.assert_called_with(title, (("oauth", account), ("api_key", key)), group_by_prefix=False)
 
 
-def test_report_translation_keeps_command_and_tool_diagnostics(monkeypatch):
+def test_report_translation_keeps_summary_factual(monkeypatch):
     monkeypatch.setattr(i18n, "get_language", lambda: "zh")
     report = outputs.report_text({
         "status": "failed",
@@ -84,7 +84,7 @@ def test_report_translation_keeps_command_and_tool_diagnostics(monkeypatch):
         "usage": [{"input_tokens": 100, "output_tokens": 20}],
     })
 
-    assert "任务：failed" in report
-    assert "命令 [退出码 0]：git status --short" in report
-    assert "工具失败：example — raw provider diagnostic" in report
-    assert "模型用量：输入 100 / 输出 20 token" in report
+    assert "本轮状态：failed" in report
+    assert "命令：共 1 条记录，1 条退出码为 0" in report
+    assert "过程记录含 1 次工具失败" in report
+    assert "raw provider diagnostic" not in report

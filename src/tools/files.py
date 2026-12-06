@@ -34,6 +34,11 @@ class Edit(ToolInput):
     new: str
 
 
+class Create(ToolInput):
+    path: str
+    content: str
+
+
 @tool
 def read(
     path: str,
@@ -44,7 +49,7 @@ def read(
     query: Annotated[str, Field(min_length=1)] | None = None,
     pattern: Annotated[str, Field(min_length=1)] | None = None,
 ) -> ToolResult:
-    """Read files/directories or search literal query. Use snapshot_id before editing. For output: references, offset/next_offset are 1-based UTF-8 byte positions and limit is bytes (default 16000); other filters are unavailable."""
+    """Discover files with read(path="."), filter with pattern="**/*.py", or search contents with query="literal text". Internal/ignored files are excluded automatically. Read files for snapshot_id before editing; follow next_offset for more. For output: references, offset/next_offset are 1-based UTF-8 byte positions and limit is bytes (default 16000); other filters are unavailable."""
     if path.startswith("output:"):
         if any(value is not None for value in (snapshot_id, query, pattern)):
             return Result.failure(
@@ -70,8 +75,9 @@ def edit(
     new: str | None = None,
     snapshot_id: str | None = None,
     edits: Annotated[list[Edit], Field(min_length=1)] | None = None,
+    creates: Annotated[list[Create], Field(min_length=1)] | None = None,
 ) -> ToolResult:
-    """Edit existing files. Prefer edits=[{path,snapshot_id,old,new}] for validated changes, or path/snapshot_id/old/new for one edit. Legacy path/old/new performs exact replacement without snapshot checking. Use bash for new files."""
+    """Change files together in one reviewed diff. Use edits=[{path,snapshot_id,old,new}] for existing files and creates=[{path,content}] for NEW files; these can be combined. Creates never overwrite existing paths. Single path/snapshot_id/old/new also works; legacy path/old/new skips snapshot checking. All changes are validated before writing."""
     if edits is not None and any(
         value is not None for value in (path, old, new, snapshot_id)
     ):
@@ -86,14 +92,10 @@ def edit(
                 "Provide path, old and new", code="invalid_tool_input"
             ).to_tool_result()
         batch = [dict(path=path, old=old, new=new, snapshot_id=snapshot_id)]
-    if batch is not None:
-        # Rehydrate process-local snapshots after restart. Batch editing still
-        # compares the approved hashes against the current bytes before writing.
-        for item in batch:
-            current = run_read(item["path"])
-            if not current.ok:
-                return current.to_tool_result()
-        return run_edit_batch(batch).to_tool_result()
+    if creates is not None and batch is None and any(value is not None for value in (path, old, new)):
+        return Result.failure("Combine creates with snapshot-validated edits, not legacy single-file arguments", code="invalid_tool_input").to_tool_result()
+    if batch is not None or creates is not None:
+        return run_edit_batch(batch or [], creates=[item.model_dump() for item in creates or []]).to_tool_result()
     return run_edit(path, old, new).to_tool_result()
 
 
@@ -227,7 +229,6 @@ def run_read(
         return current_workspace().cache.set(
             key,
             result,
-            description=f"read {path}",
             is_valid=(lambda: True) if signature is None else file_validator(file_path, signature),
         )
     except Exception as error:
@@ -259,32 +260,21 @@ def _read_directory(path: str, limit: int | None, offset: int, pattern: str | No
 
 def edit_preview(arguments: dict) -> str:
     """Preview against current bytes; execution independently revalidates snapshots."""
-    prepared = {}
-    edits = arguments.get("edits") or [arguments]
-    for edit in edits:
-        path = safe_path(edit["path"])
-        raw = path.read_bytes()
-        original, updated = prepared.get(
-            path, (raw.decode("utf-8"), raw.decode("utf-8"))
-        )
-        snapshot = edit.get("snapshot_id")
-        if (
-            snapshot
-            and snapshot
-            != hashlib.sha256(str(path).encode() + b"\0" + raw).hexdigest()[:24]
-        ):
-            raise ValueError(f"Stale read snapshot for {edit['path']}")
-        if not edit["old"] or updated.count(edit["old"]) != 1:
-            raise ValueError(f"Expected one matching hunk in {edit['path']}")
-        prepared[path] = (original, updated.replace(edit["old"], edit["new"], 1))
+    single = any(arguments.get(key) is not None for key in ("path", "old", "new", "snapshot_id"))
+    if arguments.get("edits") is not None and single:
+        raise ValueError("Use edits or single-file arguments, not both")
+    if arguments.get("creates") and single and not arguments.get("snapshot_id"):
+        raise ValueError("Combine creates with snapshot-validated edits")
+    edits = arguments.get("edits") or ([arguments] if single else [])
+    prepared = _prepare_changes(edits, arguments.get("creates") or [], require_snapshots=False)
     chunks, added, removed = [], 0, 0
     for path, (before, after) in prepared.items():
         relative = str(path.relative_to(workspace_root()))
         lines = list(
             difflib.unified_diff(
-                before.splitlines(keepends=True),
+                (before or "").splitlines(keepends=True),
                 after.splitlines(keepends=True),
-                fromfile=f"a/{relative}",
+                fromfile=f"a/{relative}" if before is not None else "/dev/null",
                 tofile=f"b/{relative}",
             )
         )
@@ -331,44 +321,60 @@ def run_edit(path: str | None = None, old: str | None = None, new: str | None = 
         return Result.failure(f"Error: {error}", code="edit_error")
 
 
-def run_edit_batch(edits: list[dict[str, str]]) -> Result:
-    """Apply exact replacements only when every cited read snapshot is current."""
-    if not edits:
-        return Result.failure("Error: edits are required", code="invalid_edit_batch")
+def _prepare_changes(edits, creates, *, require_snapshots=True) -> dict[Path, tuple[str | None, str]]:
+    if not edits and not creates:
+        raise ValueError("Provide edits or creates")
+    prepared = {}
+    for item in edits:
+        keys = ("path", "old", "new", "snapshot_id") if require_snapshots else ("path", "old", "new")
+        if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in keys):
+            raise ValueError(f"Each edit requires string {', '.join(keys)}")
+        path = safe_path(item["path"])
+        raw = path.read_bytes()
+        identity = hashlib.sha256(str(path).encode() + b"\0" + raw).hexdigest()[:24]
+        if item.get("snapshot_id") is not None and identity != item["snapshot_id"]:
+            raise ValueError(f"Stale read snapshot for {item['path']}")
+        original, current = prepared.get(path, (raw.decode("utf-8"), raw.decode("utf-8")))
+        if current.count(item["old"]) != 1:
+            raise ValueError(f"Expected one matching hunk in {item['path']}")
+        prepared[path] = (original, current.replace(item["old"], item["new"], 1))
+    for item in creates:
+        if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("path", "content")):
+            raise ValueError("Each create requires string path and content")
+        path = safe_path(item["path"])
+        if path in prepared or os.path.lexists(workspace_root() / item["path"]):
+            raise ValueError(f"Create requires a new path: {item['path']}")
+        prepared[path] = (None, item["content"])
+    return prepared
+
+
+def run_edit_batch(edits: list[dict[str, str]], *, creates: list[dict[str, str]] | None = None) -> Result:
+    """Validate the whole batch, then write; creation is exclusive even after review."""
+    creates = creates or []
+    if not edits and not creates:
+        return Result.failure("Error: edits or creates are required", code="invalid_edit_batch")
     try:
-        prepared: dict[Path, tuple[str, str, str]] = {}
-        bases: list[dict[str, str]] = []
         with FILE_LOCK:
-            for edit in edits:
-                if not isinstance(edit, dict) or not all(isinstance(edit.get(key), str) for key in ("path", "snapshot_id", "old", "new")):
-                    raise ValueError("Each edit requires string path, snapshot_id, old, and new")
-                file_path = safe_path(edit["path"])
-                snapshot_id, snapshot_lines, _size = _read_snapshot(file_path, edit["snapshot_id"])
-                raw = file_path.read_bytes()
-                identity = hashlib.sha256(str(file_path).encode("utf-8") + b"\0" + raw).hexdigest()[:24]
-                original, current, _snapshot = prepared.get(file_path, (raw.decode("utf-8"), raw.decode("utf-8"), snapshot_id))
-                if identity != snapshot_id:
-                    raise ValueError(f"Stale read snapshot for {edit['path']}")
-                count = current.count(edit["old"])
-                if count != 1:
-                    raise ValueError(f"Conflicting edit for {edit['path']}: expected one matching hunk, found {count}")
-                prepared[file_path] = (original, current.replace(edit["old"], edit["new"], 1), snapshot_id)
-                bases.append({"path": edit["path"], "snapshot_id": snapshot_id})
+            prepared = _prepare_changes(edits, creates)
             written: list[Path] = []
             try:
-                for file_path, (_original, updated, _snapshot_id) in prepared.items():
-                    atomic_write_text(file_path, updated)
+                for file_path, (original, updated) in prepared.items():
+                    atomic_write_text(file_path, updated, exclusive=original is None)
                     written.append(file_path)
             except Exception:
                 for file_path in written:
-                    atomic_write_text(file_path, prepared[file_path][0])
+                    original = prepared[file_path][0]
+                    if original is None:
+                        file_path.unlink()
+                    else:
+                        atomic_write_text(file_path, original)
                 raise
         current_workspace().cache.clear()
         return Result.success(
-            f"Applied {len(edits)} edits across {len(prepared)} files",
+            f"Applied {len(edits)} edits and {len(creates)} creates across {len(prepared)} files",
             data={
-                "base_snapshots": bases,
-                "change_set": [{"path": str(path.relative_to(workspace_root())), "replacements": sum(1 for edit in edits if safe_path(edit["path"]) == path)} for path in prepared],
+                "base_snapshots": [{"path": item["path"], "snapshot_id": item["snapshot_id"]} for item in edits],
+                "change_set": [{"path": str(path.relative_to(workspace_root())), "operation": "created" if before is None else "modified", "replacements": sum(1 for item in edits if safe_path(item["path"]) == path)} for path, (before, _after) in prepared.items()],
             },
         )
     except Exception as error:
@@ -452,7 +458,6 @@ def _search(query: str, path: str = ".", limit: int | None = None, timeout: int 
         return current_workspace().cache.set(
             key,
             result,
-            description=f"search {path} for {query!r}",
             is_valid=tree_validator(signature_factory, signature),
         )
     except Exception as error:

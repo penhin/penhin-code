@@ -98,3 +98,59 @@ def test_once_bare_module_lists_locally_without_a_model_or_history(
 
     assert "voice-input" in capsys.readouterr().out
     assert session.messages == []
+
+
+def test_escape_from_module_details_returns_to_module_list(
+    tmp_path, monkeypatch, local_commands_only,
+):
+    monkeypatch.setattr(modules, "module_status", lambda _: [{
+        "id": "custom", "description": "Installed extension", "release": "installed",
+        "installed_version": "1", "available": True, "enabled": False,
+    }])
+
+    async def scenario(terminal, pipe):
+        terminal.app.ttimeoutlen = 0.01
+        pipe.send_text("/module \r")
+        await until(lambda: terminal._selection is not None)
+        pipe.send_text("custom\r")
+        await until(lambda: terminal._selection is not None and terminal._selection.title.startswith("custom ·"))
+        pipe.send_text("\x1b")
+        await until(lambda: terminal._selection is not None and terminal._selection.title == "Modules")
+        pipe.send_text("\x1b")
+        await until(lambda: terminal._selection is None)
+        pipe.send_text("/help \r")
+        await until(lambda: "/help Show local commands" in terminal.transcript.render())
+
+    run_terminal(tmp_path, monkeypatch, Plugin("fixture", "1"), scenario)
+
+
+def test_escape_from_install_confirmation_returns_to_wheel_then_module_list(
+    tmp_path, monkeypatch, local_commands_only,
+):
+    wheel = tmp_path / "candidate.whl"
+    with ZipFile(wheel, "w") as archive:
+        archive.writestr("penhin_asr.dist-info/METADATA", "Name: penhin-asr\nVersion: 0.1.0\n")
+        archive.writestr("penhin_asr.dist-info/entry_points.txt", "[penhin.plugins]\nvoice-input = example:create\n")
+    monkeypatch.setattr(modules, "module_status", lambda _: [{
+        "id": "voice-input", "description": "Voice input", "release": "local-wheel",
+        "installed_version": None, "available": False, "enabled": False,
+    }])
+
+    async def scenario(terminal, pipe):
+        terminal.app.ttimeoutlen = 0.01
+        pipe.send_text("/module \r")
+        await until(lambda: terminal._selection is not None)
+        pipe.send_text("voice-input\r")
+        await until(lambda: terminal._input_request is not None)
+        wheel_request = terminal._input_request
+        pipe.send_text(str(wheel) + "\r")
+        await until(lambda: terminal._input_request is not None and terminal._input_request is not wheel_request)
+        confirmation = terminal._input_request
+        pipe.send_text("\x1b")
+        await until(lambda: terminal._input_request is not None and terminal._input_request is not confirmation)
+        pipe.send_text("\x1b")
+        await until(lambda: terminal._selection is not None and terminal._selection.title == "Modules")
+        pipe.send_text("\x1b")
+        await until(lambda: terminal._selection is None)
+
+    run_terminal(tmp_path, monkeypatch, Plugin("fixture", "1"), scenario)

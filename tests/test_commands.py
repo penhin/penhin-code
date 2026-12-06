@@ -3,6 +3,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from penhin_code.cli.commands import providers
@@ -69,7 +71,7 @@ def test_handle_local_command_shows_status() -> None:
         "Session name: /rename to add a name",
         f"Session ID: {context.core.id}",
         "cwd: /tmp/project",
-        "API provider: Anthropic API",
+        "API provider: Anthropic",
         "Authentication: not configured (-; not set)",
         "Anthropic base URL: https://api.example.com/v1",
         "Proxy: http://127.0.0.1:15715",
@@ -95,7 +97,7 @@ def test_status_uses_openai_compatible_base_url() -> None:
         clear=True,
     ), patch("penhin_code.cli.commands.providers.auth_resolver", return_value=SimpleNamespace(status=lambda _provider: {"configured": False, "type": None, "source": "not set", "backend": None})):
         assert providers.build_status_lines()[4:7] == [
-            "API provider: OpenAI API",
+            "API provider: OpenAI",
         "Authentication: not configured (-; not set)",
             "OpenAI base URL: https://api.deepseek.com/v1",
         ]
@@ -189,7 +191,7 @@ def test_handle_model_command_switches_provider_with_pi_style_reference() -> Non
     ):
         assert router.CommandRouter().dispatch("/model deepseek/deepseek-v4-pro:max") is True
 
-    apply_selection.assert_called_once_with("deepseek", "deepseek-v4-pro", "max")
+    apply_selection.assert_called_once_with("deepseek", "deepseek-v4-pro", "max", context=None)
     print_info.assert_called_once_with("model: deepseek/deepseek-v4-pro · thinking max")
 
 
@@ -237,19 +239,21 @@ def test_login_chooses_authentication_type_before_api_key_provider() -> None:
         providers.handle_login_command([])
 
     assert prompt_select.call_args_list[0].args == (
-        "Choose authentication type",
-        (("oauth", "Account"), ("api_key", "API key")),
+        "Choose how to sign in",
+        (("oauth", "Sign in with an account"), ("api_key", "Sign in with an API key")),
     )
+    assert prompt_select.call_args_list[0].kwargs == {"group_by_prefix": False}
     assert prompt_select.call_args_list[1].args == (
         "Choose a provider",
         (
-            ("anthropic", "Anthropic API key"),
-            ("openai", "OpenAI API key"),
-            ("gemini", "Google Gemini API key"),
-            ("deepseek", "DeepSeek API key"),
+            ("anthropic", "Anthropic"),
+            ("openai", "OpenAI"),
+            ("gemini", "Google Gemini"),
+            ("deepseek", "DeepSeek"),
         ),
     )
-    login_api_key.assert_called_once_with("gemini")
+    assert prompt_select.call_args_list[1].kwargs == {"group_by_prefix": False}
+    login_api_key.assert_called_once_with("gemini", context=None)
 
 
 def test_login_account_only_lists_account_providers() -> None:
@@ -262,11 +266,11 @@ def test_login_account_only_lists_account_providers() -> None:
     assert prompt_select.call_args_list[1].args == (
         "Choose a provider",
         (
-            ("anthropic", "Claude Pro/Max account"),
-            ("openai-codex", "ChatGPT Plus/Pro account"),
+            ("anthropic", "Anthropic"),
+            ("openai-codex", "OpenAI Codex"),
         ),
     )
-    login_oauth.assert_called_once_with("anthropic")
+    login_oauth.assert_called_once_with("anthropic", context=None)
 
 
 def test_login_anthropic_still_asks_for_authentication_type() -> None:
@@ -277,10 +281,11 @@ def test_login_anthropic_still_asks_for_authentication_type() -> None:
         providers.handle_login_command(["anthropic"])
 
     prompt_select.assert_called_once_with(
-        "Choose authentication type",
-        (("oauth", "Account"), ("api_key", "API key")),
+        "Choose how to sign in to Anthropic",
+        (("oauth", "Sign in with an account"), ("api_key", "Sign in with an API key")),
+        group_by_prefix=False,
     )
-    login_oauth.assert_called_once_with("anthropic")
+    login_oauth.assert_called_once_with("anthropic", context=None)
 
 
 def test_login_single_method_provider_skips_authentication_type_prompt() -> None:
@@ -291,7 +296,7 @@ def test_login_single_method_provider_skips_authentication_type_prompt() -> None
         providers.handle_login_command(["openai"])
 
     prompt_select.assert_not_called()
-    login_api_key.assert_called_once_with("openai")
+    login_api_key.assert_called_once_with("openai", context=None)
 
 
 def test_login_command_cancels_silently_when_account_flow_is_interrupted() -> None:
@@ -319,6 +324,7 @@ def test_account_login_continues_to_selected_protocol_method() -> None:
     prompt_select.assert_called_once_with(
         "Choose account login method",
         (("browser", "Browser login"), ("device_code", "Device code login (headless)")),
+        group_by_prefix=False,
     )
     assert oauth.login.call_args.args[0] == "oauth"
     assert oauth.login.call_args.kwargs == {"oauth_method": "device_code"}
@@ -447,7 +453,7 @@ def test_skill_completion_is_dynamic_and_keeps_builtin_commands_distinct(tmp_pat
 
 def test_retired_commands_are_not_executable_or_completable():
     commands = router.CommandRouter()
-    retired = {"/workspace", "/circuit", "/session", "/auth", "/plugin", "/capability"}
+    retired = {"/workspace", "/circuit", "/session", "/auth", "/plugin", "/capability", "/changes"}
     completions = {item.text for item in router.LocalCommandCompleter(commands).get_completions(Document("/"), None)}
     assert not retired.intersection(completions)
     with patch("penhin_code.cli.ui.print_error") as error:
@@ -462,4 +468,208 @@ def test_status_includes_other_authenticated_providers():
         patch("penhin_code.cli.commands.providers.provider_auth_ids", return_value=("anthropic", "gemini")),
         patch("penhin_code.cli.commands.providers.auth_resolver", return_value=SimpleNamespace(status=lambda provider: {"configured": provider == "gemini", "type": None, "source": "not set"})),
     ):
-        assert "Authenticated providers: Gemini API" in providers.build_status_lines()
+        assert "Authenticated providers: Google Gemini" in providers.build_status_lines()
+
+
+@pytest.fixture
+def command_runtime(tmp_path, make_runner, monkeypatch):
+    from penhin import AuthService, AuthenticationRequired, ModelClient
+    from penhin_code.infrastructure import config
+    from penhin_code.runtime import models
+    from tests.helpers import Provider, text
+
+    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path / "config")
+    monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config" / "config.json")
+    monkeypatch.setattr(models, "load_environment", lambda: None)
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("MODEL_ID", raising=False)
+    store = InMemoryCredentialStore()
+    auth = AuthService(store, environment={})
+    auth.save_api_key("openai", "offline-openai-key")
+    auth.save_api_key("anthropic", "offline-anthropic-key")
+    manager = models.RuntimeManager(auth)
+    clients, errors = [], []
+
+    def connect(provider, model, *, auth, **options):
+        if auth.resolve(provider) is None:
+            raise AuthenticationRequired("No saved credentials")
+        client = ModelClient(
+            Provider(text("offline answer")), model, provider_id=provider,
+            auth=auth, **options,
+        )
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(connect))
+    monkeypatch.setattr(providers, "runtime_manager", manager)
+    monkeypatch.setattr(providers, "credential_store", lambda: store)
+    monkeypatch.setattr(providers.ui, "print_error", errors.append)
+    runner, _ = make_runner()
+    runner.switch_model(manager, "openai", "old-model")
+    yield SimpleNamespace(
+        runner=runner, manager=manager, store=store, clients=clients, errors=errors,
+    )
+    manager.close()
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_model_dispatch_switches_runner_before_next_request(
+    command_runtime, monkeypatch, cleanup_fails,
+):
+    runtime = command_runtime
+    previous = runtime.manager.current()
+    if cleanup_fails:
+        monkeypatch.setattr(previous, "close", Mock(side_effect=RuntimeError("close failed")))
+
+    assert router.CommandRouter().dispatch("/model new-model", runtime.runner.session)
+
+    current = runtime.manager.current()
+    assert current is not previous
+    assert runtime.runner.model is current
+    assert runtime.runner.agent.model is current
+    if cleanup_fails:
+        assert len(runtime.errors) == 1
+        assert "previous connection cleanup failed" in runtime.errors[0]
+    else:
+        assert runtime.errors == []
+    assert runtime.runner.run("use the selected model").status == "complete"
+    assert current.provider.requests[-1].model == "new-model"
+    assert previous.provider.requests == []
+
+
+def test_login_dispatch_saves_credentials_and_attaches_runtime_to_existing_runner(
+    command_runtime, monkeypatch,
+):
+    runtime = command_runtime
+    commands = router.CommandRouter()
+    assert commands.dispatch("/logout openai", runtime.runner.session)
+    assert runtime.runner.model is None
+    monkeypatch.setattr(providers.ui, "prompt_secret", lambda *_: "new-offline-key")
+    monkeypatch.setattr(providers, "_select_provider_model", lambda _: "login-model")
+
+    assert commands.dispatch("/login openai", runtime.runner.session)
+
+    assert runtime.errors == []
+    assert runtime.store.read("openai") == ApiKeyCredential(key="new-offline-key")
+    current = runtime.manager.current()
+    assert runtime.runner.model is current
+    assert runtime.runner.agent.model is current
+    assert runtime.runner.run("use the new credentials").status == "complete"
+    assert current.provider.requests[-1].model == "login-model"
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_logout_dispatch_updates_only_the_selected_provider(command_runtime, provider):
+    from penhin import AuthenticationRequired
+
+    runtime = command_runtime
+    previous = runtime.manager.current()
+
+    assert router.CommandRouter().dispatch(f"/logout {provider}", runtime.runner.session)
+
+    assert runtime.errors == []
+    assert runtime.store.read(provider) is None
+    if provider == "openai":
+        assert not runtime.manager.available()
+        assert runtime.runner.model is None
+        assert runtime.runner.agent.model is None
+        with pytest.raises(AuthenticationRequired):
+            runtime.runner.run("must not use the logged-out connection")
+        assert previous.provider.requests == []
+    else:
+        assert runtime.manager.current() is previous
+        assert runtime.runner.model is previous
+        assert runtime.runner.run("keep using the selected provider").status == "complete"
+        assert previous.provider.requests[-1].model == "old-model"
+
+
+def test_login_escape_walks_back_through_custom_model_secret_and_provider(
+    tmp_path, monkeypatch,
+):
+    from penhin import Plugin
+    from tests.test_cli_plugin_lifecycle import run_terminal, until
+
+    store = InMemoryCredentialStore()
+    monkeypatch.setattr(providers, "_writable_store", lambda: store)
+    applied = Mock()
+    monkeypatch.setattr(providers, "_apply_provider_selection", applied)
+
+    async def scenario(terminal, pipe):
+        async def page(title):
+            await until(lambda: terminal._selection is not None and terminal._selection.title == title)
+
+        pipe.send_text("/login \r")
+        await page("Choose how to sign in")
+        pipe.send_text("\x1b[B\r")
+        await page("Choose a provider")
+        pipe.send_text("openai\r")
+        await until(lambda: terminal._input_request is not None)
+        pipe.send_text("pending-offline-key\r")
+        await page("Choose a model for OpenAI")
+        pipe.send_text("Custom model ID\r")
+        await until(lambda: terminal._input_request is not None)
+        pipe.send_text("\x1b")
+        await page("Choose a model for OpenAI")
+        pipe.send_text("\x1b")
+        await until(lambda: terminal._input_request is not None)
+        assert not store.list()
+        assert "pending-offline-key" not in terminal.transcript.render()
+        pipe.send_text("\x1b")
+        await page("Choose a provider")
+        pipe.send_text("\x1b")
+        await page("Choose how to sign in")
+        pipe.send_text("\x1b")
+        await until(lambda: terminal._selection is None and terminal._input_request is None)
+        pipe.send_text("/help \r")
+        await until(lambda: "/help Show local commands" in terminal.transcript.render())
+
+    run_terminal(tmp_path, monkeypatch, Plugin("fixture", "1"), scenario)
+    assert not store.list()
+    applied.assert_not_called()
+
+
+def test_oauth_back_from_model_reuses_completed_exchange(monkeypatch):
+    credential = SimpleNamespace(type="oauth")
+    oauth = Mock()
+    oauth.login.return_value = credential
+    monkeypatch.setattr(providers, "_writable_store", InMemoryCredentialStore)
+    monkeypatch.setattr(providers, "provider_auth", lambda _: oauth)
+    select = Mock(side_effect=["browser", "browser"])
+    save = Mock(side_effect=[providers.ui.PromptBack(), None])
+    monkeypatch.setattr(providers.ui, "prompt_select", select)
+    monkeypatch.setattr(providers, "_save_login", save)
+
+    providers._login_oauth("openai-codex")
+
+    assert select.call_count == 2
+    oauth.login.assert_called_once()
+    assert save.call_count == 2
+    assert all(call.args[1] is credential for call in save.call_args_list)
+
+
+@pytest.mark.parametrize("interruption", [EOFError, KeyboardInterrupt])
+def test_login_interrupt_aborts_instead_of_returning_to_previous_page(monkeypatch, interruption):
+    select = Mock(side_effect=["api_key", "openai"])
+    monkeypatch.setattr(providers.ui, "prompt_select", select)
+    monkeypatch.setattr(providers, "_writable_store", InMemoryCredentialStore)
+    monkeypatch.setattr(providers.ui, "prompt_secret", Mock(side_effect=interruption))
+    errors = Mock()
+    monkeypatch.setattr(providers.ui, "print_error", errors)
+
+    providers.handle_login_command([])
+
+    assert select.call_count == 2
+    errors.assert_not_called()
+
+
+def test_logout_escape_returns_without_removing_credentials(command_runtime, monkeypatch):
+    runtime = command_runtime
+    previous = runtime.manager.current()
+    monkeypatch.setattr(providers.ui, "prompt_select", Mock(side_effect=providers.ui.PromptBack))
+
+    assert router.CommandRouter().dispatch("/logout", runtime.runner.session)
+
+    assert runtime.errors == []
+    assert runtime.store.read("openai") is not None
+    assert runtime.manager.current() is previous
+    assert runtime.runner.model is previous

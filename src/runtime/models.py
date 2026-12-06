@@ -40,9 +40,7 @@ MODEL_CATALOG = {
             profile.thinking_levels,
             profile.context_window,
         )
-        for profile in model_profiles(
-            "openai" if provider == "openai-codex" else provider
-        )
+        for profile in model_profiles(provider)
     )
     for provider in provider_auth_ids()
 }

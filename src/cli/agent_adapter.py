@@ -11,7 +11,10 @@ class TerminalAgentAdapter:
         self._cards = {}
 
     def emit(self, kind: str, **payload) -> None:
-        if kind == 'assistant_started':
+        if kind == 'session_changed':
+            if ui.active_terminal is not None:
+                ui.active_terminal.invalidate_draft()
+        elif kind == 'assistant_started':
             self._stream = ui.start_assistant_message()
         elif kind == 'text_delta':
             self._stream.write(payload['text'])
@@ -25,6 +28,9 @@ class TerminalAgentAdapter:
         elif kind == 'tool_finished':
             card = self._cards.pop(payload['call'].tool_use_id, None)
             ui.finish_tool_call(card, ok=payload['ok'])
+            detail = payload.get('detail')
+            if not payload['ok'] and isinstance(detail, dict) and detail.get('meta', {}).get('origin'):
+                ui.print_error(terminal_text(detail.get('error', '')))
         elif kind == 'tool_output':
             ui.append_tool_output(self._cards.get(payload['call_id']), payload['text'])
         elif kind == 'context_compacted':
@@ -56,7 +62,7 @@ class TerminalAgentAdapter:
             return ui.prompt_select(terminal_text(request.message), options, group_by_prefix=False)
         labels = (
             {"1": tr("Implement plan", "实施计划"), "2": tr("Revise plan", "计划有问题")}
-            if request.kind == "plan_review" else {"4": tr("Other", "其它")}
+            if request.kind == "plan_review" else {request.options[-1][0]: tr("Other", "其它")}
             if request.kind == "question" else {}
         )
         options = tuple((key, labels.get(key, label)) for key, label in request.options)

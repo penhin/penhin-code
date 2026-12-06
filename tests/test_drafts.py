@@ -12,7 +12,11 @@ from prompt_toolkit.output import DummyOutput
 from penhin import CancellationToken
 from penhin.capabilities import CapabilityUnavailable, DraftChanged, InvocationExpired
 from penhin.commands import InvocationScope
+from penhin_code.cli import ui
+from penhin_code.cli.agent_adapter import TerminalAgentAdapter
+from penhin_code.cli.commands import session as session_commands
 from penhin_code.cli.ui import TerminalInterface, _UiDispatcher
+from tests.helpers import text
 
 
 async def until(predicate):
@@ -65,6 +69,66 @@ def test_draft_revisions_edits_session_identity_and_invocation_lifetime():
 
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "command",
+    [session_commands.handle_tree_command, session_commands.handle_fork_command],
+    ids=["restore", "fork"],
+)
+def test_only_successful_history_changes_invalidate_draft_capabilities(make_runner, command):
+    adapter = TerminalAgentAdapter()
+    runner, _provider = make_runner(text("first"), text("second"), on_event=adapter.emit)
+    runner.run("first")
+    revision = runner.session.revision
+    runner.run("second")
+
+    async def exercise(pipe):
+        terminal = TerminalInterface(lambda _: pytest.fail("history changes must not submit"))
+        ui.activate_terminal(terminal, runner.session)
+        task = asyncio.create_task(terminal.app.run_async(set_exception_handler=False))
+        try:
+            await until(lambda: terminal.app.is_running)
+            pipe.send_text("未发送的草稿")
+            await until(lambda: terminal.composer.text == "未发送的草稿")
+            # The event must invalidate even a capability without a core-identity guard.
+            editor = terminal.bind_draft(terminal.capture_draft(), InvocationScope())
+            snapshot = await editor.read()
+            core = runner.session.core
+            current_revision = runner.session.revision
+
+            await asyncio.wait_for(asyncio.to_thread(
+                session_commands.handle_tree_command, [], runner.session,
+            ), 5)
+            assert await editor.read() == snapshot
+
+            await asyncio.wait_for(asyncio.to_thread(
+                command, [str(current_revision + 1000)], runner.session,
+            ), 5)
+            assert runner.session.core is core
+            assert runner.session.revision == current_revision
+            assert await editor.read() == snapshot
+            await editor.replace("still editable", expected_revision=snapshot.revision)
+            snapshot = await editor.read()
+            draft = terminal.composer.buffer.document
+
+            await asyncio.wait_for(asyncio.to_thread(
+                command, [str(revision)], runner.session,
+            ), 5)
+            assert terminal.composer.buffer.document == draft
+            with pytest.raises(CapabilityUnavailable):
+                await editor.read()
+            with pytest.raises(CapabilityUnavailable):
+                await editor.replace("late overwrite", expected_revision=snapshot.revision)
+            current = terminal.bind_draft(terminal.capture_draft(runner.session), InvocationScope())
+            assert (await current.read()).text == draft.text
+        finally:
+            ui.deactivate_terminal()
+            terminal.app.exit()
+            await asyncio.wait_for(task, 5)
+
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        asyncio.run(exercise(pipe))
 
 
 @pytest.mark.parametrize("surface", ["credentials", "selection", "waiting"])

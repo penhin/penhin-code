@@ -168,6 +168,9 @@ def main(argv=None, *, connect=None) -> int:
                 result = None
             else:
                 result = runner.run(args.query)
+            # This invocation owns its commands. Stop them before constructing
+            # the response so JSON never advertises a task that dies on exit.
+            runner.workspace.close()
             snapshot = _snapshot(context.core, result)
             snapshot["report"] = runner.report.summary()
             snapshot["recovery"] = runner.recovery_info()

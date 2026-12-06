@@ -20,6 +20,7 @@ from penhin_code.infrastructure.config import get_permission_mode, get_version
 from penhin_code.agent.session import Session, load_session, open_session, session_store
 from penhin_code.permissions import PERMISSION_CYCLE, normalize_permission_mode
 from penhin import AuthenticationRequired, Command, PluginRuntime
+from penhin.auth import provider_auth_ids, provider_display_name
 from penhin.capabilities import AudioInput, DraftEditor
 from penhin_code.runtime.models import runtime_manager
 from penhin_code.runtime.enhancements import discover_enhancements
@@ -194,7 +195,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--provider",
-        choices=("anthropic", "openai", "openai-codex", "gemini", "deepseek"),
+        choices=provider_auth_ids(),
         help=tr("use a Provider for this session without changing saved configuration", "仅为本次会话指定服务商"),
     )
     parser.add_argument(
@@ -294,18 +295,22 @@ def main(argv=None) -> int | None:
         except BaseException as error:
             failures.append(error)
         finally:
-            failures.extend(_close_runtime(runner))
+            running_background = any(
+                task["state"] == "running"
+                for task in runner.workspace.processes.tasks()
+            )
+            shutdown_failures = _close_runtime(runner)
+            failures.extend(shutdown_failures)
+            if running_background and not shutdown_failures:
+                ui.print_info(tr("Background commands stopped on exit.", "退出前已停止后台命令。"))
         _raise_failures(failures)
         return
     workspace = runner.control(workspace_info)
     provider = runtime_manager.configured_provider()
-    api_label = {
-        "anthropic": "Anthropic API",
-        "openai": "OpenAI API",
-        "openai-codex": "OpenAI ChatGPT Plus/Pro",
-        "gemini": "Gemini API",
-        "deepseek": "DeepSeek API",
-    }.get(provider, provider or "Configured API")
+    api_label = (
+        provider_display_name(provider) if provider in provider_auth_ids()
+        else provider or tr("Not configured", "未配置")
+    )
     pending = _PromptQueue()
     worker_failures = []
 
@@ -324,13 +329,6 @@ def main(argv=None) -> int | None:
                     continue
                 if is_local_command(prompt):
                     runner.control(lambda: router.dispatch(prompt, context))
-                    if prompt.split(maxsplit=1)[0] in {"/tree", "/fork"}:
-                        terminal.invalidate_draft()
-                    runner.model = (
-                        runtime_manager.current()
-                        if runtime_manager.available()
-                        else None
-                    )
                     continue
                 skill = runner.control(lambda: router.skill_prompt(prompt, context))
                 if skill is not None:

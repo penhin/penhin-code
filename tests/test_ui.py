@@ -328,7 +328,6 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
     async def exercise(pipe):
         submitted, permissions = [], []
         terminal = ui.TerminalInterface(submitted.append, LocalCommandCompleter(CommandRouter()), lambda: permissions.append("cycle"))
-        terminal.app.ttimeoutlen = 0.01
         buffer = terminal.composer.buffer
         task = asyncio.create_task(terminal.app.run_async(set_exception_handler=False))
 
@@ -374,13 +373,23 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
                 attrs = effective_style.get_attrs_for_style_str(f"class:{style}")
                 assert attrs.bgcolor == "default"
                 assert not attrs.reverse
+            pipe.send_text("\t")
+            await until(lambda: buffer.complete_state is None and buffer.text == candidates[0])
+            assert submitted == []
+            pipe.send_text("\x15/")
+            await until(lambda: buffer.complete_state is not None)
             pipe.send_text("\x1b[B")
             await until(lambda: buffer.complete_state.complete_index == 1)
             pipe.send_text("\t")
+            await until(lambda: buffer.complete_state is None and buffer.text == candidates[1])
+            assert submitted == []
+            pipe.send_text("\x15/")
+            await until(lambda: buffer.complete_state is not None)
+            pipe.send_text("\x1b[B\x1b[B")
             await until(lambda: buffer.complete_state.complete_index == 2)
             pipe.send_text("\x1b[A")
             await until(lambda: buffer.complete_state.complete_index == 1)
-            pipe.send_text("\t\x1b[Z")
+            pipe.send_text("\x1b[B\x1b[Z")
             await until(lambda: buffer.complete_state.complete_index == 1)
             pipe.send_text("\x1b[B" * (len(candidates) - 2))
             await until(lambda: buffer.complete_state.complete_index == len(candidates) - 1)
@@ -400,9 +409,9 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
             await until(lambda: buffer.complete_state is not None and buffer.complete_state.original_document.text == "/hlp")
             assert buffer.complete_state.completions[0].text == "/help"
             pipe.send_text("\t")
-            await until(lambda: buffer.text == "/help")
+            await until(lambda: buffer.text == "/help" and buffer.complete_state is None)
             pipe.send_text("\x1b[200~x\x1b[201~")
-            await until(lambda: buffer.text == "/hlpx")
+            await until(lambda: buffer.text == "/helpx")
             pipe.send_text("\x15/")
             await until(lambda: buffer.text == "/")
             pipe.send_text("pla")
@@ -501,7 +510,7 @@ def test_selection_surface_replaces_status_with_keyboard_help() -> None:
         scroll_position=0,
     )
 
-    assert "↑/↓ move · Enter confirm · Esc cancel · type to filter" in terminal._bottom_toolbar()[0][1]
+    assert "↑/↓ move · Enter confirm · Esc back · type to filter" in terminal._bottom_toolbar()[0][1]
 
 
 def test_selection_viewport_follows_the_selected_option() -> None:

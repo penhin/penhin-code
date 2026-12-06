@@ -251,8 +251,7 @@ def test_status_context_works_before_model_login(make_runner, monkeypatch):
     from penhin_code.cli.commands.providers import handle_status_command
     from penhin_code.cli import ui
 
-    runner, provider = make_runner()
-    runner.model = None
+    runner, provider = make_runner(with_model=False)
     info = []
     monkeypatch.setattr(ui, "print_info", info.append)
     handle_status_command([], runner.session)

@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from penhin_code.agent.runner import CODING_TOOLS
-from penhin_code.tools.workspace import current_workspace
+from penhin_code.tools.workspace import Workspace, current_workspace, using_workspace
 from penhin_code.tools.files import run_edit, run_read
 from penhin_code.tools.shell import command_escapes_workspace, command_is_dangerous, command_references_ignored_path, run_bash
 
@@ -134,24 +134,25 @@ def test_bash_preserves_tail_without_duplicating_output_in_data() -> None:
     assert len(result.message.encode("utf-8")) <= 50_000
 
 
-def test_read_cache_returns_placeholder_for_large_hit() -> None:
-    path = Path(".cache-read-test.txt")
-    try:
-        current_workspace().cache.clear()
-        path.write_text("x" * 5000, encoding="utf-8")
+def test_large_cached_read_preserves_content_evidence_and_continuation(tmp_path) -> None:
+    (tmp_path / "large.txt").write_text("x" * 5000 + "\nlast line", encoding="utf-8")
+    with using_workspace(Workspace(tmp_path)):
+        first = run_read("large.txt", limit=1, line_numbers=False)
+        cached = run_read("large.txt", limit=1, line_numbers=False)
 
-        first = run_read(str(path), line_numbers=False)
-        second = run_read(str(path), line_numbers=False)
+        assert first.ok and cached.ok
+        assert cached.message == first.message == "x" * 5000
+        assert cached.data == first.data
+        assert cached.data["evidence_ref"].startswith(f"read:{first.data['snapshot_id']}:")
+        assert cached.meta == {**first.meta, "cached": True, "cache_hit": True}
+        assert cached.meta["truncated"] is True
 
-        assert first.ok is True
-        assert first.message == "x" * 5000
-        assert second.ok is True
-        assert second.meta["cached"] is True
-        assert second.data["cache_hit"] is True
-        assert "previous full result" in second.message
-    finally:
-        current_workspace().cache.clear()
-        path.unlink(missing_ok=True)
+        continued = run_read(
+            "large.txt", line_numbers=False, offset=cached.data["next_offset"],
+            snapshot_id=cached.data["snapshot_id"],
+        )
+        assert continued.message == "last line"
+        assert continued.data["complete"] is True
 
 
 def test_edit_invalidates_read_cache() -> None:
@@ -173,20 +174,17 @@ def test_edit_invalidates_read_cache() -> None:
         path.unlink(missing_ok=True)
 
 
-def test_read_search_cache_hits() -> None:
-    root = Path(".cache-tools-test")
-    try:
-        current_workspace().cache.clear()
-        root.mkdir(exist_ok=True)
-        (root / "alpha.txt").write_text("needle\n", encoding="utf-8")
+def test_large_cached_search_preserves_matches_and_result_metadata(tmp_path) -> None:
+    (tmp_path / "alpha.txt").write_text("needle " + "x" * 5000 + "\n", encoding="utf-8")
+    with using_workspace(Workspace(tmp_path)):
+        first = run_read(".", query="needle")
+        cached = run_read(".", query="needle")
 
-        assert "cached" not in run_read(str(root), query="needle").meta
-        assert run_read(str(root), query="needle").meta["cached"] is True
-    finally:
-        current_workspace().cache.clear()
-        for child in root.glob("*"):
-            child.unlink()
-        root.rmdir()
+        assert first.ok and cached.ok
+        assert len(first.message) > 4000
+        assert cached.message == first.message
+        assert cached.data == first.data
+        assert cached.meta == {**first.meta, "cached": True, "cache_hit": True}
 
 
 def test_bash_blocks_dangerous_commands() -> None:
@@ -211,4 +209,4 @@ def test_workspace_tool() -> None:
     data = workspace_info([tool.name for tool in CODING_TOOLS])
     assert data["cwd"] == str(Path.cwd())
     assert data["has_agents_md"] is (Path.cwd() / "AGENTS.md").exists()
-    assert data["tools"] == ["read", "edit", "bash", "ask_user"]
+    assert data["tools"] == ["read", "edit", "bash", "task_output", "task_stop", "ask_user"]

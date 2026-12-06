@@ -7,7 +7,9 @@ import hashlib
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from threading import Event, RLock
+from typing import TYPE_CHECKING
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from penhin import (
     Agent,
@@ -15,6 +17,7 @@ from penhin import (
     AutoCompaction,
     CancellationToken,
     Context,
+    ModelClient,
     PluginRuntime,
     ResourceBudget,
     RunResult,
@@ -26,14 +29,18 @@ from penhin import (
 from penhin_code.agent.context import create_compactor, prepare_context
 from penhin_code.agent.report import CodingReport
 from penhin_code.agent.session import InputRequest, Session, ask_user
+from penhin_code.permissions import ApprovalFlow
 from penhin_code.runtime.enhancements import EnhancementManager
 from penhin_code.tools.files import edit, read
-from penhin_code.tools.shell import bash
+from penhin_code.tools.shell import bash, task_output, task_stop
 from penhin_code.tools.outputs import bound_text
 from penhin_code.tools.workspace import Workspace, using_workspace
 
+if TYPE_CHECKING:
+    from penhin_code.runtime.models import RuntimeManager
 
-CODING_TOOLS = (read, edit, bash, ask_user)
+
+CODING_TOOLS = (read, edit, bash, task_output, task_stop, ask_user)
 
 
 @dataclass(frozen=True)
@@ -54,7 +61,7 @@ class AgentRunner:
         workspace: Workspace | None = None,
     ):
         self.workspace = workspace or Workspace(Path.cwd().resolve())
-        self.session, self.model = session, model
+        self.session = session
         self.plugins = plugins if plugins is not None else PluginRuntime()
         self.enhancements = EnhancementManager(self.plugins)
         self.on_event = on_event or (lambda *_args, **_kwargs: None)
@@ -66,13 +73,12 @@ class AgentRunner:
         self._control_depth = 0
         self._streamed = False
         self.cancellation = CancellationToken()
-        report_id = session.core.state.metadata.get("coding_report", "latest")
-        self._report_id = (session.core.id, report_id)
-        self.report = CodingReport(self.workspace.root, *self._report_id)
+        self._report_id = None
+        self._reports = WeakValueDictionary()
+        self._sync_report()
         self.context_usage = {}
         self._reduced_results = {}
         self.workspace.on_output = lambda **data: self._notify("tool_output", **data)
-        self.workspace.on_command = lambda data: self.report.record("commands", data)
         self.agent = Agent(
             model,
             tools=CODING_TOOLS,
@@ -84,6 +90,68 @@ class AgentRunner:
             auto_compaction=AutoCompaction(self._compactor()),
         )
         session.runner = self
+
+    @property
+    def model(self) -> ModelClient | None:
+        return self.agent.model
+
+    def _sync_model(self, manager: RuntimeManager) -> None:
+        model = manager.current() if manager.available() else None
+        if self.model is not model:
+            self.agent.model = model
+            self.context_usage.clear()
+
+    def switch_model(
+        self, manager: RuntimeManager, provider: str, model: str, *,
+        thinking_level: str | None = None, persist: bool = True,
+    ) -> None:
+        """Switch the owned connection and execution reference as one operation."""
+        def switch():
+            try:
+                manager.switch_provider(
+                    provider, model, thinking_level=thinking_level, persist=persist,
+                )
+            finally:
+                # Cleanup can fail after the new connection has become active.
+                self._sync_model(manager)
+
+        return self.control(switch)
+
+    def reload_model(self, manager: RuntimeManager) -> None:
+        """Refresh credentials without leaving a closed client in the agent."""
+        def reload():
+            try:
+                manager.close()
+                manager.initialize(required=False)
+            finally:
+                self._sync_model(manager)
+
+        return self.control(reload)
+
+    def restore_session(self, revision: int) -> None:
+        def restore():
+            self.session.core.restore(revision)
+            self._session_changed()
+
+        self.control(restore)
+
+    def fork_session(self, revision: int | None = None) -> str:
+        def fork():
+            self.session.core = self.session.core.fork(revision)
+            self.session.approval = ApprovalFlow()
+            self._session_changed()
+            return self.session.core.id
+
+        return self.control(fork)
+
+    def _session_changed(self) -> None:
+        self.workspace.cache.clear()
+        self.context_usage.clear()
+        self._reduced_results.clear()
+        if self.model is not None:
+            self.model.continuation = None
+        self._sync_report()
+        self._notify("session_changed")
 
     @property
     def tools(self) -> tuple[Tool, ...]:
@@ -156,6 +224,7 @@ class AgentRunner:
                     "call_id": event.call_id,
                     "tool": event.data["name"],
                     "error": event.data["result"].error,
+                    "detail": event.data["result"].value,
                 },
             )
         if event.kind == "text_delta" and not self.session.planning.active:
@@ -177,21 +246,35 @@ class AgentRunner:
                 self._notify("tool_started", call=call)
             else:
                 self._notify(
-                    "tool_finished", call=call, ok=event.data["result"].error is None
+                    "tool_finished", call=call, ok=event.data["result"].error is None,
+                    detail=event.data["result"].value,
                 )
 
     @property
     def input_request(self) -> InputRequest | None:
         return self.session.input_request
 
-    def _drive(self, operation, *, new_query=False):
+    def _sync_report(self):
         report_id = (
             self.session.core.id,
             self.session.core.state.metadata.get("coding_report", "latest"),
         )
         if self._report_id != report_id:
+            # A restored revision may revisit a report still owned by a running
+            # command. Reuse it so two snapshots cannot overwrite the same file.
+            report = self._reports.get(report_id)
+            self.report = (
+                report if report is not None
+                else CodingReport(self.workspace.root, *report_id)
+            )
+            self._reports[report_id] = self.report
             self._report_id = report_id
-            self.report = CodingReport(self.workspace.root, *report_id)
+        # A command captures this bound method at launch, so background results
+        # remain attached to their original task when the current report changes.
+        self.workspace.on_command = self.report.record_command
+
+    def _drive(self, operation, *, new_query=False):
+        self._sync_report()
         if new_query and self.session.can_start_task:
             report_id = uuid4().hex
             report = CodingReport(self.workspace.root, self.session.core.id, report_id)
@@ -199,6 +282,8 @@ class AgentRunner:
             self.session.update_metadata(coding_report=report_id)
             self.report = report
             self._report_id = (self.session.core.id, report_id)
+            self._reports[self._report_id] = report
+            self.workspace.on_command = report.record_command
         try:
             result = self._loop.run(operation())
         except BaseException:
@@ -233,7 +318,6 @@ class AgentRunner:
             raise AuthenticationRequired(
                 "No authenticated model is available. Use /login first."
             )
-        self.agent.model = self.model
         self.cancellation = CancellationToken()
         self.session.clear_stale_snips()
         self.agent.budget = ResourceBudget(
@@ -381,8 +465,19 @@ class AgentRunner:
         with self._lock, using_workspace(self.workspace):
             if self._closed:
                 return
-            try:
-                self._loop.run(self.plugins.close())
-            finally:
-                self._loop.close()
-                self._closed = True
+            self._closing.set()
+            failures = []
+            for close in (
+                lambda: self._loop.run(self.plugins.close()),
+                self.workspace.close,
+                self._loop.close,
+            ):
+                try:
+                    close()
+                except BaseException as error:
+                    failures.append(error)
+            self._closed = True
+            if len(failures) == 1:
+                raise failures[0]
+            if failures:
+                raise BaseExceptionGroup("Agent runner shutdown failed", failures)

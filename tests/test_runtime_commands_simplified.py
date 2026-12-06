@@ -131,6 +131,48 @@ def test_explicit_model_thinking_reference_remains_noninteractive(selection, mon
     assert config.get_provider_thinking_level("deepseek") == "max"
 
 
+def test_escape_from_thinking_returns_to_models_then_preserves_draft(
+    selection, tmp_path, monkeypatch,
+):
+    from penhin import Plugin
+    from tests.test_cli_plugin_lifecycle import run_terminal, until
+
+    original_config = config.CONFIG_FILE.read_bytes()
+
+    async def scenario(terminal, pipe):
+        terminal.app.ttimeoutlen = 0.01
+        pipe.send_text("/model \r")
+        await until(lambda: terminal._selection is not None)
+        pipe.send_text("deepseek-v4-pro\r")
+        await until(lambda: terminal._selection is not None and terminal._selection.title == "Choose a thinking level")
+        pipe.send_text("\x1b")
+        await until(lambda: terminal._selection is not None and terminal._selection.title == "Choose a model")
+        assert selection.connections == []
+        assert config.CONFIG_FILE.read_bytes() == original_config
+        pipe.send_text("\x1b")
+        await until(lambda: terminal._selection is None)
+        pipe.send_text("unfinished draft")
+        await until(lambda: terminal.composer.text == "unfinished draft")
+
+    run_terminal(tmp_path, monkeypatch, Plugin("fixture", "1"), scenario)
+    assert selection.connections == []
+    assert selection.errors == []
+
+
+def test_escape_from_custom_model_returns_to_model_picker(selection, monkeypatch):
+    original_config = config.CONFIG_FILE.read_bytes()
+    select = Mock(side_effect=["deepseek/__custom__", ui.PromptBack])
+    monkeypatch.setattr(ui, "prompt_select", select)
+    monkeypatch.setattr(ui, "prompt_text", Mock(side_effect=ui.PromptBack))
+
+    commands.handle_model_command([])
+
+    assert select.call_count == 2
+    assert selection.connections == []
+    assert selection.errors == []
+    assert config.CONFIG_FILE.read_bytes() == original_config
+
+
 def test_thinking_command_is_removed_from_dispatch_and_completion(selection):
     router = CommandRouter()
     completions = list(LocalCommandCompleter(router).get_completions(Document("/thinking"), None))
@@ -144,8 +186,7 @@ def test_thinking_command_is_removed_from_dispatch_and_completion(selection):
 @pytest.mark.parametrize("language, context_label, window_label", [("en", "Context:", "window: unknown"), ("zh", "上下文：", "窗口：未知")])
 def test_status_before_login_estimates_context_without_model_calls(selection, make_runner, language, context_label, window_label):
     config.set_language(language)
-    runner, provider = make_runner()
-    runner.model = None
+    runner, provider = make_runner(with_model=False)
     selection.manager._runtime = None
 
     assert CommandRouter().dispatch("/status", runner.session)

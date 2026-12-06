@@ -163,11 +163,10 @@ def test_escape_drains_native_close_before_command_lease_ends(tmp_path, monkeypa
     ))
 
     async def scenario(terminal, pipe):
-        terminal.app.ttimeoutlen = 0.01
         pipe.send_text("/audio:record \r")
         await until(device.started.is_set)
         pipe.send_text("\x1b")
-        await until(device.closing.is_set)
+        await asyncio.wait_for(until(device.closing.is_set), 0.25)
         assert ui.status_context.runner.busy and ui.status_context.runner.plugins.busy
         assert not cancelled.is_set()
         release.set()

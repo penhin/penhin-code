@@ -13,13 +13,15 @@
 | 规划、澄清与会话续跑 | `agent/session.py` | 问题 schema、`ask_user` 工具、状态转换、规划提示协议、元数据保存、输入请求、回复去重、崩溃恢复和会话存储 | CLI 调用 `start_planning()`；runner 调用 `run()` / `resume()` |
 | 模型请求与历史压缩 | `agent/context.py` | 系统及项目指令、历史投影、旧大结果缩减、token 估算、压缩策略 | runner 调用 `prepare_context()`、`create_compactor()` |
 | 文件读取与编辑 | `tools/files.py` | `read` / `edit` 的参数、工具声明、校验、读取、搜索、快照、编辑预览、执行及文件缓存有效性 | 调用工具，或请求编辑预览 |
-| shell 执行 | `tools/shell.py` | `bash` 参数、工具声明、命令限制、进程执行、取消及输出流 | 调用工具，或使用静态风险检查 |
+| shell 工具 | `tools/shell.py` | `bash`、`task_output`、`task_stop` 参数、工具声明和命令限制 | 调用工具，或使用静态风险检查 |
+| 命令进程 | `tools/processes.py` | 前后台共用的进程执行、取消、超时、输出读取及宿主内任务句柄 | Workspace 持有资源，runner 关闭时统一清理 |
 | 工具审批 | `permissions.py` | 权限模式、规划门禁、自动复核、预览、审批选项、回复验证、精确及前缀授权 | 调用 `ApprovalFlow.permission()`、`request()`、`answer()` |
 | 业务结果进入 Penhin | `result.py` | 业务结果、截断、JSON 编码和原生 ToolResult 映射 | 调用 `Result.to_tool_result()` |
-| 模型与连接 | `runtime/models.py` | 目录、模型引用、环境解析、连接构建和切换 | 通过 RuntimeManager 操作当前模型 |
-| 终端登录与模型选择 | `cli/commands/providers.py` | 登录、模型选择、思考级别与运行状态展示 | 命令路由只注册处理函数 |
+| 模型连接生命周期 | `runtime/models.py` | 目录、环境解析、连接构建、配置保存和旧连接清理 | 独立使用 RuntimeManager；运行中的宿主通过 runner 切换或重连 |
+| 运行中的模型与历史切换 | `agent/runner.py` | 串行切换模型引用；恢复或派生会话后刷新报告、上下文估算、缓存与模型续接状态 | 调用 `switch_model()` / `reload_model()`、`restore_session()` / `fork_session()` |
+| 终端登录与模型选择 | `cli/commands/providers.py` | 登录、模型选择、思考级别与运行状态展示；维护各流程的返回路径 | 命令路由只注册处理函数；服务商元数据和模型能力从内核读取 |
 | 可选模块交互 | `cli/modules.py` | 独立入口及会话内的浏览、选择、安装确认和启停 | 共用同一终端流程 |
-| 任务报告展示 | `cli/outputs.py` | 报告格式化、输出选择与分页浏览 | 事件适配器和会话命令调用同一实现 |
+| 任务报告展示 | `cli/outputs.py` | 报告格式化、输出选择与分页浏览 | 事件适配器展示任务报告；恢复核对流程浏览命令输出 |
 | 终端输入的排队与执行 | `cli/main.py` | 输入队列、绑定后的插件命令、消费、队列取回、worker 启停与退出清理 | 队列是当前输入循环的私有实现，不向 UI 暴露队列对象 |
 | 终端草稿及录音交互 | `cli/ui.py` | 草稿身份、版本、读写、线程调度、录音浮层、能力绑定、取消与关闭 | 通过 `capture_draft()`、`bind_draft()`、`bind_audio()` 操作，绑定器不跨文件访问终端私有状态 |
 | 麦克风设备采集 | `cli/audio.py` | 可选设备库检测与加载、PCM16 采集、采样上限、设备错误与关闭 | UI 提供停止信号及调用范围，设备关闭后返回音频 |
@@ -28,12 +30,16 @@
 
 `agent/session.py` 的 `run()` / `resume()` 在 runner 持有锁及工作区上下文时调用。runner 校验回复请求身份并准备当前执行资源；Session 负责对话的下一步。模型调用、工具执行、原子提交和中断核对仍通过 Penhin 的 Agent / Session 完成。
 
+模型切换与执行共用 runner 的串行锁。RuntimeManager 负责连接的创建与关闭，runner 在操作结束时同步 Agent 的模型引用；即使旧连接清理失败，也使用已提交的新连接。`runner.model` 只读取 Agent 当前引用，CLI 不再在命令分派后补做同步。JSON 入口显式注入的连接仍由其调用方关闭。
+
+恢复或派生历史成功后，runner 立即更新报告引用，清除上下文估算、结果缩减缓存、文件结果缓存和模型 continuation，并通知终端使旧草稿绑定失效；列出历史或无效修订不触发这些操作。派生会话使用新的会话授权集合，恢复同一会话保留本会话授权。文件内容快照仍可用于恢复后的分页及编辑核对。
+
 ## 独立边界
 
 - `auth.py`：宿主凭据位置与存储后端策略，供模型运行时、终端和 JSON 入口共用。
 - `runtime/enhancements.py`：活跃扩展实例；`infrastructure/modules.py`：环境安装；`cli/modules.py`：用户交互。这三个生命周期分别维护。
 - `agent/report.py`：当前任务的文件基线、命令、用量与输出证据，不成为执行恢复的权威。
-- `tools/workspace.py`：运行隔离状态、缓存容器、共享的工作区遍历及 Git 信息；文件缓存失效规则由 `files.py` 维护。
+- `tools/workspace.py`：运行隔离状态、缓存容器、共享的工作区遍历及 Git 信息；文件缓存失效规则由 `files.py` 维护。缓存命中返回完整的限长结果及快照证据，不根据文件未变化来假设原文仍在模型上下文中。
 - `tools/outputs.py`：输出截断、脱敏流存储与分页，供文件、shell 和 runner 共用。
 - `cli/audio.py` 隔离可选原生设备依赖；该模块不再持有终端对象或操作草稿、录音浮层。
 - `cli/tool_preview.py` 提供脱敏、控制字符清理及有遍历上限的预览，供终端和无界面 `core_host` 共用，避免无界面入口加载完整 UI。

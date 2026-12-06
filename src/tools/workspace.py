@@ -1,4 +1,4 @@
-"""Run-bound workspace state, file caches, discovery, and repository information."""
+"""Host-owned workspace state, command processes, file caches, and discovery."""
 
 from __future__ import annotations
 
@@ -13,9 +13,9 @@ from typing import Callable
 
 from penhin_code.result import Result
 from penhin_code.tools.outputs import OutputStore
+from penhin_code.tools.processes import CommandManager
 
 
-TOOL_CACHE_PLACEHOLDER_MIN_CHARS = 4000
 CacheKey = tuple
 Validator = Callable[[], bool]
 
@@ -23,36 +23,23 @@ Validator = Callable[[], bool]
 @dataclass
 class CacheEntry:
     result: Result
-    message_chars: int
-    description: str
     is_valid: Validator
 
 
 class ToolResultCache:
+    """Reuse file work without assuming earlier results remain in model context."""
+
     def __init__(self):
         self.entries: dict[CacheKey, CacheEntry] = {}
 
     def get(self, key: CacheKey) -> Result | None:
-        entry: CacheEntry = self.entries.get(key)
+        entry = self.entries.get(key)
         if entry is None:
             return None
 
         if not entry.is_valid():
             self.entries.pop(key, None)
             return None
-
-        if entry.message_chars >= TOOL_CACHE_PLACEHOLDER_MIN_CHARS:
-            return Result.success(
-                f"[cached {entry.description}: unchanged; previous full result is already in context]",
-                data={
-                    "cached": True,
-                    "cache_hit": True,
-                    "description": entry.description,
-                    "message_chars": entry.message_chars,
-                },
-                cached=True,
-                cache_hit=True,
-            )
 
         return Result(
             ok=entry.result.ok,
@@ -62,14 +49,12 @@ class ToolResultCache:
             meta={**entry.result.meta, "cached": True, "cache_hit": True},
         )
 
-    def set(self, key: CacheKey, result: Result, description: str, is_valid: Validator) -> Result:
+    def set(self, key: CacheKey, result: Result, is_valid: Validator) -> Result:
         if not result.ok:
             return result
 
         self.entries[key] = CacheEntry(
             result=result,
-            message_chars=len(result.message),
-            description=description,
             is_valid=is_valid,
         )
         return result
@@ -90,6 +75,10 @@ class Workspace:
     def __post_init__(self) -> None:
         self.root = self.root.resolve()
         self.outputs = OutputStore(self.root / ".penhin" / "outputs")
+        self.processes = CommandManager(self.root, self.outputs)
+
+    def close(self) -> None:
+        self.processes.close()
 
 
 _current: ContextVar[Workspace | None] = ContextVar("penhin_workspace", default=None)

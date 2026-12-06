@@ -11,7 +11,6 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output.vt100 import Vt100_Output
 
 from penhin_code.cli import outputs
-from penhin_code.cli.commands.session import handle_changes_command
 from penhin_code.infrastructure import config
 from penhin_code.result import Result
 from penhin_code.tools.workspace import Workspace
@@ -159,6 +158,23 @@ def test_no_saved_outputs_returns_without_prompting(monkeypatch, display):
     assert not display.errors
 
 
+def test_finished_turn_has_a_compact_report_without_claiming_success(display):
+    command = "python3 - <<'PY'\n" + "print('large script')\n" * 100 + "PY"
+    summary = {
+        "status": "complete",
+        "changes": [{"path": "summary.json", "operation": "created", "preexisting_change": False}],
+        "commands": [{"command": command, "cancelled": False, "timeout": False, "returncode": 0}],
+        "failures": [{"tool": "bash", "error": "earlier failure"}],
+    }
+    compact = outputs.report_text(summary)
+    assert "Turn ended" in compact
+    assert "summary.json" in compact
+    assert "earlier failure" not in compact
+    assert "large script" not in compact
+    assert "/report" not in compact
+    assert len(compact.splitlines()) <= 6
+
+
 def test_browser_cancel_does_not_read_output(monkeypatch, display):
     def cancel(*args, **kwargs):
         raise EOFError()
@@ -220,114 +236,6 @@ def test_terminal_keeps_page_and_navigation_visible_until_back(tmp_path, monkeyp
             await asyncio.wait_for(app, 5)
             if viewer is not None:
                 await asyncio.gather(viewer, return_exceptions=True)
-
-    with create_pipe_input() as pipe:
-        output = Vt100_Output(StringIO(), lambda: Size(rows=24, columns=80))
-        with create_app_session(input=pipe, output=output):
-            asyncio.run(exercise(pipe))
-
-
-@pytest.mark.parametrize("language", ["en", "zh"])
-def test_changes_opens_browser_only_after_selecting_saved_output(
-    monkeypatch, display, language
-):
-    config.set_language(language)
-    summary = {"outputs": [{"output": "saved", "saved_bytes": 5}]}
-    runner = SimpleNamespace(report=SimpleNamespace(summary=lambda: summary))
-    opened, offers = [], []
-
-    def choose(message, options):
-        assert display.messages  # Print the report before offering navigation.
-        offers.append(options)
-        return "outputs"
-
-    monkeypatch.setattr(outputs.ui, "prompt_plan_choice", choose)
-    monkeypatch.setattr(outputs, "browse_outputs", lambda *args: opened.append(args))
-    handle_changes_command([], SimpleNamespace(runner=runner))
-
-    assert opened == [(runner, summary)]
-    assert offers == [(
-        ("", "返回" if language == "zh" else "Back"),
-        ("outputs", "查看已保存输出" if language == "zh" else "View saved output"),
-    )]
-
-
-@pytest.mark.parametrize("cancel", [EOFError, KeyboardInterrupt])
-def test_changes_cancel_keeps_report_without_opening_outputs(monkeypatch, display, cancel):
-    summary = {"outputs": [{"output": "saved", "saved_bytes": 5}]}
-    runner = SimpleNamespace(report=SimpleNamespace(summary=lambda: summary))
-
-    def choose(*_):
-        raise cancel()
-
-    monkeypatch.setattr(outputs.ui, "prompt_plan_choice", choose)
-    monkeypatch.setattr(outputs, "browse_outputs", lambda *_: pytest.fail("Cancelled"))
-    handle_changes_command([], SimpleNamespace(runner=runner))
-    assert display.messages
-    assert not display.errors
-
-
-def test_changes_without_saved_output_returns_after_report(monkeypatch, display):
-    summary = {
-        "status": "complete",
-        "commands": [{
-            "command": "true", "cancelled": False, "timeout": False, "returncode": 0,
-            "outputs": [{"bytes": 0}],
-        }],
-    }
-    runner = SimpleNamespace(report=SimpleNamespace(summary=lambda: summary))
-    monkeypatch.setattr(outputs.ui, "prompt_plan_choice", lambda *_: pytest.fail("No output"))
-    monkeypatch.setattr(outputs, "browse_outputs", lambda *_: pytest.fail("No output"))
-    handle_changes_command([], SimpleNamespace(runner=runner))
-    assert display.messages == ["Task: complete\nCommand [exit 0]: true"]
-    assert not display.errors
-
-
-def test_terminal_changes_report_stays_visible_and_back_reads_nothing(
-    tmp_path, monkeypatch, make_runner
-):
-    from tests.test_terminal_resilience import screen_lines, until
-
-    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
-    monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config.json")
-    runner, provider = make_runner()
-    saved = runner.workspace.outputs.save("evidence")
-    runner.report.start()
-    runner.report.record("changes", {
-        "path": "note.txt", "operation": "modified", "preexisting_change": False,
-    })
-    runner.report.record("outputs", saved)
-    monkeypatch.setattr(
-        runner.workspace.outputs, "read", lambda *_args, **_kwargs: pytest.fail("Back must not read output"),
-    )
-
-    async def exercise(pipe):
-        terminal = outputs.ui.TerminalInterface(lambda _: None)
-        monkeypatch.setattr(outputs.ui, "active_terminal", terminal)
-        app = asyncio.create_task(terminal.app.run_async(set_exception_handler=False))
-        command = None
-        try:
-            await until(lambda: terminal.app.is_running)
-            command = asyncio.create_task(asyncio.to_thread(
-                handle_changes_command, [], runner.session,
-            ))
-            await until(lambda: "View saved output" in "\n".join(screen_lines(terminal)))
-            screen = "\n".join(screen_lines(terminal))
-            assert "modified: note.txt" in screen
-            assert "1. Back" in screen
-            assert terminal._selection.inline
-            assert terminal._selection.options[terminal._selection.selected][0] == ""
-            assert not command.done()
-            pipe.send_text("\r")
-            await asyncio.wait_for(command, 5)
-            assert not provider.requests
-            assert runner.session.messages == []
-        finally:
-            terminal._cancel_requests()
-            terminal.app.exit()
-            await asyncio.wait_for(app, 5)
-            if command is not None:
-                await asyncio.gather(command, return_exceptions=True)
 
     with create_pipe_input() as pipe:
         output = Vt100_Output(StringIO(), lambda: Size(rows=24, columns=80))

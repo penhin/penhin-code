@@ -1,6 +1,6 @@
 """Coding dialogue and native core session controls."""
 
-from penhin_code.cli import outputs, ui
+from penhin_code.cli import ui
 from penhin_code.cli.i18n import tr
 from . import CommandSpec
 
@@ -31,12 +31,12 @@ def handle_compact_command(args, context=None):
 
 
 def handle_tree_command(args, context=None):
-    if context is None or len(args) > 1:
+    if context is None or context.runner is None or len(args) > 1:
         ui.print_error(tr("Usage: /tree [revision]", "用法：/tree [修订号]"))
         return
     try:
         if args:
-            context.core.restore(int(args[0]))
+            context.runner.restore_session(int(args[0]))
             ui.print_info(
                 tr("Restored revision {revision}; external file changes are not undone", "已恢复修订 {revision}；外部文件的修改不会撤销", revision=args[0])
             )
@@ -53,11 +53,11 @@ def handle_tree_command(args, context=None):
 
 
 def handle_fork_command(args, context=None):
-    if context is None or len(args) > 1:
+    if context is None or context.runner is None or len(args) > 1:
         ui.print_error(tr("Usage: /fork [revision]", "用法：/fork [修订号]"))
         return
     try:
-        context.core = context.core.fork(int(args[0]) if args else None)
+        context.runner.fork_session(int(args[0]) if args else None)
         ui.print_info(tr("fork: {id}", "会话分支：{id}", id=context.core.id))
     except (KeyError, ValueError) as error:
         ui.print_error(str(error))
@@ -72,32 +72,7 @@ def handle_rename_command(args, context=None):
     ui.print_info(tr("session name: {name}", "会话名称：{name}", name=name))
 
 
-def handle_changes_command(args, context=None):
-    if context is not None and context.runner is not None:
-        summary = context.runner.report.summary()
-        ui.print_info(outputs.report_text(summary))
-        if not summary.get("outputs") and not any(
-            output.get("bytes") != 0
-            for command in summary.get("commands", [])
-            for output in command.get("outputs", [])
-        ):
-            return
-        try:
-            choice = ui.prompt_plan_choice(
-                tr("Task report", "任务报告"),
-                (
-                    ("", tr("Back", "返回")),
-                    ("outputs", tr("View saved output", "查看已保存输出")),
-                ),
-            )
-            if choice == "outputs":
-                outputs.browse_outputs(context.runner, summary)
-        except (EOFError, KeyboardInterrupt):
-            return
-
-
 COMMANDS = (
-    CommandSpec("/changes", "Show this task's changes and commands", handle_changes_command, description_zh="查看当前任务的修改和命令"),
     CommandSpec(
         "/plan", "Enter planning mode for the next request", handle_plan_command,
         description_zh="为下一项需求进入规划模式",

@@ -62,6 +62,8 @@ def test_real_file_tools_and_approval_share_the_core_loop(tmp_path, make_runner)
         "read",
         "edit",
         "bash",
+        "task_output",
+        "task_stop",
         "ask_user",
     }
 
@@ -106,7 +108,7 @@ def test_full_access_shell_creation(tmp_path, make_runner):
     assert (tmp_path / "created.txt").read_text() == "content"
 
 
-def test_auto_review_allows_inspection_denies_edit_and_waits_for_uncertain_shell(
+def test_auto_review_allows_inspection_reviews_edit_and_waits_for_uncertain_shell(
     tmp_path, make_runner
 ):
     (tmp_path / "note.txt").write_text("before")
@@ -121,9 +123,11 @@ def test_auto_review_allows_inspection_denies_edit_and_waits_for_uncertain_shell
     assert runner.run("inspect and update").status == "waiting"
     assert (tmp_path / "note.txt").read_text() == "before"
     assert not (tmp_path / "created.txt").exists()
-    assert [item["error"] for item in results(runner.session)] == [
-        None, "permission_denied", None
-    ]
+    assert [item["error"] for item in results(runner.session)] == [None]
+    assert "-before" in runner.input_request.message
+    assert runner.resume(runner.input_request.id, "1").status == "waiting"
+    assert (tmp_path / "note.txt").read_text() == "after"
+    assert [item["error"] for item in results(runner.session)] == [None, None, None]
     assert len(provider.requests) == 4
     assert runner.resume(runner.input_request.id, "1").status == "complete"
     assert (tmp_path / "created.txt").read_text() == "content"

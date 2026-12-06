@@ -126,7 +126,6 @@ class OutputStream:
                 reverse=True,
             )
         )
-        self.overlap = max(map(len, self.secrets), default=1) - 1
         self.pending = ""
         self.tail = b""
         self.total_bytes = self.saved_bytes = 0
@@ -138,7 +137,16 @@ class OutputStream:
         self._flush(final=False)
 
     def _flush(self, *, final):
-        cut = len(self.pending) if final else max(0, len(self.pending) - self.overlap)
+        cut = len(self.pending)
+        if not final:
+            # Hold only suffixes that might become a secret in the next chunk.
+            # A fixed longest-secret buffer hid short readiness/status messages
+            # indefinitely in otherwise idle background processes.
+            for secret in self.secrets:
+                for length in range(min(len(secret) - 1, len(self.pending)), 0, -1):
+                    if self.pending.endswith(secret[:length]):
+                        cut = min(cut, len(self.pending) - length)
+                        break
         # Do not split any complete secret that crosses the safe prefix.
         previous = -1
         while previous != cut:

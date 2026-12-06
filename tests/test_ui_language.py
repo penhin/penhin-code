@@ -165,12 +165,12 @@ def test_chinese_selection_renders_one_row_per_option_after_resize(language, run
                 info = terminal.output.render_info
                 assert all(info.get_height_for_line(line) == 1 for line in range(info.content_height))
                 assert any("筛选:" in line for line in screen_lines(terminal))
-                assert any("Esc 取消" in line for line in screen_lines(terminal))
+                assert any("Esc 返回" in line for line in screen_lines(terminal))
                 assert all(ui._terminal_width(line) <= width for line in screen_lines(terminal))
             language[0] = "en"
             terminal.app.invalidate()
             await until(lambda: any("Filter:" in line for line in screen_lines(terminal)))
-            assert any("Esc cancel" in line for line in screen_lines(terminal))
+            assert any("Esc back" in line for line in screen_lines(terminal))
             pipe.send_text("\x1b[A")
             await until(lambda: any("› module-28" in line for line in screen_lines(terminal)))
             pipe.send_text("module-03")

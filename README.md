@@ -84,27 +84,42 @@ penhin --inspect-session SESSION_ID
 /tree [revision]       列出检查点，或恢复指定版本
 /fork [revision]       从当前或指定版本派生会话
 /rename <name>         为会话命名
-/changes               查看本轮修改、命令和失败项，选择阅读完整输出
 /module                浏览增强模块，选择安装、启用或停用
 /language [en|zh]      选择界面语言：English 或简体中文
 /help                  查看全部命令
 ```
 
-会话内直接输入 `module` 也会打开增强模块列表。输入框开头键入 `/` 可补全本地命令及 `skills/**/SKILL.md`。Skill 使用 `/skill:名称`，可追加需求；每次模型请求会刷新工作区 skill 元信息与 `AGENTS.md`。这些业务上下文由宿主投影，原始会话由内核保存。
+会话内直接输入 `module` 也会打开增强模块列表。输入框开头键入 `/` 可补全本地命令及 `skills/**/SKILL.md`。使用 ↑/↓ 选择候选项，Tab 接受当前候选而不提交；候选列表打开时 Enter 也先接受候选，再按 Enter 提交。Skill 使用 `/skill:名称`，可追加需求；每次模型请求会刷新工作区 skill 元信息与 `AGENTS.md`。这些业务上下文由宿主投影，原始会话由内核保存。
 
 界面默认英文。输入 `/language` 打开语言选择器，或用 `/language zh`、`/language en` 直接切换。选择保存在 `~/.penhin/config.json`，立即应用到命令简介、模块列表、菜单和界面提示，并在下次启动时沿用。模型回答和第三方内容保留原文。选择项按终端显示宽度截断，中文字符按实际占用列数计算。
 
-`/model` 先选择模型，再选择该模型支持的推理强度，任一步取消都不改变当前设置。也可直接输入 `/model provider/model:level`。运行时按 Esc 取消；选择菜单中的 Esc 用于返回。任务暂停后通过界面选择继续或保持暂停，无需额外命令。
+`/login` 先选择“使用账号登录”或“使用 API 密钥登录”，再选择相应服务商；列表只显示服务商名称，不重复添加认证类型标签。`/model` 先选择模型，再选择该模型支持的推理强度。登录、模型选择和模块浏览中，Esc 返回上一步，最外层返回输入框；Ctrl-C 退出整个选择流程。只有完成选择才保存模型配置，返回不会改变当前模型。也可直接输入 `/model provider/model:level`。任务执行时按 Esc 取消；任务暂停后通过界面选择继续或保持暂停，无需额外命令。
 
-认证使用 Penhin 的 `AuthService`，应用负责选择凭据位置：系统钥匙串使用 `penhin-code` 服务名，文件后端为 `~/.penhin/auth.json`。文件凭据是明文，首次选择该后端时会提示确认。内核优先读取已保存凭据，再读取环境变量；钥匙串不可用而环境凭据已设置时可直接运行。模型能力数据来自 `penhin.models`，自定义模型 ID 也可使用。
+认证使用 Penhin 的 `AuthService`，应用负责选择凭据位置：系统钥匙串使用 `penhin-code` 服务名，文件后端为 `~/.penhin/auth.json`。文件凭据是明文，首次选择该后端时会提示确认。内核优先读取已保存凭据，再读取环境变量；钥匙串不可用而环境凭据已设置时可直接运行。服务商 ID、名称与认证方式来自 `penhin.auth`，模型及能力数据来自 `penhin.models`；宿主只负责交互和翻译提示。现有 Anthropic、OpenAI、OpenAI Codex、Google Gemini、DeepSeek 的内置清单按 2026-12-03 的官方资料核对，OpenAI API 与 Codex 分别使用各自支持的模型清单。自定义模型 ID 也可使用。
 
 ## 工具、规划与恢复
 
-内置工具为 `read`、`edit`、`bash`、`ask_user`，均使用原生 `penhin.Tool`，参数 Schema 与执行校验由同一个 Pydantic 模型生成。`read` 支持目录分页、文件名过滤、内容搜索和文件快照；`edit` 支持快照校验的多文件修改，并保留单文件 `path/old/new` 精确替换；新建文件通过 `bash` 完成。文件修改的审批显示文件列表、增删行数和 unified diff；过长的 diff 可通过输出引用回看。执行时仍重新校验文件快照。
+内置工具为 `read`、`edit`、`bash`、`task_output`、`task_stop`、`ask_user`，均使用原生 `penhin.Tool`，参数 Schema 与执行校验由同一个 Pydantic 模型生成。`read(path=".")` 列出文件，`pattern="**/*.py"` 筛选文件名，`query="文本"` 搜索内容，自动排除内部文件。`edit(edits=[{path,snapshot_id,old,new}], creates=[{path,content}])` 可在同一次审批中修改和新建多个文件，保留单文件 `path/old/new` 精确替换。审批显示文件列表、增删行数和 unified diff；过长的 diff 可通过输出引用回看。执行时重新校验快照，新建路径若已存在则拒绝覆盖；整批预检后再写入，普通写入异常会回滚已写文件，多文件修改不保证系统崩溃时的事务原子性。
 
-`bash` 用于执行命令与检查，`timeout_seconds` 默认 300 秒，可设置到 86400 秒。stdout/stderr 持续读取、脱敏并展示，结果保留有限尾部；每路输出最多保存 32 MiB，达到上限会明确返回 `storage_truncated`。内存使用不随总日志量增长。超时或取消会清理命令进程；POSIX 使用独立进程组，Windows 使用进程树终止，主动脱离进程组的程序不属于这个清理保证。本版本管理前台命令，不提供跨进程后台任务调度。`bash` 工具契约升为版本 2，旧版本待审批调用需重新提出。
+`auto-review` 自动通过已识别的常见检查和简单组合命令，例如 `ls; wc -l README.md`、`find . -type f -not -path '*/.git/*' | head -50`、`python3 -m unittest -q`。检查参数而非只看命令名：`sed -i`、`find -delete`、`rg --pre` 等仍需要人工确认。文件变更显示批量 diff，未知或复杂 Shell 保留审批；不再直接拒绝 `edit`。`default` 保留逐次审批，`full-access` 跳过工具审批；规划门禁和确定的工作区限制始终生效。
 
-命令日志、过长 diff 和大工具结果由宿主保存在 `.penhin/outputs/`。用户通过 `/changes` 选择已保存的输出，使用“下一页”和“返回”阅读，日志与导航同时显示；恢复核对界面也可查看相关日志。模型仍使用 `read(path="output:...", offset=1, limit=16000)` 读取；跟随 `next_offset` 可继续读取，偏移是 UTF-8 字节位置，文件读取仍使用行号偏移。引用可以跨 CLI 重启使用，不会开放任意内部状态文件的读取权限。
+Shell 在审批前与执行前使用相同预检，拒绝时给出具体路径和可行下一步。扫描忽略目录与受保护资源分开处理：排除模式和搜索文本不会被当作文件访问，`/dev/null` 可作输出目标，凭据和内部会话文件仍受保护。预检只理解有限命令语法；脚本、展开、heredoc 等不能据此证明安全，审批不是操作系统沙箱。
+
+`ask_user` 接受 0–3 个真实候选项，空列表直接输入文本，其余情况按实际数量添加“其它”；原来的三选项仍使用 1–3 和 4。回答不授予工具权限。工具 Schema 更新后，旧契约的待执行调用由内核拒绝并要求重新提出，不绕过契约校验。
+
+运行结束默认显示“本轮结束”、文件变化和命令退出情况，不将模型结束回复或退出码 0 当作任务成功。回答会说明实际核验范围，数据任务应检查规则顺序、计数及反例；这不保证模型生成的结果始终正确。
+
+`bash` 用于执行命令与检查，`timeout_seconds` 默认 300 秒，可设置到 86400 秒，表示命令从启动起的总运行期限。前台 stdout/stderr 持续读取、脱敏并展示，结果保留有限尾部；每路输出最多保存 32 MiB，达到上限会明确返回 `storage_truncated`。内存使用不随总日志量增长。超时或取消会清理命令进程；POSIX 使用独立进程组，Windows 使用进程树终止，主动脱离进程组的程序不属于这个清理保证。`bash` 工具契约升为版本 3，旧版本待审批调用需重新提出。
+
+开发服务器、watcher 等长命令可显式使用 `bash(command="npm run dev", run_in_background=true, timeout_seconds=3600)`。工具启动进程后立即返回 `task_id`，Agent 可继续修改文件、调用接口或运行测试；`running` 只表示进程仍运行，服务就绪需要另外验证。此接口参考 [Claude Code 的后台 Bash](https://code.claude.com/docs/en/tools-reference#background-commands)。
+
+- `task_output(task_id="...")` 查看状态、当前输出尾部、退出码和日志引用；`timeout_seconds=0..30` 可等待完成，等待期限不会终止进程。不传 `task_id` 列出当前宿主的任务。
+- `task_stop(task_id="...")` 停止该任务并回收普通子进程，可重复调用。`auto-review` 下停止本宿主持有的任务无需再审批；`default` 下仍询问。普通执行期间查询不要求审批，规划期间仍只允许 `read` 和 `ask_user`。
+- 后台日志持续脱敏保存，查询时通过工具结果展示，不异步插入其它回复。使用 `read` 及其偏移读取日志；状态分别为 `running`、`completed`、`failed`、`stopped`、`timed_out`，结束后保留真实退出码。
+
+后台任务归当前 CLI 进程所有，可跨普通对话轮次以及 `/fork`、`/tree` 继续运行；命令记录始终更新启动它的原始任务报告。取消一次输出等待或之后的模型回复不会停止已返回句柄的任务；显式停止、达到总运行期限或正常关闭宿主会清理它。`--once` 和 JSON 入口退出时也会停止后台任务，不能用不同 CLI 进程继续操作旧句柄。日志引用可以跨重启读取，旧任务编号则明确报不可用，不自动重新执行命令。宿主最多保留 64 个后台任务句柄，达到上限时淘汰最早的已结束任务；全为运行中时拒绝继续启动。
+
+命令日志、过长 diff 和大工具结果由宿主保存在 `.penhin/outputs/`。恢复核对界面可查看相关命令日志，使用“下一页”和“返回”阅读，日志与导航同时显示。模型使用 `read(path="output:...", offset=1, limit=16000)` 读取；跟随 `next_offset` 可继续读取，偏移是 UTF-8 字节位置，文件读取仍使用行号偏移。引用可以跨 CLI 重启使用，不会开放任意内部状态文件的读取权限。
 
 宿主启用内核的 64 KiB 工具结果预算。包括插件在内的超大结果保存为本地输出，模型收到有限预览和引用，并保留原来的错误状态。普通运行和审批/澄清恢复使用相同的上下文超限处理：压缩后继续已提交的执行，不重新提交问题、批准或重跑已完成工具。上下文数字是宿主投影估算，插件变换可能增加内容；内核在全部变换完成后执行最终预算检查。`/status` 重新估算当前会话，并显示最近的模型用量和压缩前后估算。`/compact [提示]` 对已完成的单轮对话也可摘要，超长历史按摘要模型的预算分段处理，未完成请求和工具交换保持完整。成功后显示压缩前后数字并刷新状态栏；摘要失败或取消时保留原历史。
 
@@ -124,7 +139,7 @@ penhin --inspect-session SESSION_ID
 
 penhin-code 的基础安装不包含语音识别等可选增强模块，所有增强默认关闭。每个模块以独立包交付自己的实现和依赖；用户可以选择官方实现，也可以通过已有扩展入口接入自己的工作流。官方维护不意味着默认安装或默认启用。
 
-会话内输入 `module` 或 `/module`，通过方向键选择增强能力，Enter 确认，Esc 取消。也可以在启动会话前运行：
+会话内输入 `module` 或 `/module`，通过方向键选择增强能力，Enter 确认，Esc 返回上一页；在模块列表按 Esc 返回输入框。也可以在启动会话前运行：
 
 ```sh
 penhin module             # 打开模块列表，默认取消
@@ -236,7 +251,7 @@ penhin-core --workspace ./my-project --session SESSION_ID --resolve CALL_ID --re
 | `cli/` | `main.py` 管理输入队列与执行生命周期，`ui.py` 管理展示、草稿及录音交互；`audio.py` 隔离设备采集，`modules.py` 负责模块管理，`outputs.py` 负责报告展示 |
 | `cli/commands/` | `providers.py` 负责登录与模型选择，`settings.py` 负责偏好设置，`session.py` 负责会话操作 |
 | `agent/` | `runner.py` 编排执行，`session.py` 完整管理规划、澄清、持久化与续跑，`context.py` 构建模型请求并管理历史压缩 |
-| `tools/` | `files.py` 完整定义和执行 read/edit，`shell.py` 完整定义和执行 bash，`workspace.py` 管理工作区，`outputs.py` 管理工具输出 |
+| `tools/` | `files.py` 定义和执行 read/edit，`shell.py` 定义命令工具及限制，`processes.py` 管理命令进程与后台句柄，`workspace.py` 管理工作区及资源归属，`outputs.py` 管理工具输出 |
 | `permissions.py` | 权限模式、决策、预览、审批选项、回复处理与会话授权 |
 | `runtime/models.py` | 模型目录、配置解析、客户端构建与切换 |
 | `runtime/enhancements.py` | 可选能力的发现、启停和当前实例关联 |
