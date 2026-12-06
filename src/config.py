@@ -1,10 +1,12 @@
+"""User preferences and their persistent locations."""
+
 import json
 import os
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
-from penhin_code.infrastructure.atomic_io import atomic_write_text
+from penhin_code.atomic_io import atomic_write_text
 
 
 CONFIG_DIR = Path.home() / ".penhin"

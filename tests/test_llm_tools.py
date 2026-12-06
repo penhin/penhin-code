@@ -133,9 +133,9 @@ def test_llm_calls_requested_tool() -> None:
     if not require_real_llm_enabled():
         return
 
-    from penhin_code.runtime.models import RuntimeManager
+    from penhin_code.models import ModelManager
 
-    runtime_manager = RuntimeManager()
+    runtime_manager = ModelManager()
     runtime_manager.initialize()
     runtime = runtime_manager.current()
 
@@ -159,10 +159,10 @@ def test_llm_calls_requested_tool_and_finishes() -> None:
     if os.getenv("RUN_LLM_TOOL_FINAL_TEST") != "1":
         return
 
-    from penhin_code.runtime.models import RuntimeManager
+    from penhin_code.models import ModelManager
     from penhin.models.client import log_usage
 
-    runtime_manager = RuntimeManager()
+    runtime_manager = ModelManager()
     runtime_manager.initialize()
     runtime = runtime_manager.current()
     try:

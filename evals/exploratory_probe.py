@@ -142,7 +142,7 @@ def run(root, name, mode, *, resume=False, gates=False, message=None):
     from penhin import RunResult, redact_text
     from penhin_code.agent.session import Session
     from penhin_code.agent.session import Session, open_session
-    from penhin_code.runtime.models import RuntimeManager, load_environment
+    from penhin_code.models import ModelManager, load_environment
     from penhin_code.tools.workspace import Workspace
 
     cases = json.loads((root / "cases.json").read_text())
@@ -159,7 +159,7 @@ def run(root, name, mode, *, resume=False, gates=False, message=None):
     load_environment(PROJECT)
     os.chdir(workspace)
     os.environ["PATH"] = str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"]
-    runtime = RuntimeManager()
+    runtime = ModelManager()
     runner = None
     timer = None
 

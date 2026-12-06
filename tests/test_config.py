@@ -1,4 +1,4 @@
-from penhin_code.infrastructure import config
+from penhin_code import config
 
 
 def test_provider_and_model_selection_persist_in_config(tmp_path, monkeypatch) -> None:

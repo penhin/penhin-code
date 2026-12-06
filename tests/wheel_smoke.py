@@ -51,7 +51,7 @@ from pathlib import Path
 import sys
 from penhin import ModelClient
 from penhin.models import LLMResponse, LLMUsage
-from penhin_code.infrastructure import config
+from penhin_code import config
 
 # Keep the fixture independent of the user's permission/configuration choices.
 config.CONFIG_DIR = Path.cwd() / "fixture-config"
@@ -251,12 +251,12 @@ import sys
 from importlib.metadata import version
 from penhin import PluginRuntime
 from penhin_code.cli.main import main
-from penhin_code.runtime.models import RuntimeManager
+from penhin_code.models import ModelManager
 
 def forbidden(*args, **kwargs):
     raise AssertionError("module selection must not initialize a model or activate a plugin")
 
-RuntimeManager.initialize = forbidden
+ModelManager.initialize = forbidden
 PluginRuntime.activate = forbidden
 assert main(["modules", "list", "--json"]) == 0
 assert version("sounddevice") and version("sherpa-onnx")

@@ -6,6 +6,30 @@
 
 随后把只服务一个所有者的辅助逻辑并回该所有者：终端事件适配归入口，界面语言及进程状态归 UI，小命令的声明、注册和处理归命令模块，可选模块的安装与启停归模块管理。源码从 **39 个 Python 文件减为 32 个**（均含 `__init__.py`），没有增加旧路径转发文件。设备采集、复杂登录对话和工具执行仍保留各自边界，避免混入不相干的依赖和状态。
 
+目录收尾进一步删除了 `runtime/`、`infrastructure/` 两层分类外壳，将模型、配置和原子写入直接放到根层。当前为 **30 个 Python 文件、3 个职责目录**；`RuntimeManager`、`RuntimeStatus`、`RuntimeCleanupError` 分别改为 `ModelManager`、`ModelStatus`、`ModelCleanupError`，对应实际管理的模型连接。
+
+## 目录布局
+
+```text
+src/
+├── agent/          # 会话及其上下文、任务报告
+├── cli/            # 终端入口、命令、UI 和设备交互
+├── tools/          # 文件、shell、进程、工作区和工具输出
+├── __init__.py
+├── models.py       # 模型目录、选择和连接生命周期
+├── config.py       # 用户偏好与配置持久化
+├── atomic_io.py    # 共享原子文件写入
+├── auth.py         # 凭据位置与存储策略
+├── modules.py      # 可选模块安装、发现与启停
+├── permissions.py # 授权规则和审批动作
+├── interaction.py # 入口共用的交互请求契约
+├── result.py       # 工具结果与内核结果映射
+├── skills.py       # 技能发现与读取
+└── core_host.py    # JSON 入口
+```
+
+目录对应一组紧密协作的模块；独立共享职责用根层模块表达。`atomic_io.py` 同时服务配置、任务报告和文件工具，保持独立可避免它们依赖彼此的业务实现。增加功能时先归入现有所有者；单个模块不因未来可能扩展就预先套一层包。
+
 ## 当前所有者
 
 以下路径相对于 `src/`。
@@ -14,7 +38,9 @@
 | --- | --- | --- |
 | 编码会话 | `agent/session.py` | 执行与续跑、规划及澄清状态、回复身份校验、恢复去重、串行锁、取消、插件运行和资源关闭 |
 | 模型与历史切换 | `agent/session.py` | 切换连接后同步执行模型；恢复或派生后更新报告、缓存、上下文估算、continuation 和交互身份 |
-| 模型连接 | `runtime/models.py` | 模型目录、配置解析、连接创建、选择持久化与旧连接清理；每个运行中的会话持有自己的实例 |
+| 模型连接 | `models.py` | 模型目录、配置解析、连接创建、选择持久化与旧连接清理；每个运行中的会话持有自己的 `ModelManager` |
+| 用户配置 | `config.py` | 配置位置、默认值、偏好读取与原子保存 |
+| 原子写入 | `atomic_io.py` | 完整内容发布、排他创建、替换与临时文件清理，供配置、报告和文件工具共用 |
 | 模型上下文 | `agent/context.py` | 系统及项目指令装配、历史投影、token 估算和压缩策略；接收所有者提供的工具及规划说明 |
 | 文件功能 | `tools/files.py` | read/edit 的声明、使用说明、读取搜索、快照、编辑校验、审批 diff 的生成与限长、执行和缓存失效 |
 | shell 功能 | `tools/shell.py` | 命令工具声明与使用说明、静态限制、shell 解析、前缀判断、自动复核和进程调用 |
@@ -37,7 +63,7 @@ flowchart TD
     CLI[终端与命令] --> Session[编码 Session：完整操作与状态所有权]
     JSON[JSON 入口] --> Session
     Session --> Core[Penhin：执行、持久化、恢复与插件契约]
-    Session --> Model[会话持有的 RuntimeManager]
+    Session --> Model[会话持有的 ModelManager]
     Session --> Tools[文件与 shell：声明、规则和使用说明]
     Session --> Policy[权限策略与交互请求]
     Session --> Context[上下文投影与压缩]
@@ -81,7 +107,7 @@ flowchart TD
 | `AgentRunner(Session(core), model)` | `Session(core, model)`，从 `penhin_code.agent.session` 导入 |
 | `runner.session` / `session.runner` | 使用同一个编码 `Session` |
 | `runner.switch_model(manager, provider, model)` | 构造时注入 `runtime=manager`，再调用 `session.switch_model(provider, model)` |
-| 全局 `runtime_manager` | 在装配处创建 `RuntimeManager()` 并交给 Session 管理 |
+| 全局 `runtime_manager` | 在装配处创建 `ModelManager()` 并交给 Session 管理 |
 | `drive_runner(...)` | `drive_session(...)` |
 | 自行组装 JSON 状态、审批数字和规划等待状态 | `snapshot()`、`reply_permission()`、`reply_question()` |
 
@@ -89,6 +115,9 @@ flowchart TD
 
 | 原位置 | 当前位置 |
 | --- | --- |
+| `runtime/models.py` | `models.py`；模型连接类型使用 `ModelManager`、`ModelStatus`、`ModelCleanupError` |
+| `infrastructure/config.py` | `config.py` |
+| `infrastructure/atomic_io.py` | `atomic_io.py` |
 | `cli/agent_adapter.py` | `cli/main.py`，包含 `TerminalAgentAdapter` 和 `drive_session()` |
 | `cli/i18n.py` | `cli/ui.py` 的 `tr()` |
 | `infrastructure/observability.py` | `cli/ui.py` 的私有进程状态辅助函数 |
@@ -108,7 +137,7 @@ flowchart TD
 | `tools/coding.py` 的 `CODING_TOOLS` | `agent/session.py` |
 | `core_result(result)` | `result.to_tool_result()` |
 | `approval_rules.py`、`tools/auto_review.py` | 授权策略在 `permissions.py`；shell 解析与复核在 `tools/shell.py` |
-| `runtime/manager.py`、`settings.py` | `runtime/models.py` |
+| `runtime/manager.py`、`settings.py` | `models.py` |
 | `tools/builtin/files.py`、`changes.py` | `tools/files.py` |
 | `tools/builtin/shell.py` | `tools/shell.py` |
 | `tools/builtin/workspace.py`、`builtin/cache.py` | `tools/workspace.py`；文件签名与校验器在 `files.py` |
@@ -135,8 +164,10 @@ Session 重构后的离线回归为 **593 项通过**。覆盖模型切换失败
 
 本次文件合并前后均为 **593 项通过**。更新了所有调用和测试导入、打包列表及退役路径检查；冷启动检查还验证模块目录与已安装模块的发现不加载插件工厂、终端或模型 SDK。
 
+目录整理后仍为 **593 项通过**。边界检查覆盖全部根层共享模块与 `agent/`、`tools/`，确保它们不依赖终端；冷启动检查显式导入新位置的 `ModelManager`。安装烟测与可选实模评估入口也已迁移到新的导入路径和类型名称。
+
 分批提交前的独立快照验证还发现了登录清理与终端关闭的竞态：关闭可能发生在状态检查和 UI 调度之间。清理现在忽略已关闭终端的调度拒绝，其他调度错误继续传播；新增确定性回归覆盖这两个分支。
 
-文件合并后的 sdist 和 wheel 构建通过；wheel 中的 32 个 Python 文件与当前源码逐字节一致，没有退役模块残留。在源码目录外新建隔离环境安装实际 wheel 后，验证了入口、延迟导入、结果映射、可选模块目录，以及无需模型的状态/核对、审批、拒绝、过期编辑与中断恢复。
+目录整理后的 sdist 和 wheel 构建通过；wheel 中的 30 个 Python 文件与当前源码逐字节一致，没有退役模块残留。在源码目录外新建隔离环境安装实际 wheel 后，验证了入口、延迟导入、结果映射、可选模块目录，以及无需模型的状态/核对、审批、拒绝、过期编辑与中断恢复。
 
 安装烟测还修正了一个基线中已有的过期断言：过期快照现在由编辑预检拒绝，原生错误为 `permission_denied`，业务原因是 `invalid_edit` / `edit_preflight`。已用重构前源码复现；新断言同时检查原因和文件内容，未放宽过期编辑保护。本次没有执行真实模型或麦克风验收。

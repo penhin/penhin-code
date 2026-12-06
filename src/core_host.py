@@ -86,7 +86,7 @@ def main(argv=None, *, connect=None) -> int:
 
     if connect is None and not args.resolve:
         from penhin_code.auth import auth_service
-        from penhin_code.runtime.models import (
+        from penhin_code.models import (
             load_environment,
             configured_provider_options,
         )

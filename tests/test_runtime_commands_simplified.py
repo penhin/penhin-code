@@ -8,8 +8,8 @@ from penhin_code.agent.session import Session
 from penhin_code.cli import ui
 from penhin_code.cli import providers as commands
 from penhin_code.cli.commands import CommandRouter, LocalCommandCompleter
-from penhin_code.infrastructure import config
-from penhin_code.runtime import models as runtime
+from penhin_code import config
+from penhin_code import models as runtime
 from prompt_toolkit.document import Document
 from tests.helpers import text
 
@@ -19,7 +19,7 @@ def selection(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CONFIG_DIR", tmp_path / "settings")
     monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "settings" / "config.json")
     config.set_model_selection("deepseek", "deepseek-v4-pro", "low")
-    manager = runtime.RuntimeManager()
+    manager = runtime.ModelManager()
     previous = SimpleNamespace(
         provider_id="deepseek", model="deepseek-v4-pro", thinking_level="low", context_window=128_000, max_tokens=8_000, close=Mock(),
     )

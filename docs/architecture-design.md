@@ -8,7 +8,7 @@
 
 已固定的阶段 A 接口：`ModelClient.generate_text(*, system, prompt, max_tokens=None)` 和同签名的 `agenerate_text()` 返回文本；`TextGenerationError` 区分空文本、不完整响应和意外工具调用，认证、网络与取消错误继续传播。`AuthService`、`AuthenticationRequired`、`safe_value`、`redact_text` 从根包导出；认证扩展使用 `penhin.auth`。`Agent.compact(..., cancellation=None)` 为现有手动压缩补充同一取消与排空语义。
 
-宿主连接切换采用一次构造与原子保存完整选择，再替换引用；成功切换后的旧连接关闭错误以 `RuntimeCleanupError` 单独报告，不恢复旧对象。`Result.to_tool_result()` 保持 `Result.to_json()` 的逐字符串 50,000 字符截断、JSON 校验、数据及输出引用，以原始业务错误码设置 `ToolResult.error`。CLI 与 JSON 共享宿主 `Session`；只读状态与结果核对不创建模型。
+宿主连接切换采用一次构造与原子保存完整选择，再替换引用；成功切换后的旧连接关闭错误以 `ModelCleanupError` 单独报告，不恢复旧对象。`Result.to_tool_result()` 保持 `Result.to_json()` 的逐字符串 50,000 字符截断、JSON 校验、数据及输出引用，以原始业务错误码设置 `ToolResult.error`。CLI 与 JSON 共享宿主 `Session`；只读状态与结果核对不创建模型。
 
 目标是让 Penhin 承担可复用的 Agent Runtime 复杂度，让 penhin-code 通过少量稳定的公开接口构建编码应用，并让独立插件通过共同契约接入支持它们的宿主。共用插件机制不要求所有插件通用，也不要求项目扩展先进入 Penhin 仓库。本文同时覆盖职责划分、公开接口、包导入、状态与结果契约、插件机制以及分阶段迁移。
 
@@ -99,7 +99,7 @@ penhin-code 使用可独立安装的增强模块，默认不安装或启用可�
 | penhin `src/agent.py`、`src/context/` | 已管理模型和工具循环、会话提交、等待恢复、预算检查及 `AutoCompaction` | 复用现有执行入口；避免宿主重复实现相同的预检和恢复流程 |
 | penhin `src/models/client.py` | 已封装 Provider、认证刷新和重试；持有 continuation；有压缩专用文本调用 | 增加真正隔离状态的公开文本请求，不向业务调用方泄露响应块 |
 | penhin-code [permissions.py 中的自动复核](../src/permissions.py) | 复制模型对象，清空 continuation，再自行解析文本块 | 审批策略留在宿主，模型调用细节收进 Penhin |
-| penhin-code [模型管理](../src/runtime/models.py) | 管理应用模型选择；`set_model` 直接修改 model、context_window 和 continuation | 保留选择策略，通过公开构造与生命周期接口完成切换 |
+| penhin-code [模型管理](../src/models.py) | 管理应用模型选择；`set_model` 直接修改 model、context_window 和 continuation | 保留选择策略，通过公开构造与生命周期接口完成切换 |
 | penhin-code [auth.py](../src/auth.py) 及认证调用方 | 选择凭据位置；部分已公开类型仍从实现文件导入 | 复用已有 `penhin.auth` 导出，明确少量缺失导出，保留应用存储策略 |
 | penhin-code [结果转换](../src/result.py) | 将宿主 Result 转换为原生 ToolResult | 保持单一转换位置，明确错误、截断和序列化语义 |
 | penhin `src/plugins.py` | `Plugin` 提供 tools、上下文变换、观察者和无参 startup/shutdown；Runtime 管理激活及 Agent 租约 | 增加宿主贡献、必需能力校验、注册所有权和命令调用生命周期 |
@@ -207,7 +207,7 @@ auto-review 的静态规则、风险判断、`ALLOW`/`ASK_USER`、输入脱敏�
 
 ### 5.2 模型选择与连接生命周期
 
-[RuntimeManager](../src/runtime/models.py) 继续管理应用选择的 Provider、模型和思考设置，但不再通过同时写 `model`、`context_window`、`continuation` 等字段完成切换。
+[ModelManager](../src/models.py) 继续管理应用选择的 Provider、模型和思考设置，但不再通过同时写 `model`、`context_window`、`continuation` 等字段完成切换。
 
 第一版优先使用已有 `ModelClient.connect()` 构建替代客户端：先校验配置并构造成功，再切换当前引用，旧工作排空后关闭旧连接。构造失败时旧连接和当前选择仍可用；配置持久化与实际切换保持一致。切换成功后旧连接清理失败，应单独报告清理问题，不能回退到半关闭的旧连接。运行中的变更由宿主串行控制入口限制，不并发改写正在执行的客户端。
 
@@ -616,7 +616,7 @@ Esc 走即时取消路径，取消当前 Agent 或插件命令；不能将取消
 
 ### 第三步 收敛认证导入和模型连接管理
 
-**仓库与位置**：penhin 的根包、认证公开导出和相关说明；penhin-code 的 [auth.py](../src/auth.py)、[runtime/models.py](../src/runtime/models.py)、认证命令、报告和脱敏调用方。
+**仓库与位置**：penhin 的根包、认证公开导出和相关说明；penhin-code 的 [auth.py](../src/auth.py)、[models.py](../src/models.py)、认证命令、报告和脱敏调用方。
 
 **工作**：按第 4.1 节整理公开出口，先复用已有导出，再补齐实际缺失项。按第 5.2 节使用公开连接构造完成模型和思考配置切换，移除宿主对 continuation 的直接写入。保留凭据位置和后端选择策略，确保秘密注册仍是同一来源。包内导入只在涉及的文件调整。
 

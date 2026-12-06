@@ -26,10 +26,10 @@ def run_terminal(tmp_path, monkeypatch, plugin, scenario, *, use_capability=Fals
     sessions = []
     failures, terminals = [], []
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(main.RuntimeManager, "initialize", lambda _self, **_: None)
-    monkeypatch.setattr(main.RuntimeManager, "available", lambda _self: False)
-    monkeypatch.setattr(main.RuntimeManager, "configured_provider", lambda _self: None)
-    monkeypatch.setattr(main.RuntimeManager, "close", lambda _self: None)
+    monkeypatch.setattr(main.ModelManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main.ModelManager, "available", lambda _self: False)
+    monkeypatch.setattr(main.ModelManager, "configured_provider", lambda _self: None)
+    monkeypatch.setattr(main.ModelManager, "close", lambda _self: None)
     def open_session(args, **kwargs):
         session = Session(CoreSession(), **kwargs)
         sessions.append(session)
@@ -149,9 +149,9 @@ def test_exit_cancels_command_and_reports_worker_shutdown_failure(tmp_path, monk
 def test_once_rejects_draft_plugin_before_startup_without_model(tmp_path, monkeypatch):
     started = []
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(main.RuntimeManager, "initialize", lambda _self, **_: None)
-    monkeypatch.setattr(main.RuntimeManager, "available", lambda _self: False)
-    monkeypatch.setattr(main.RuntimeManager, "close", lambda _self: None)
+    monkeypatch.setattr(main.ModelManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main.ModelManager, "available", lambda _self: False)
+    monkeypatch.setattr(main.ModelManager, "close", lambda _self: None)
     monkeypatch.setattr(main, "_session_for_args", lambda _, **kwargs: Session(CoreSession(), **kwargs))
     monkeypatch.setattr("penhin_code.agent.session.load_plugin", lambda _: Plugin(
         "draft", "1", requires=(DraftEditor,), startup=lambda: started.append(True),

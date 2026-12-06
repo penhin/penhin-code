@@ -3,13 +3,13 @@ from types import SimpleNamespace
 from penhin import ModelClient
 from penhin.auth import AuthService, InMemoryCredentialStore, provider_auth_ids
 from penhin.models import model_profiles
-from penhin_code.runtime import models as runtime
-from penhin_code.runtime.models import (
+from penhin_code import models as runtime
+from penhin_code.models import (
     model_options,
     parse_model_reference,
     validate_model,
 )
-from penhin_code.runtime.models import configured_context_window
+from penhin_code.models import configured_context_window
 
 
 def test_model_choices_come_from_the_core():
@@ -40,7 +40,7 @@ def test_context_window_override(monkeypatch):
 
 @pytest.mark.parametrize("required", [False, True])
 def test_start_without_credentials(monkeypatch, required):
-    manager = runtime.RuntimeManager(
+    manager = runtime.ModelManager(
         AuthService(InMemoryCredentialStore(), environment={})
     )
     monkeypatch.setattr(runtime, "load_environment", lambda: None)
@@ -72,7 +72,7 @@ def test_manager_creates_core_clients_and_closes_replaced_transport(monkeypatch)
     auth = AuthService(
         InMemoryCredentialStore(), environment={"OPENAI_API_KEY": "offline-key"}
     )
-    manager = runtime.RuntimeManager(auth)
+    manager = runtime.ModelManager(auth)
     monkeypatch.setattr("penhin.models.client.create_provider", create)
     manager.switch_provider("openai", "custom")
     assert isinstance(manager.current(), ModelClient)
@@ -83,7 +83,7 @@ def test_manager_creates_core_clients_and_closes_replaced_transport(monkeypatch)
 
 
 def test_custom_transport_options_are_owned_by_core_client(monkeypatch):
-    from penhin_code.runtime.models import configured_provider_options
+    from penhin_code.models import configured_provider_options
 
     monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://gateway.example/v1")
     assert configured_provider_options("deepseek") == {
@@ -92,7 +92,7 @@ def test_custom_transport_options_are_owned_by_core_client(monkeypatch):
 
 
 def test_failed_selection_preserves_live_connection_and_config(monkeypatch):
-    manager = runtime.RuntimeManager()
+    manager = runtime.ModelManager()
     previous = SimpleNamespace(provider_id="openai", model="old", thinking_level=None)
     manager._runtime = previous
     saved = []
@@ -110,7 +110,7 @@ def test_failed_selection_preserves_live_connection_and_config(monkeypatch):
 
 
 def test_model_and_thinking_changes_replace_client_without_mutating_old_one(monkeypatch):
-    manager = runtime.RuntimeManager()
+    manager = runtime.ModelManager()
     connections = []
     monkeypatch.setattr(runtime, "auth_service", lambda: object())
 
@@ -140,7 +140,7 @@ def test_model_and_thinking_changes_replace_client_without_mutating_old_one(monk
 
 
 def test_persistence_failure_closes_unused_replacement(monkeypatch):
-    manager = runtime.RuntimeManager()
+    manager = runtime.ModelManager()
     previous = SimpleNamespace(model="old")
     manager._runtime = previous
     closed = []
@@ -159,7 +159,7 @@ def test_persistence_failure_closes_unused_replacement(monkeypatch):
 
 
 def test_cleanup_failure_keeps_new_persisted_selection(monkeypatch):
-    manager = runtime.RuntimeManager()
+    manager = runtime.ModelManager()
     calls = []
 
     def close():
@@ -171,7 +171,7 @@ def test_cleanup_failure_keeps_new_persisted_selection(monkeypatch):
     monkeypatch.setattr(runtime, "auth_service", lambda: object())
     monkeypatch.setattr(ModelClient, "connect", lambda *args, **kwargs: replacement)
     monkeypatch.setattr(runtime, "set_model_selection", lambda *args: calls.append(args))
-    with pytest.raises(runtime.RuntimeCleanupError, match="Switched to openai/new"):
+    with pytest.raises(runtime.ModelCleanupError, match="Switched to openai/new"):
         manager.switch_provider("openai", "new", thinking_level=None, persist=True)
     assert manager.current() is replacement
     assert calls == [("openai", "new", None), "close old"]

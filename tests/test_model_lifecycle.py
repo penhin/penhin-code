@@ -10,8 +10,8 @@ from penhin import AuthenticationRequired, ModelClient
 from penhin.auth import AuthService, InMemoryCredentialStore
 
 from penhin_code.agent.session import Session, open_session
-from penhin_code.infrastructure import config
-from penhin_code.runtime import models as runtime
+from penhin_code import config
+from penhin_code import models as runtime
 from penhin_code.tools.workspace import Workspace
 from tests.helpers import Provider, text
 
@@ -37,7 +37,7 @@ def lifecycle(tmp_path, monkeypatch):
     auth = AuthService(
         InMemoryCredentialStore(), environment={"OPENAI_API_KEY": "offline-key"}
     )
-    manager = runtime.RuntimeManager(auth)
+    manager = runtime.ModelManager(auth)
     previous_transport = Transport(text("old answer"))
     previous = ModelClient(previous_transport, "old", provider_id="openai")
     manager._runtime = previous
@@ -116,7 +116,7 @@ def test_cleanup_failure_keeps_the_new_model_executable(lifecycle):
     state = lifecycle
     state.previous_transport.close_error = OSError("old transport close failed")
 
-    with pytest.raises(runtime.RuntimeCleanupError, match="old transport close failed"):
+    with pytest.raises(runtime.ModelCleanupError, match="old transport close failed"):
         state.runner.switch_model("openai", "new")
 
     assert state.runner.model is state.runner.agent.model is state.manager.current()
@@ -191,7 +191,7 @@ def test_session_closes_owned_model_after_plugin_shutdown_failure(lifecycle, mon
 
 def test_sessions_keep_independent_model_ownership(lifecycle, tmp_path):
     other_transport = Transport(text("other session"))
-    other_manager = runtime.RuntimeManager(lifecycle.manager.auth)
+    other_manager = runtime.ModelManager(lifecycle.manager.auth)
     other_model = ModelClient(other_transport, "other", provider_id="openai")
     other_manager._runtime = other_model
     other = Session(open_session(tmp_path / "other"), runtime=other_manager)

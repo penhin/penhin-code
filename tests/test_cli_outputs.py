@@ -11,7 +11,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output.vt100 import Vt100_Output
 
 from penhin_code.cli import outputs
-from penhin_code.infrastructure import config
+from penhin_code import config
 from penhin_code.result import Result
 from penhin_code.tools.workspace import Workspace
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import RLock
 
 from penhin import safe_value
-from penhin_code.infrastructure.atomic_io import atomic_write_text
+from penhin_code.atomic_io import atomic_write_text
 from penhin_code.tools.workspace import (
     iter_workspace_files,
     is_ignored_path,

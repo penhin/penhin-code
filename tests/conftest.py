@@ -8,7 +8,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def isolated_preferences(tmp_path, monkeypatch):
     """Command tests must never write the developer's saved preferences."""
-    from penhin_code.infrastructure import config
+    from penhin_code import config
 
     directory = tmp_path / "preferences"
     monkeypatch.setattr(config, "CONFIG_DIR", directory)

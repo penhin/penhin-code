@@ -13,7 +13,7 @@ from penhin.auth import CredentialStoreUnavailable, provider_auth_ids
 from penhin.models import model_profiles
 
 from penhin_code.auth import auth_service
-from penhin_code.infrastructure.config import (
+from penhin_code.config import (
     ENV_FILE,
     get_active_provider,
     get_provider_model,
@@ -237,21 +237,21 @@ def load_environment(workspace: Path | None = None) -> None:
 
 
 @dataclass(frozen=True)
-class RuntimeStatus:
+class ModelStatus:
     available: bool
     provider: str
     model: str
     auth_expires_at: int | None = None
 
 
-class RuntimeCleanupError(RuntimeError):
+class ModelCleanupError(RuntimeError):
     """The new selection is active, but closing the previous connection failed."""
 
 
 _CONFIGURED_THINKING = object()
 
 
-class RuntimeManager:
+class ModelManager:
     def __init__(self, auth: AuthService | None = None) -> None:
         self.auth = auth
         self._runtime: ModelClient | None = None
@@ -328,7 +328,7 @@ class RuntimeManager:
             try:
                 previous.close()
             except Exception as error:
-                raise RuntimeCleanupError(
+                raise ModelCleanupError(
                     f"Switched to {provider}/{model}; previous connection cleanup failed: {error}"
                 ) from error
 
@@ -347,9 +347,9 @@ class RuntimeManager:
         current = self.current()
         self.switch_provider(current.provider_id, current.model, thinking_level=level)
 
-    def status(self) -> RuntimeStatus:
+    def status(self) -> ModelStatus:
         current = self._runtime
-        return RuntimeStatus(
+        return ModelStatus(
             available=current is not None,
             provider=current.provider_id if current else configured_provider(),
             model=current.model if current else configured_model(configured_provider()),

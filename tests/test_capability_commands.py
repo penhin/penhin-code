@@ -21,7 +21,7 @@ from penhin_code import core_host
 from penhin_code.agent.session import Session, open_session, session_store
 from penhin_code.cli import main as main_module
 from penhin_code.cli.commands import CommandRouter, LocalCommandCompleter
-from penhin_code.infrastructure import config
+from penhin_code import config
 from penhin_code.tools.workspace import Workspace
 from prompt_toolkit.document import Document
 
@@ -67,12 +67,12 @@ def forbid_model(*args, **kwargs):
 
 
 def terminal_model(monkeypatch, model):
-    monkeypatch.setattr(main_module.RuntimeManager, "initialize", lambda _self, **_: None)
-    monkeypatch.setattr(main_module.RuntimeManager, "current", lambda _self: model)
+    monkeypatch.setattr(main_module.ModelManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main_module.ModelManager, "current", lambda _self: model)
     monkeypatch.setattr(
-        main_module.RuntimeManager, "available", lambda _self: model is not None
+        main_module.ModelManager, "available", lambda _self: model is not None
     )
-    monkeypatch.setattr(main_module.RuntimeManager, "close", lambda _self: None)
+    monkeypatch.setattr(main_module.ModelManager, "close", lambda _self: None)
 
 
 @pytest.fixture
@@ -95,8 +95,8 @@ def test_discovery_and_help_need_neither_factory_nor_model(
         EntryPoint(name, lambda: pytest.fail("factory must stay unloaded"))
         for name in ("voice", "spellcheck")
     )
-    monkeypatch.setattr(main_module.RuntimeManager, "initialize", forbid_model)
-    monkeypatch.setattr(main_module.RuntimeManager, "current", forbid_model)
+    monkeypatch.setattr(main_module.ModelManager, "initialize", forbid_model)
+    monkeypatch.setattr(main_module.ModelManager, "current", forbid_model)
     monkeypatch.setattr(ModelClient, "connect", forbid_model)
     outputs = []
     monkeypatch.setattr(main_module.ui, "print_json", outputs.append)

@@ -14,13 +14,13 @@ from penhin_code.cli.commands import (
     CommandRouter, LocalCommandCompleter, PluginInvocation,
     is_local_command, normalize_command_input,
 )
-from penhin_code.infrastructure.config import get_permission_mode, get_version
+from penhin_code.config import get_permission_mode, get_version
 from penhin_code.agent.session import Session, load_session, open_session, session_store
 from penhin_code.permissions import PERMISSION_CYCLE, normalize_permission_mode
 from penhin import AuthenticationRequired, Command, InterruptedTool, PluginRuntime, ToolResult
 from penhin.auth import provider_auth_ids, provider_display_name
 from penhin.capabilities import AudioInput, DraftEditor
-from penhin_code.runtime.models import RuntimeManager
+from penhin_code.models import ModelManager
 from penhin_code.modules import discover_enhancements
 from penhin_code.agent.session import CODING_TOOLS
 from penhin_code.tools.workspace import Workspace, workspace_info
@@ -649,7 +649,7 @@ def _session_for_args(args, *, plugins=None, on_event=None):
         normalize_permission_mode(mode)
     except ValueError:
         mode = "default"
-    manager = RuntimeManager()
+    manager = ModelManager()
     try:
         manager.initialize(required=False)
         return Session(

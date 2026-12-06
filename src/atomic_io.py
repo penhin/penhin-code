@@ -1,3 +1,5 @@
+"""Atomic publication for configuration, reports, and workspace edits."""
+
 from __future__ import annotations
 
 import os

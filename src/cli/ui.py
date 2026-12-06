@@ -15,7 +15,7 @@ from penhin.capabilities import AudioClip, CapabilityUnavailable, DraftChanged, 
 from penhin.commands import InvocationScope
 from penhin.auth import provider_auth_ids, provider_display_name
 from penhin_code.cli.audio import capture_pcm16
-from penhin_code.infrastructure.config import get_language
+from penhin_code.config import get_language
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import ConditionalCompleter

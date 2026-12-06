@@ -105,7 +105,7 @@ def test_existing_empty_file_can_be_filled_using_its_snapshot(tmp_path, make_run
 
 
 def test_exclusive_creation_preserves_a_racing_file_and_rolls_back_batch(tmp_path, make_runner, monkeypatch):
-    from penhin_code.infrastructure import atomic_io
+    from penhin_code import atomic_io
     from penhin_code.tools.files import run_edit_batch, run_read
 
     runner, _ = make_runner()

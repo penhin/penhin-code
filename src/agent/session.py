@@ -35,7 +35,7 @@ from penhin_code.tools.outputs import bound_text
 from penhin_code.tools.workspace import Workspace, using_workspace
 
 if TYPE_CHECKING:
-    from penhin_code.runtime.models import RuntimeManager
+    from penhin_code.models import ModelManager
 
 
 class PlanningQuestion(TypedDict):
@@ -194,7 +194,7 @@ class Session:
         model: ModelClient | None = None,
         *,
         permission_mode: str = "default",
-        runtime: RuntimeManager | None = None,
+        runtime: ModelManager | None = None,
         plugins=None,
         on_event=None,
         workspace: Workspace | None = None,
@@ -314,7 +314,7 @@ class Session:
 
     def set_permission_mode(self, mode: str, *, persist: bool = True) -> None:
         def change():
-            from penhin_code.infrastructure.config import set_permission_mode
+            from penhin_code.config import set_permission_mode
             normalized = normalize_permission_mode(mode).value
             if persist:
                 set_permission_mode(normalized)
@@ -334,7 +334,7 @@ class Session:
     def status(self) -> SessionStatus:
         """A display snapshot; safe to read while a model call holds the run lock."""
         from penhin.context.tokens import estimate_message_tokens
-        from penhin_code.runtime.models import configured_provider, configured_model
+        from penhin_code.models import configured_provider, configured_model
 
         model = self.model
         provider = (model.provider_id if model else None) or (
@@ -648,7 +648,7 @@ class Session:
             self.agent.model = model
             self.context_usage.clear()
 
-    def _require_runtime(self) -> RuntimeManager:
+    def _require_runtime(self) -> ModelManager:
         if self._runtime is None:
             raise RuntimeError("This session uses a borrowed model; model selection is owned by its caller")
         return self._runtime

@@ -10,7 +10,7 @@ import pytest
 
 from penhin_code.cli import main as cli
 from penhin_code.cli import modules as setup
-from penhin_code.infrastructure import config
+from penhin_code import config
 from penhin_code import modules
 
 
@@ -79,7 +79,7 @@ def test_main_routes_module_commands_before_session_model_or_workspace(
     args, monkeypatch, tmp_path, capsys
 ):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli.RuntimeManager, "initialize", forbid)
+    monkeypatch.setattr(cli.ModelManager, "initialize", forbid)
     monkeypatch.setattr(cli, "_session_for_args", forbid)
     monkeypatch.setattr(cli.os, "chdir", forbid)
     if "--help" in args:

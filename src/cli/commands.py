@@ -13,7 +13,7 @@ from penhin_code.agent.session import Session
 from penhin_code.cli import providers, ui
 from penhin_code.cli.modules import handle_module_command
 from penhin_code.cli.ui import tr
-from penhin_code.infrastructure.config import (
+from penhin_code.config import (
     get_language, get_permission_mode, set_language, set_permission_mode,
 )
 from penhin_code.permissions import PERMISSION_CYCLE, PERMISSION_MODES

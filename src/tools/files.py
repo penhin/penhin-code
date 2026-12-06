@@ -13,7 +13,7 @@ from typing import Annotated, Callable
 from penhin import ToolInput, ToolResult, redact_text, tool
 from pydantic import Field
 
-from penhin_code.infrastructure.atomic_io import atomic_write_text
+from penhin_code.atomic_io import atomic_write_text
 from penhin_code.result import Result
 from penhin_code.tools.outputs import MAX_TOOL_OUTPUT_LINES, bound_text
 from penhin_code.tools.workspace import (

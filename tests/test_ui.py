@@ -40,7 +40,7 @@ def test_status_line_uses_the_active_runtime_context_window(monkeypatch) -> None
     from tests.helpers import display_session
 
     monkeypatch.setattr(ui, "status_context", display_session())
-    monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: "default")
+    monkeypatch.setattr("penhin_code.config.get_permission_mode", lambda: "default")
 
     assert "0.0% · 0.0k / 200k" in ui._status_line()
 
@@ -49,7 +49,7 @@ def test_status_line_keeps_runtime_identity_rightmost_and_within_the_toolbar(mon
     from tests.helpers import display_session
 
     monkeypatch.setattr(ui, "status_context", display_session())
-    monkeypatch.setattr("penhin_code.infrastructure.config.get_permission_mode", lambda: "default")
+    monkeypatch.setattr("penhin_code.config.get_permission_mode", lambda: "default")
     monkeypatch.setattr(ui, "get_terminal_size", lambda _fallback: SimpleNamespace(columns=100))
 
     toolbar = f"  {ui._status_line()}  "

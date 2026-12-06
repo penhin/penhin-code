@@ -26,10 +26,10 @@ def test_primary_cli_once_and_resume_use_penhin(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     provider = Provider(text("first"), text("second"))
     model = ModelClient(provider, "offline")
-    monkeypatch.setattr(main_module.RuntimeManager, "initialize", lambda _self, **_: None)
-    monkeypatch.setattr(main_module.RuntimeManager, "current", lambda _self: model)
-    monkeypatch.setattr(main_module.RuntimeManager, "available", lambda _self: True)
-    monkeypatch.setattr(main_module.RuntimeManager, "close", lambda _self: None)
+    monkeypatch.setattr(main_module.ModelManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main_module.ModelManager, "current", lambda _self: model)
+    monkeypatch.setattr(main_module.ModelManager, "available", lambda _self: True)
+    monkeypatch.setattr(main_module.ModelManager, "close", lambda _self: None)
     main_module.main(["--once", "hello"])
     ids = session_store(tmp_path).list()
     assert len(ids) == 1
@@ -74,13 +74,13 @@ def test_interactive_skill_submission_runs_in_workspace(tmp_path, monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(main_module.RuntimeManager, "initialize", lambda _self, **_: None)
-    monkeypatch.setattr(main_module.RuntimeManager, "current", lambda _self: model)
-    monkeypatch.setattr(main_module.RuntimeManager, "available", lambda _self: True)
+    monkeypatch.setattr(main_module.ModelManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main_module.ModelManager, "current", lambda _self: model)
+    monkeypatch.setattr(main_module.ModelManager, "available", lambda _self: True)
     monkeypatch.setattr(
-        main_module.RuntimeManager, "configured_provider", lambda _self: "offline"
+        main_module.ModelManager, "configured_provider", lambda _self: "offline"
     )
-    monkeypatch.setattr(main_module.RuntimeManager, "close", lambda _self: None)
+    monkeypatch.setattr(main_module.ModelManager, "close", lambda _self: None)
     monkeypatch.setattr(main_module, "drive_session", drive)
     monkeypatch.setattr(main_module, "print_error", lambda _: rejected.set())
     monkeypatch.setattr(main_module, "print_welcome", lambda **_: None)
@@ -101,7 +101,7 @@ def test_list_and_inspect_do_not_initialize_a_model(tmp_path, monkeypatch, capsy
     monkeypatch.chdir(tmp_path)
     core = open_session(tmp_path)
     monkeypatch.setattr(
-        main_module.RuntimeManager,
+        main_module.ModelManager,
         "initialize",
         lambda _self, **_: pytest.fail("must not initialize a model"),
     )

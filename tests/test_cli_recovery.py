@@ -258,10 +258,10 @@ def test_real_terminal_returns_new_input_after_dismissing_the_paused_task(
     assert runner.run("inspect").status == "limit"
     before = runner.core.state
     failures = []
-    monkeypatch.setattr(main.RuntimeManager, "initialize", lambda _self, **_: None)
-    monkeypatch.setattr(main.RuntimeManager, "available", lambda _self: False)
-    monkeypatch.setattr(main.RuntimeManager, "configured_provider", lambda _self: None)
-    monkeypatch.setattr(main.RuntimeManager, "close", lambda _self: None)
+    monkeypatch.setattr(main.ModelManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main.ModelManager, "available", lambda _self: False)
+    monkeypatch.setattr(main.ModelManager, "configured_provider", lambda _self: None)
+    monkeypatch.setattr(main.ModelManager, "close", lambda _self: None)
     monkeypatch.setattr(main, "_session_for_args", lambda _, **kwargs: runner)
 
     class Terminal(ui.TerminalInterface):

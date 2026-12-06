@@ -18,7 +18,7 @@ from penhin_code.agent.session import Session
 from penhin_code.auth import auth_resolver, credential_store
 from penhin_code.cli import ui
 from penhin_code.cli.ui import tr
-from penhin_code.infrastructure.config import (
+from penhin_code.config import (
     CONFIG_FILE,
     ENV_FILE,
     get_permission_mode,
@@ -27,7 +27,7 @@ from penhin_code.infrastructure.config import (
     get_version,
     set_credential_backend,
 )
-from penhin_code.runtime.models import (
+from penhin_code.models import (
     model_options,
     model_thinking_levels,
     parse_model_reference,

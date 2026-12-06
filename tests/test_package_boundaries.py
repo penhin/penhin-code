@@ -75,6 +75,8 @@ def test_same_responsibility_fragments_are_retired():
         "infrastructure/observability.py",
         "infrastructure/modules.py",
         "runtime/enhancements.py",
+        "runtime",
+        "infrastructure",
     )
     assert not [name for name in retired if (PACKAGE / name).exists()]
     old_modules = tuple(
@@ -92,10 +94,11 @@ def test_host_imports_core_and_does_not_import_terminal_into_business_tools():
     assert "penhin" in imports(PACKAGE / "agent/session.py")
     for module in ("tools/files.py", "tools/shell.py", "agent/session.py"):
         assert "penhin" in imports(PACKAGE / module)
-    for area in ("agent", "tools", "runtime", "infrastructure"):
-        for path in (PACKAGE / area).rglob("*.py"):
-            assert not {name for name in imports(path) if name.startswith("penhin_code.cli")}
-    assert not {name for name in imports(PACKAGE / "modules.py") if name.startswith("penhin_code.cli")}
+    for path in PACKAGE.rglob("*.py"):
+        relative = path.relative_to(PACKAGE)
+        if relative.parts[0] == "cli" or relative.as_posix() == "core_host.py":
+            continue
+        assert not {name for name in imports(path) if name.startswith("penhin_code.cli")}, path
 
 
 def test_presenters_use_session_operations_instead_of_execution_internals():
@@ -109,7 +112,7 @@ def test_presenters_use_session_operations_instead_of_execution_internals():
         }
         assert not leaked, (path, leaked)
         if path != PACKAGE / "cli/main.py":
-            assert "penhin_code.runtime.models.RuntimeManager" not in imports(path)
+            assert "penhin_code.models.ModelManager" not in imports(path)
 
 
 def test_importing_host_does_not_load_terminal_or_vendor_sdks():
@@ -120,6 +123,7 @@ def forbid_factory(*args, **kwargs):
     raise AssertionError("metadata inspection must not activate plugins")
 penhin.load_plugin = forbid_factory
 from penhin_code.agent.session import Session
+from penhin_code.models import ModelManager
 from penhin_code.modules import module_catalog, discover_enhancements
 from penhin import Agent
 module_catalog()

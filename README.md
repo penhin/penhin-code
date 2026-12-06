@@ -245,6 +245,8 @@ penhin-core --workspace ./my-project --session SESSION_ID --resolve CALL_ID --re
 
 源码放在 `src/`；安装后的 Python 包名为 `penhin_code`，发行包名为 `penhin-code`。以下路径均相对于 `src/`。
 
+源码只保留 `agent/`、`cli/`、`tools/` 三个职责目录。模型连接、配置、认证等共享模块直接放在根层，不再通过 `runtime/` 或 `infrastructure/` 增加一级分类。
+
 | 模块 | 职责 |
 | --- | --- |
 | `penhin` 依赖 | Agent 执行、原生工具校验、会话存储、恢复、压缩、Provider、认证、插件运行 |
@@ -254,10 +256,11 @@ penhin-core --workspace ./my-project --session SESSION_ID --resolve CALL_ID --re
 | `tools/` | `files.py` 定义和执行 read/edit，`shell.py` 定义命令工具及限制，`processes.py` 管理命令进程与后台句柄，`workspace.py` 管理工作区及资源归属，`outputs.py` 管理工具输出 |
 | `permissions.py` | 权限模式、决策、审批动作及标签、回复处理与会话授权；工具专属校验与预览归工具模块 |
 | `interaction.py` | 终端与 JSON 共用的请求身份、选项显示、动作解析及序列化 |
-| `runtime/models.py` | 模型目录、配置解析、客户端构建与切换 |
+| `models.py` | 模型目录、配置解析、客户端构建与切换，由 `ModelManager` 管理连接 |
 | `modules.py` | 可选模块目录、安装、发现、启停和当前实例关联；安装与启用仍是独立操作 |
 | `auth.py` | 宿主凭据位置与存储后端策略 |
-| `infrastructure/` | 配置持久化与原子文件写入 |
+| `config.py` | 用户偏好、配置位置与持久化 |
+| `atomic_io.py` | 配置、报告和文件工具共用的原子写入 |
 
 终端和 JSON 共用 `Session` 的完整操作与状态快照，不访问其执行内部对象。每次启动独立创建模型管理器并交给会话关闭；不存在命令执行后由入口补做模型同步的流程。
 

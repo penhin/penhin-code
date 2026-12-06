@@ -7,7 +7,7 @@ from penhin import ModelClient, Plugin, Session as CoreSession
 
 from penhin_code.agent.session import Session
 from penhin_code.cli import main, modules, ui
-from penhin_code.infrastructure import config
+from penhin_code import config
 from tests.test_cli_plugin_lifecycle import run_terminal, until
 
 
@@ -87,9 +87,9 @@ def test_once_bare_module_lists_locally_without_a_model_or_history(
 ):
     session = Session(CoreSession())
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(main.RuntimeManager, "initialize", lambda _self, **_: None)
-    monkeypatch.setattr(main.RuntimeManager, "available", lambda _self: False)
-    monkeypatch.setattr(main.RuntimeManager, "close", lambda _self: None)
+    monkeypatch.setattr(main.ModelManager, "initialize", lambda _self, **_: None)
+    monkeypatch.setattr(main.ModelManager, "available", lambda _self: False)
+    monkeypatch.setattr(main.ModelManager, "close", lambda _self: None)
     monkeypatch.setattr(main, "_session_for_args", lambda _, **kwargs: session)
     monkeypatch.setattr(modules.sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(ui, "prompt_select", forbid_agent_or_installation)

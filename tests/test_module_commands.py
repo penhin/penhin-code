@@ -8,7 +8,7 @@ from penhin import Plugin
 
 from penhin_code.cli import modules as setup
 from penhin_code.cli import modules as commands
-from penhin_code.infrastructure import config
+from penhin_code import config
 from penhin_code import modules
 
 

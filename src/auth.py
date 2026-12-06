@@ -10,7 +10,7 @@ from penhin.auth import (
     InMemoryCredentialStore,
 )
 
-from penhin_code.infrastructure.config import CONFIG_DIR, get_credential_backend
+from penhin_code.config import CONFIG_DIR, get_credential_backend
 
 
 def credential_store(backend=None):

@@ -86,7 +86,7 @@ def test_handle_local_command_shows_status() -> None:
 
 
 def test_status_uses_live_selection_and_permissions_instead_of_saved_defaults(make_runner, monkeypatch):
-    from penhin_code.infrastructure import config
+    from penhin_code import config
     from penhin import ModelClient
     from tests.helpers import Provider
 
@@ -156,7 +156,7 @@ def test_handle_permission_command_updates_config_and_context() -> None:
     context = empty_context()
 
     with (
-        patch("penhin_code.infrastructure.config.set_permission_mode") as mocked_set_permission_mode,
+        patch("penhin_code.config.set_permission_mode") as mocked_set_permission_mode,
         patch("penhin_code.cli.commands.ui.print_info") as mocked_print_info,
     ):
         assert router.CommandRouter().dispatch("/permission full-access", context) is True
@@ -494,8 +494,8 @@ def test_status_includes_other_authenticated_providers():
 @pytest.fixture
 def command_runtime(tmp_path, make_runner, monkeypatch):
     from penhin import AuthService, AuthenticationRequired, ModelClient
-    from penhin_code.infrastructure import config
-    from penhin_code.runtime import models
+    from penhin_code import config
+    from penhin_code import models
     from tests.helpers import Provider, text
 
     monkeypatch.setattr(config, "CONFIG_DIR", tmp_path / "config")
@@ -507,7 +507,7 @@ def command_runtime(tmp_path, make_runner, monkeypatch):
     auth = AuthService(store, environment={})
     auth.save_api_key("openai", "offline-openai-key")
     auth.save_api_key("anthropic", "offline-anthropic-key")
-    manager = models.RuntimeManager(auth)
+    manager = models.ModelManager(auth)
     clients, errors = [], []
 
     def connect(provider, model, *, auth, **options):
