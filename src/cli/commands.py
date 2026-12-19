@@ -12,6 +12,7 @@ from prompt_toolkit.completion import Completer, FuzzyCompleter, WordCompleter
 from penhin_code.agent.session import Session
 from penhin_code.cli import providers, ui
 from penhin_code.cli.modules import handle_module_command
+from penhin_code.cli.threads import show_overview
 from penhin_code.cli.ui import tr
 from penhin_code.config import (
     get_language, get_permission_mode, set_language, set_permission_mode,
@@ -30,6 +31,43 @@ class CommandSpec:
     description: str
     handler: CommandHandler
     description_zh: str = ""
+
+
+def handle_mode_command(args, context=None):
+    if len(args) > 2 or len(args) == 2 and args[0].lower() != "solo":
+        ui.print_error(tr("Usage: /mode [solo [ID]|coordinator]", "用法：/mode [solo [ID]|coordinator]"))
+        return
+    if context is None or context.project is None:
+        ui.print_error(tr("Switch modes in the interactive terminal.", "请在交互终端中切换模式。"))
+        return
+    try:
+        mode = args[0].lower() if args else ui.prompt_select(
+            tr("Choose how to work", "选择工作模式"),
+            (("solo", tr("Solo         Work in one session", "Solo         直接与一个 Agent 协作")),
+             ("coordinator", tr("Coordinator  Delegate and track work for me", "Coordinator  自动分派任务并汇总结果"))),
+            initial_value=context.mode, group_by_prefix=False,
+        )
+        context.switch_mode(mode, args[1] if len(args) == 2 else None)
+    except (EOFError, KeyboardInterrupt):
+        return
+    except (ValueError, KeyError) as error:
+        ui.print_error(str(error))
+        return
+    ui.print_info(context.mode.title())
+    if context.mode == "coordinator":
+        show_overview(context.project)
+
+
+def handle_memory_command(args, context=None):
+    if context is None or not context.project:
+        ui.print_error(tr("Project memory requires the interactive terminal.", "请在交互终端中使用项目记忆。"))
+        return
+    if args == ["--clear"]:
+        context.project.clear_memory()
+    elif args:
+        context.project.remember(" ".join(args))
+    notes = context.project.settings.notes
+    ui.print_info("\n".join(f"- {note}" for note in notes) or tr("No project notes.", "暂无项目记忆。"))
 
 
 def handle_permission_command(args: list[str], context: Session | None = None):
@@ -193,6 +231,8 @@ class CommandRouter:
         commands: tuple[CommandSpec, ...] | None = None,
     ):
         registered = commands if commands is not None else (
+            CommandSpec("/mode", "Switch between Solo and Coordinator", handle_mode_command, "切换 Solo 和 Coordinator 模式"),
+            CommandSpec("/memory", "Show or add notes for Coordinator and workers", handle_memory_command, "查看或增加 Coordinator 与子 Agent 共享的项目记忆"),
             CommandSpec("/permission", "Show or set permission mode", handle_permission_command, "查看或设置权限模式"),
             CommandSpec("/help", "Show local commands", self._help, "查看本地命令"),
             CommandSpec("/status", "Show session, runtime and context status", providers.handle_status_command, description_zh="查看会话、运行和上下文状态"),
@@ -306,8 +346,7 @@ class CommandRouter:
         return True
 
     def _help(self, _args: list[str], _context: Session | None = None) -> None:
-        for name, description in self.command_descriptions().items():
-            ui.print_info(f"{name} {description}")
+        ui.print_info_lines([f"{name} {description}" for name, description in self.command_descriptions().items()])
 
 
 class LocalCommandCompleter(Completer):
@@ -322,7 +361,7 @@ class LocalCommandCompleter(Completer):
         descriptions = self._router.command_descriptions()
         descriptions.update(
             {
-                f"/skill:{name}": tr("Skill", "技能") + f" · {' '.join(description.split())}"
+                f"/skill:{name}": tr("Skill", "技能") + f"  {' '.join(description.split())}"
                 for name, description in self._router.skill_descriptions(
                     self._context
                 ).items()

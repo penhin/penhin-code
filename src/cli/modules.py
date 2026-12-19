@@ -51,7 +51,7 @@ def selected_module_label(entry: dict) -> str:
         state = tr("Not installed", "未安装")
     if version:
         state += f" {version}"
-    return f"{entry['id']} · {state}"
+    return f"{entry['id']}  {state}"
 
 
 def show_catalog(entries: list[dict] | None = None) -> list[dict]:

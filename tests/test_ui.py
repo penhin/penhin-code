@@ -2,8 +2,8 @@ from penhin_code.cli.tool_preview import MAX_TOOL_CARD_CHARS
 import pytest
 from collections import deque
 from types import SimpleNamespace
-from unicodedata import east_asian_width
 
+from prompt_toolkit.formatted_text import to_plain_text
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.data_structures import Point
@@ -36,28 +36,27 @@ def test_auth_surface_cleanup_handles_concurrent_close_without_hiding_other_fail
         terminal.close()
 
 
-def test_status_line_uses_the_active_runtime_context_window(monkeypatch) -> None:
+@pytest.mark.parametrize("window,limit", [(200_000, "200k"), (1_048_576, "1M"), (1_000_000, "1M")])
+def test_footer_uses_the_active_runtime_context_window(monkeypatch, window, limit) -> None:
+    from tests.helpers import display_session
+
+    monkeypatch.setattr(ui, "status_context", display_session(window=window))
+    primary, secondary = to_plain_text(ui._composer_status(80)).splitlines()
+    assert secondary.rstrip().endswith(f"Context 0.0%  0.0k / {limit}")
+    assert "Context" not in primary
+
+
+def test_footer_keeps_runtime_identity_rightmost_and_within_the_toolbar(monkeypatch) -> None:
     from tests.helpers import display_session
 
     monkeypatch.setattr(ui, "status_context", display_session())
     monkeypatch.setattr("penhin_code.config.get_permission_mode", lambda: "default")
+    primary, secondary = to_plain_text(ui._composer_status(100)).splitlines()
 
-    assert "0.0% · 0.0k / 200k" in ui._status_line()
-
-
-def test_status_line_keeps_runtime_identity_rightmost_and_within_the_toolbar(monkeypatch) -> None:
-    from tests.helpers import display_session
-
-    monkeypatch.setattr(ui, "status_context", display_session())
-    monkeypatch.setattr("penhin_code.config.get_permission_mode", lambda: "default")
-    monkeypatch.setattr(ui, "get_terminal_size", lambda _fallback: SimpleNamespace(columns=100))
-
-    toolbar = f"  {ui._status_line()}  "
-
-    assert "permissions:default" in toolbar
-    assert "sandbox:off" in toolbar
-    assert toolbar.endswith("deepseek/v4-flash  ")
-    assert ui._terminal_width(toolbar) <= 100
+    assert "Default permissions" in secondary
+    assert "Sandbox off" in secondary
+    assert primary.endswith("deepseek/v4-flash  ")
+    assert ui._terminal_width(primary) == ui._terminal_width(secondary) == 100
 
 
 def test_status_line_allows_starting_before_runtime_authentication(monkeypatch) -> None:
@@ -68,9 +67,43 @@ def test_status_line_allows_starting_before_runtime_authentication(monkeypatch) 
     monkeypatch.setattr(ui, "status_context", session)
     try:
         assert session.model is None
-        assert "0.0% · 0.0k / 128k" in ui._status_line()
+        assert session.status().context_window is None
+        footer = to_plain_text(ui._composer_status(80))
+        assert "Context window unknown" in footer and "128k" not in footer
     finally:
         session.close()
+
+
+def test_welcome_gives_the_workspace_priority_over_the_mark(monkeypatch) -> None:
+    terminal = ui.TerminalInterface(lambda _: None)
+    monkeypatch.setattr(ui, "active_terminal", terminal)
+    workspace = "/home/projects/中文工作区/penhin-code"
+    ui.print_welcome(version="1.0", api="DeepSeek", model="v4-flash", workspace=workspace)
+
+    wide = to_plain_text(terminal.transcript.formatted(80))
+    narrow = to_plain_text(terminal.transcript.formatted(40))
+    assert ui.PENHIN_MARK[0] in wide and ui.PENHIN_MARK[0] not in narrow
+    for text in (wide, narrow):
+        title, model, path = text.strip().splitlines()
+        assert "Penhin Code v1.0" in title
+        assert "DeepSeek" in model and "v4-flash" in model
+        assert path.endswith(workspace)
+
+
+def test_help_and_status_each_render_as_one_card(monkeypatch) -> None:
+    from penhin_code.cli import providers
+    from penhin_code.cli.commands import CommandRouter
+
+    terminal = ui.TerminalInterface(lambda _: None)
+    monkeypatch.setattr(ui, "active_terminal", terminal)
+    monkeypatch.setattr(providers, "build_status_lines", lambda _: ["Session", "", "Context"])
+    router = CommandRouter()
+    router.dispatch("/help")
+    router.dispatch("/status")
+
+    help_card, status_card = terminal.cards
+    assert [line.split()[0] for line in help_card.content.splitlines()] == list(router.command_names)
+    assert status_card.content == "Session\n\nContext"
 
 
 def test_full_screen_transcript_keeps_structured_message_cards() -> None:
@@ -107,9 +140,7 @@ def test_tool_call_card_uses_compact_tool_language() -> None:
     transcript.finish_tool_call(card, ok=True)
 
     rendered = "".join(text for _style, text in transcript.formatted())
-    assert "╭─ tool · read" in rendered
-    assert "│ path: penhin/cli/ui.py" in rendered
-    assert "╰─ ✓ done" in rendered
+    assert rendered.splitlines() == ["  ✓ read  penhin/cli/ui.py"]
 
 
 def test_tool_call_card_redacts_sensitive_input_and_bounds_oversized_values() -> None:
@@ -145,18 +176,19 @@ def test_command_surface_filters_choices_without_mutating_transcript() -> None:
     assert surface.scroll_position == 7
 
 
-def test_card_renderer_closes_a_rectangular_border() -> None:
+def test_user_band_and_reply_divider_keep_the_same_number_of_lines() -> None:
     transcript = ui.Transcript()
+    transcript.add_message("user", "You", "你好\n测试")
     transcript.add_message("agent", "ChatGPT", "你好！有什么我可以帮你的吗？", tokens=2371)
 
-    rendered = "".join(text for _style, text in transcript.formatted())
-    lines = [line for line in rendered.splitlines() if line]
-
-    display_width = lambda line: sum(2 if east_asian_width(character) in {"F", "W"} else 1 for character in line)
-    assert len({display_width(line) for line in lines}) == 1
-    assert lines[0].startswith("╭") and lines[0].endswith("╮")
-    assert all(line.startswith("│") and line.endswith("│") for line in lines[1:-1])
-    assert lines[-1].startswith("╰") and lines[-1].endswith("╯")
+    rendered = transcript.render()
+    first, second, blank, header, answer, spacer = rendered.splitlines()
+    assert first.rstrip() == "  You  你好"
+    assert second.rstrip() == "       测试"
+    assert ui._terminal_width(first) == ui._terminal_width(second) == 60
+    assert header.startswith("  ChatGPT ─") and not blank and not spacer
+    assert answer == "  你好！有什么我可以帮你的吗？"
+    assert not any(char in rendered for char in "╭╮│╰╯")
 
 
 def test_card_renderer_embeds_title_and_orders_token_before_time() -> None:
@@ -167,7 +199,7 @@ def test_card_renderer_embeds_title_and_orders_token_before_time() -> None:
     rendered = "".join(text for _style, text in transcript.formatted())
     header = rendered.splitlines()[0]
 
-    assert "╴ ChatGPT ╶" in header
+    assert header.startswith("  ChatGPT")
     assert header.index("2371 tok") < header.index("12:34")
 
 
@@ -184,8 +216,18 @@ def test_card_renderer_wraps_long_reply_without_dropping_text() -> None:
 
 
 def test_transcript_and_composer_use_the_terminal_default_background() -> None:
+    from prompt_toolkit.styles import merge_styles
+    from prompt_toolkit.styles.defaults import default_ui_style
+
     assert ui.TERMINAL_STYLE.get_attrs_for_style_str("class:composer").bgcolor == ""
     assert ui.TERMINAL_STYLE.get_attrs_for_style_str("class:card-content").bgcolor == ""
+    style = merge_styles([default_ui_style(), ui.TERMINAL_STYLE])
+    user = style.get_attrs_for_style_str("class:user-message")
+    label = style.get_attrs_for_style_str("class:user-message.label")
+    assert user.bgcolor == label.bgcolor == "1b2c42" and label.bold
+    footer = style.get_attrs_for_style_str("class:bottom-toolbar")
+    assert footer.bgcolor == "adc6df" and not footer.reverse
+    assert style.get_attrs_for_style_str("class:bottom-toolbar.primary").color == "102b46"
 
 
 def test_empty_info_does_not_create_a_system_card(monkeypatch) -> None:
@@ -245,11 +287,12 @@ def test_terminal_keeps_a_manual_transcript_scroll_position() -> None:
     initial = terminal.output.content.create_content(width=60, height=100)
     terminal.output._scroll(initial, width=60, height=10)
 
+    previous = terminal.output.vertical_scroll
     terminal.output.vertical_scroll -= 10
     after_manual_scroll = terminal.output.content.create_content(width=60, height=100)
     terminal.output._scroll(after_manual_scroll, width=60, height=10)
 
-    assert terminal.output.vertical_scroll == 14
+    assert terminal.output.vertical_scroll == previous - 10
 
 
 def test_transcript_scrollbar_click_moves_the_viewport() -> None:
@@ -298,6 +341,15 @@ def test_transcript_scrollbar_uses_rendered_height_for_thumb_size() -> None:
     assert len(thumb_rows) == 1
 
 
+def test_transcript_scrollbar_is_hidden_while_every_row_fits() -> None:
+    terminal = ui.TerminalInterface(lambda _: None)
+    info = SimpleNamespace(content_height=3, window_height=6, get_height_for_line=lambda _: 2)
+    scrollbar = terminal.output.scrollbar
+    assert scrollbar.create_margin(info, width=1, height=6) == []
+    info.window_height = 5
+    assert scrollbar.create_margin(info, width=1, height=5)
+
+
 def test_down_arrow_moves_forward_through_composer_history() -> None:
     terminal = ui.TerminalInterface(lambda _message: None)
     buffer = terminal.composer.buffer
@@ -336,7 +388,7 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: review\ndescription: Review code changes\n---\nReview the diff.\n")
     monkeypatch.setattr("penhin_code.cli.commands.load_skill", SkillLoader(tmp_path / "skills"))
-    monkeypatch.setattr(ui.TerminalInterface, "_bottom_toolbar", lambda self: "STATUS")
+    monkeypatch.setattr(ui, "_process_status_line", lambda: "STATUS")
 
     async def until(predicate):
         async def poll():
@@ -376,7 +428,7 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
             status_row = next(i for i, line in enumerate(lines) if "STATUS" in line)
             assert composer_row < menu_row < status_row
             assert menu_row - (composer_row + 1) - 1 == status_row - (menu_row + 4) - 1 == 1
-            assert lines[menu_row].startswith("→ " + labels[0])
+            assert lines[menu_row].startswith("  › " + labels[0])
             assert buffer.text == "/"
             assert candidates[0] not in lines[menu_row]
             description = buffer.complete_state.completions[0].display_meta_text
@@ -384,7 +436,9 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
             assert not any(f"/{len(candidates)})" in line for line in lines)
             if columns == 100:
                 assert lines[menu_row].rstrip().endswith(description)
-                assert len(lines[menu_row].rstrip()) == columns - 1
+                start = lines[menu_row].index(description)
+                assert start == 6 + max(len(label) for label in labels)
+                assert lines[menu_row + 1].index(buffer.complete_state.completions[1].display_meta_text) == start
             from prompt_toolkit.styles import merge_styles
             from prompt_toolkit.styles.defaults import default_ui_style
             effective_style = merge_styles([default_ui_style(), ui.TERMINAL_STYLE])
@@ -529,7 +583,7 @@ def test_selection_surface_replaces_status_with_keyboard_help() -> None:
         scroll_position=0,
     )
 
-    assert "↑/↓ move · Enter confirm · Esc back · type to filter" in terminal._bottom_toolbar()[0][1]
+    assert "↑/↓ move   Enter confirm   Esc back   type to filter" in to_plain_text(terminal._bottom_toolbar())
 
 
 def test_selection_viewport_follows_the_selected_option() -> None:

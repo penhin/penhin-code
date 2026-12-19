@@ -19,7 +19,7 @@ def terminal_text(text: str, *, multiline: bool = True) -> str:
     )
 
 
-def tool_preview(value: object) -> str:
+def tool_preview(value: object, *, name: str = "") -> str:
     """Bound traversal as well as output; never call arbitrary object repr/str."""
     remaining = _MAX_NODES
     lines: list[str] = []
@@ -49,6 +49,12 @@ def tool_preview(value: object) -> str:
             for key, child in item.items():
                 if type(key) is not str or len(key) > _MAX_STRING_CHARS:
                     raise ValueError
+                # Show edit targets in the activity log. The approval surface
+                # already presents the diff, and snapshot IDs are internal.
+                if name in {"read", "edit"} and key == "snapshot_id":
+                    continue
+                if name == "edit" and key in {"old", "new", "content"}:
+                    continue
                 label = " ".join(plain(key).split())
                 if sensitive_name(key):
                     emit(f"{prefix}{label}: <redacted>")

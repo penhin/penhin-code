@@ -6,7 +6,7 @@
 
 随后把只服务一个所有者的辅助逻辑并回该所有者：终端事件适配归入口，界面语言及进程状态归 UI，小命令的声明、注册和处理归命令模块，可选模块的安装与启停归模块管理。源码从 **39 个 Python 文件减为 32 个**（均含 `__init__.py`），没有增加旧路径转发文件。设备采集、复杂登录对话和工具执行仍保留各自边界，避免混入不相干的依赖和状态。
 
-目录收尾进一步删除了 `runtime/`、`infrastructure/` 两层分类外壳，将模型、配置和原子写入直接放到根层。当前为 **30 个 Python 文件、3 个职责目录**；`RuntimeManager`、`RuntimeStatus`、`RuntimeCleanupError` 分别改为 `ModelManager`、`ModelStatus`、`ModelCleanupError`，对应实际管理的模型连接。
+目录收尾进一步删除了 `runtime/`、`infrastructure/` 两层分类外壳，将模型、配置和原子写入直接放到根层。`RuntimeManager`、`RuntimeStatus`、`RuntimeCleanupError` 分别改为 `ModelManager`、`ModelStatus`、`ModelCleanupError`，对应实际管理的模型连接。
 
 ## 目录布局
 
@@ -37,6 +37,8 @@ src/
 | 行为 | 所有者 | 内部负责的完整变化 |
 | --- | --- | --- |
 | 编码会话 | `agent/session.py` | 执行与续跑、规划及澄清状态、回复身份校验、恢复去重、串行锁、取消、插件运行和资源关闭 |
+| 项目协调 | `agent/coordinator.py` | 工作区主对话和 Solo 会话选择、子任务队列、模型与记忆偏好、工作线程及关闭流程。Coordinator 通过内部工具查看、调度和恢复任务，只能代答当轮报告中的普通澄清 |
+| 项目会话展示 | `cli/threads.py` | 在主对话更新任务卡、按需展示子会话详情，向用户呈现未解决的问题和明确审批，复用 `cli/outputs.py` 核对中断的工具 |
 | 模型与历史切换 | `agent/session.py` | 切换连接后同步执行模型；恢复或派生后更新报告、缓存、上下文估算、continuation 和交互身份 |
 | 模型连接 | `models.py` | 模型目录、配置解析、连接创建、选择持久化与旧连接清理；每个运行中的会话持有自己的 `ModelManager` |
 | 用户配置 | `config.py` | 配置位置、默认值、偏好读取与原子保存 |
@@ -48,7 +50,7 @@ src/
 | 权限策略 | `permissions.py` | 模式、规划门禁、会话授权、审批动作及中英文标签、回复处理；具体工具检查委托给工具所有者 |
 | 交互请求 | `interaction.py` | `InputRequest`、`Choice`、稳定请求 ID、选项显示与动作解析、JSON 形状；不读取会话、配置或 UI |
 | 任务证据 | `agent/report.py` | 文件基线、变更、命令结果、用量与输出引用；不承担执行恢复 |
-| 工作区资源 | `tools/workspace.py`、`tools/outputs.py` | 工作区遍历及资源归属；输出限长、脱敏存储与分页 |
+| 工作区资源 | `tools/workspace.py`、`tools/outputs.py` | 工作区遍历、资源归属、同进程同工作区编辑与命令的互斥执行、输出限长、脱敏存储与分页 |
 | 终端入口 | `cli/main.py` | 组装每次启动的会话、输入队列、worker、执行事件展示、请求应答、交互续跑和退出流程 |
 | 终端命令 | `cli/commands.py` | 命令声明、注册、补全、插件命令的注册与撤销，以及偏好设置和会话操作的小处理器 |
 | 登录与模型选择 | `cli/providers.py` | 登录导航、认证对话和模型选择；通过会话操作完成切换 |
@@ -94,7 +96,9 @@ flowchart TD
 | 改执行事件展示、暂停核对或交互续跑 | `cli/main.py` | 终端入口与事件适配器不再隔着文件协商私有流程 |
 | 改可选模块目录、安装规则或启停关联 | `modules.py` | 不再跨基础设施和运行时目录维护同一模块生命周期 |
 
-内置工具模块通过 `TOOLS` 和 `USAGE_INSTRUCTIONS` 同时提供声明和使用说明。已有工具族增加工具时，在族内登记；增加全新的工具族时，在 Session 的 `TOOL_MODULES` 组装一次。原生 Penhin `Tool` 继续承担 schema、版本和指纹，不建立第二套工具描述系统。权限模块仍负责全局授权规则；新工具默认需要审批，只有明确的安全策略才增加自动授权。
+`agent/context.py` 组装主提示词。工具描述和参数由原生 `Tool` 传给模型，工具模块用 `USAGE_INSTRUCTIONS` 补充操作建议。新增工具在所属模块的 `TOOLS` 登记，新增工具族在 Session 的 `TOOL_MODULES` 登记。
+
+权限说明随当前模式变化，执行时仍由 `permissions.py` 判断是否放行。只有规划期间才发送规划回复协议。有可用技能时才列出元数据，正文按需读取。`AGENTS.md` 作为首条用户消息单独传入。
 
 改变公开交互契约、引入新的终端能力或跨越多个真实业务行为，仍可能合理地修改多个模块。这里禁止的是把同一行为的私有步骤拆开，让调用方负责记住执行顺序。不要为了减少单个文件行数增加转发层、镜像状态或没有独立用途的接口。
 

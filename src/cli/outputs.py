@@ -1,8 +1,9 @@
 """Present task reports and browse saved evidence outside the model context."""
 
+from penhin import ToolResult
 from penhin_code.cli import ui
 from penhin_code.cli.ui import tr
-from penhin_code.cli.tool_preview import terminal_text
+from penhin_code.cli.tool_preview import terminal_text, tool_preview
 
 
 def report_text(summary):
@@ -57,7 +58,7 @@ def view_output(session, reference: str) -> None:
                 next_offset = None
                 title = tr("End of saved output.", "已到输出末尾。")
             else:
-                ui.print_info(tr("Saved output · page {page}", "已保存的输出 · 第 {page} 页", page=page))
+                ui.print_info(tr("Saved output (page {page})", "已保存的输出（第 {page} 页）", page=page))
                 ui.print_info(terminal_text(result.message))
                 next_offset = result.data["next_offset"]
                 title = (
@@ -95,8 +96,8 @@ def browse_outputs(session, summary: dict | None = None) -> None:
             if output.get("bytes") == 0:
                 continue
             label = tr(
-                "Command {number} · {channel} · {command}",
-                "命令 {number} · {channel} · {command}",
+                "Command {number} ({channel})  {command}",
+                "命令 {number}（{channel}）  {command}",
                 number=number,
                 channel=channel,
                 command=command["command"],
@@ -123,3 +124,39 @@ def browse_outputs(session, summary: dict | None = None) -> None:
         return
     except ValueError as error:
         ui.print_error(terminal_text(str(error)))
+
+
+def reconcile_tool(session, info) -> bool:
+    """Record only an outcome the user has inspected, without rerunning a tool."""
+    ui.print_info(tool_preview(info))
+    ui.print_info(tr(
+        "This tool's outcome is uncertain. Inspect the actual files or saved output before recording a result.",
+        "此工具的执行结果尚不确定。请先检查实际文件或已保存输出，再记录结果。",
+    ))
+    options = (
+        ("later", tr("Leave unresolved", "暂不处理")),
+        ("success", tr("Verified success", "已核实成功")),
+        ("failure", tr("Verified failure", "已核实失败")),
+    )
+    if any(output.get("bytes") for command in info.get("commands", [])
+           for output in command.get("outputs", [])):
+        options += (("outputs", tr("View saved output", "查看已保存输出")),)
+    while True:
+        choice = ui.prompt_plan_choice(
+            tr("Have you verified the outcome?", "是否已核实执行结果？"),
+            options,
+        )
+        if choice == "outputs":
+            browse_outputs(session, info)
+            continue
+        if choice not in {"success", "failure"}:
+            return False
+        observed = ui.prompt_text(tr("Describe the verified outcome", "描述已核实的结果")).strip()
+        if not observed:
+            ui.print_info(tr("No result recorded; the task remains paused.", "未记录结果，任务保持暂停。"))
+            return False
+        session.resolve(info["call_id"], ToolResult(
+            value=observed, error="verified_failure" if choice == "failure" else None,
+        ))
+        ui.print_info(tr("Observed result recorded. The tool was not rerun.", "已记录实际结果，未重新执行工具。"))
+        return True

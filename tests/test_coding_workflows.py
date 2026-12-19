@@ -251,6 +251,8 @@ def test_streaming_tool_card_remains_bounded():
     transcript = Transcript()
     card = transcript.add_tool_call("bash", {"command": "build"})
     transcript.append_tool_output(card, "old" * 10_000 + "\x1b[31mfinal")
-    assert len(card.content) <= 8000
-    assert card.content.endswith("final")
-    assert "\x1b" not in card.content
+    assert card.content == "command: build"
+    assert card.output_truncated
+    assert len(card.output) <= 8000
+    assert card.output.endswith("final")
+    assert "\x1b" not in card.output

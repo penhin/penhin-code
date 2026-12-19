@@ -211,7 +211,7 @@ def test_handle_model_command_switches_provider_with_pi_style_reference() -> Non
         assert router.CommandRouter().dispatch("/model deepseek/deepseek-v4-pro:max", context) is True
 
     apply_selection.assert_called_once_with("deepseek", "deepseek-v4-pro", "max", context=context)
-    print_info.assert_called_once_with("model: deepseek/deepseek-v4-pro · thinking max")
+    print_info.assert_called_once_with("model: deepseek/deepseek-v4-pro  (thinking max)")
 
 
 def test_login_refuses_to_collect_credentials_without_storage_consent() -> None:
@@ -453,7 +453,7 @@ def test_skill_completion_is_dynamic_and_keeps_builtin_commands_distinct(tmp_pat
 
     candidates = list(completer.get_completions(Document("/skill:pl"), None))
     assert [item.text for item in candidates] == ["/skill:plan"]
-    assert candidates[0].display_meta_text == "Skill · Review a proposed plan"
+    assert candidates[0].display_meta_text == "Skill  Review a proposed plan"
     assert [item.text for item in completer.get_completions(Document("/skpln"), None)] == ["/skill:plan"]
     assert "/plan" in [item.text for item in completer.get_completions(Document("/pl"), None)]
     prompt = router.CommandRouter().skill_prompt("/skill:plan review this change")

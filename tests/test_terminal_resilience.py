@@ -10,11 +10,11 @@ from types import SimpleNamespace
 import pytest
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.data_structures import Size
+from prompt_toolkit.formatted_text import to_plain_text
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output.vt100 import Vt100_Output
 
 from penhin_code.cli import ui
-from penhin_code.permissions import PERMISSION_CYCLE
 
 
 @pytest.fixture
@@ -28,64 +28,67 @@ def runtime_status(monkeypatch):
 
 
 
-@pytest.mark.parametrize("width", [48, 56, 80, 100])
-@pytest.mark.parametrize("mode", PERMISSION_CYCLE)
-def test_status_fits_one_line_with_permission_before_right_aligned_identity(runtime_status, monkeypatch, width, mode):
+@pytest.mark.parametrize("width", [40, 48, 56, 80, 100])
+@pytest.mark.parametrize("mode,label", [
+    ("default", "Default"), ("auto-review", "Auto-review"), ("full-access", "Full access"),
+])
+def test_footer_pairs_mode_and_permissions_with_right_aligned_model_and_usage(runtime_status, width, mode, label):
     runtime_status[0].set_permission_mode(mode, persist=False)
-    line = ui._status_line(width)
-    left = "0.0% · 0.0k / 200k"
-
-    assert line.startswith(left)
-    assert "\n" not in line
-    assert ui._terminal_width(line) == width
-    assert line.index(left) < line.index(f"permissions:{mode}") < line.index("deep")
-    assert line.endswith("deepseek/v4-flash") or line.endswith("…")
-    assert "sandbox:on" not in line
+    primary, secondary = to_plain_text(ui._composer_status(width)).splitlines()
+    assert primary.startswith("  Solo")
+    assert primary.endswith("    deepseek/v4-flash  ")
+    assert secondary.startswith("  " + label)
+    assert secondary.endswith("0.0%  0.0k / 200k  ")
+    assert ui._terminal_width(primary) == ui._terminal_width(secondary) == width
+    assert "Sandbox on" not in secondary
 
 
 @pytest.mark.parametrize("width", [1, 12, 24, 32, 40])
-def test_extremely_small_status_prioritizes_permissions(runtime_status, monkeypatch, width):
+def test_extremely_small_status_prioritizes_permissions(runtime_status, width):
     runtime_status[0].set_permission_mode("full-access", persist=False)
-    line = ui._status_line(width)
-    assert ui._terminal_width(line) <= width
-    if width >= len("permissions:full-access"):
-        assert "permissions:full-access" in line
+    primary, secondary = to_plain_text(ui._composer_status(width)).splitlines()
+    assert ui._terminal_width(primary) == ui._terminal_width(secondary) == width
+    if width >= len("Full access"):
+        assert "Full access" in secondary
 
 
-def test_status_uses_live_session_settings(runtime_status, monkeypatch):
+def test_status_uses_live_session_settings(runtime_status):
     runtime_status[0].set_permission_mode("auto-review", persist=False)
-    assert "permissions:auto-review" in ui._status_line(100)
-    assert ui._status_line(100).endswith("deepseek/v4-flash")
-    assert "sandbox:on" not in ui._status_line(100)
+    primary, secondary = to_plain_text(ui._composer_status(100)).splitlines()
+    assert "Auto-review" in secondary
+    assert primary.endswith("deepseek/v4-flash  ")
+    assert "Sandbox off" in secondary
 
 
-@pytest.mark.parametrize("mode", PERMISSION_CYCLE)
-def test_status_reports_effective_session_permission_mode(runtime_status, mode):
+@pytest.mark.parametrize("mode,label", [
+    ("default", "Default permissions"), ("auto-review", "Auto-review"), ("full-access", "Full access"),
+])
+def test_status_reports_effective_session_permission_mode(runtime_status, mode, label):
     context, _runtime = runtime_status
     context.permission_mode = mode
-    assert f"permissions:{mode}" in ui._status_line(100)
+    assert label in to_plain_text(ui._composer_status(100))
 
 
 def test_unicode_runtime_identity_uses_display_columns(runtime_status):
     _context, runtime = runtime_status
     runtime.provider_id = "模型"
     runtime.model = "模型/中文e\u0301" * 30
-    line = ui._status_line(56)
-    assert ui._terminal_width(line) == 56
-    assert "permissions:default" in line
-    assert line.endswith("…")
+    primary, secondary = to_plain_text(ui._composer_status(56)).splitlines()
+    assert ui._terminal_width(primary) == ui._terminal_width(secondary) == 56
+    assert "Default" in secondary
+    assert primary.endswith("…  ")
 
 
 @pytest.mark.parametrize("width", [12, 24, 39, 60, 100])
-def test_dialogue_borders_fit_and_preserve_unicode_content(width):
+def test_unframed_dialogue_fits_and_preserves_unicode_content(width):
     transcript = ui.Transcript()
     content = "中文 e\u0301 " * 50
     transcript.add_message("agent", "A very long custom Agent name " * 5, content, tokens=12345)
     fragments = transcript.formatted(width)
     lines = "".join(text for _, text in fragments).splitlines()
-    assert {ui._terminal_width(line) for line in lines if line} == {min(width, 60)}
-    assert lines[0].startswith("╭") and lines[0].endswith("╮")
-    assert lines[-2].startswith("╰") and lines[-2].endswith("╯")
+    assert all(ui._terminal_width(line) <= min(width, 84) for line in lines)
+    assert lines[0].startswith("  A very")
+    assert not any("│" in line for line in lines)
     # Padding may introduce whitespace, but wrapping must retain every glyph.
     body = "".join(text for style, text in fragments if style == "class:card-content")
     assert body.replace(" ", "") == content.replace(" ", "")
@@ -303,10 +306,9 @@ def test_repeated_concurrent_lifecycles_streaming_resize_and_render_failure(runt
                     terminal.add_message("agent", "Penhin", "中文 e\u0301 " * 20)
                     terminal.app._redraw()
                     lines = screen_lines(terminal)
-                    assert any("╰" in line and "╯" in line for line in lines)
-                    for line in lines:
-                        if "╯" in line:
-                            assert line.index("╯") == min(size[0].columns - 1, 60) - 1
+                    transcript = lines[:terminal.output.render_info.window_height]
+                    assert any("中文" in line for line in transcript)
+                    assert all(ui._terminal_width(line) <= size[0].columns for line in transcript)
                     pipe.send_text("\r")
                     await until(lambda: submitted[-1:] == [f"draft-{turn}"])
             with monkeypatch.context() as broken:
@@ -314,7 +316,7 @@ def test_repeated_concurrent_lifecycles_streaming_resize_and_render_failure(runt
                     raise RuntimeError("private rendering details")
 
                 broken.setattr(terminal.transcript, "formatted", fail)
-                broken.setattr(ui, "_status_line", fail)
+                broken.setattr(ui, "_composer_status", fail)
                 terminal.app._redraw()
                 lines = screen_lines(terminal)
                 assert any("Rendering unavailable" in line for line in lines)

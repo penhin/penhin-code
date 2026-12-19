@@ -138,7 +138,7 @@ def test_browser_uses_persisted_report_outputs_and_never_invokes_model(
     outputs.browse_outputs(resumed)
 
     assert choices[0] == (
-        (first["output"], "Command 1 · Output · pytest -q "),
+        (first["output"], "Command 1 (Output)  pytest -q "),
         (result["output"], "Tool result 2"),
         ("", "Back"),
     )

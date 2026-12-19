@@ -113,7 +113,7 @@ def test_escape_from_module_details_returns_to_module_list(
         pipe.send_text("/module \r")
         await until(lambda: terminal._selection is not None)
         pipe.send_text("custom\r")
-        await until(lambda: terminal._selection is not None and terminal._selection.title.startswith("custom ·"))
+        await until(lambda: terminal._selection is not None and terminal._selection.title.startswith("custom  "))
         pipe.send_text("\x1b")
         await until(lambda: terminal._selection is not None and terminal._selection.title == "Modules")
         pipe.send_text("\x1b")

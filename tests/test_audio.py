@@ -121,7 +121,8 @@ def test_enter_finishes_recording_without_submitting_and_preserves_edits(tmp_pat
     async def scenario(terminal, pipe):
         pipe.send_text("/audio:record \r")
         await until(device.started.is_set)
-        assert "Recording" in str(terminal._bottom_toolbar())
+        footer = str(terminal._bottom_toolbar())
+        assert "Recording" in footer and "Esc cancel" in footer
         if edit_during_recording:
             pipe.send_text("user draft")
             await until(lambda: terminal.composer.text == "user draft")

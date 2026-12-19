@@ -28,6 +28,7 @@ from penhin_code.config import (
     set_credential_backend,
 )
 from penhin_code.models import (
+    ModelOption,
     model_options,
     model_thinking_levels,
     parse_model_reference,
@@ -78,12 +79,16 @@ def runtime_model(context: Session | None = None) -> str:
     return context.status().model if context is not None else configured_model(configured_provider()) or "-"
 
 
+def _model_label(item: ModelOption) -> str:
+    return item.name if item.name == item.id else f"{item.name} ({item.id})"
+
+
 def _select_provider_model(provider: str) -> str:
     current = get_provider_model(provider)
     options = tuple(
         (
             item.id,
-            f"{item.name}  ·  {item.id}" + (tr("  (current)", "  （当前）") if item.id == current else ""),
+            _model_label(item) + (tr("  (current)", "  （当前）") if item.id == current else ""),
         )
         for item in model_options(provider)
     )
@@ -111,12 +116,12 @@ def _select_authenticated_model() -> tuple[str, str]:
         except CredentialStoreUnavailable:
             continue
         choices.extend(
-            (f"{provider}/{item.id}", f"{provider_display_name(provider)} - {item.name} ({item.id})")
+            (f"{provider}/{item.id}", f"{provider_display_name(provider)}  {_model_label(item)}")
             for item in model_options(provider)
         )
         if supports_custom_model(provider):
             choices.append((f"{provider}/__custom__", tr(
-                "{provider} - Custom model ID", "{provider} - 自定义模型 ID",
+                "{provider}  Custom model ID", "{provider}  自定义模型 ID",
                 provider=provider_display_name(provider),
             )))
     if not choices:
@@ -186,6 +191,11 @@ def build_status_lines(context: Session | None = None) -> list[str]:
             tr("Session status: {status}", "会话状态：{status}", status=view.status),
             tr("Checkpoint: {revision}", "检查点：{revision}", revision=view.revision),
         ])
+        if context.project:
+            lines.append(tr("Work mode: {mode}", "工作模式：{mode}", mode=context.mode.title()))
+            selection = context.project.settings.worker_model
+            target = (f"{selection[0]}/{selection[1]}" if selection else tr("same as foreground", "跟随主对话"))
+            lines.append(tr("Worker model: {model}", "子 Agent 模型：{model}", model=target))
     configured = []
     for candidate in provider_auth_ids():
         try:
@@ -243,14 +253,20 @@ def model_compatibility_line(provider: str, model: str) -> str:
     return tr("Model compatibility: compatible", "模型兼容性：兼容")
 
 def handle_status_command(args: list[str], context: Session | None = None):
-    for line in build_status_lines(context):
-        ui.print_info(line)
+    ui.print_info_lines(build_status_lines(context))
 
 def handle_model_command(args: list[str], context: Session | None = None):
     if context is None:
         ui.print_error(tr("No active coding session.", "没有活动的编码会话。"))
         return
     current_provider = context.status().provider
+    worker = bool(context.project and args and args[0] == "worker")
+    if worker:
+        args = args[1:]
+        if args == ["default"]:
+            context.project.set_worker_model(None)
+            ui.print_info(tr("Workers will use the foreground model.", "子 Agent 将跟随主对话的模型。"))
+            return
     try:
         if args:
             reference = " ".join(args).strip()
@@ -284,12 +300,16 @@ def handle_model_command(args: list[str], context: Session | None = None):
         return
 
     try:
-        _apply_provider_selection(provider, model, thinking_level, context=context)
+        if worker:
+            context.project.set_worker_model((provider, model, thinking_level))
+        else:
+            _apply_provider_selection(provider, model, thinking_level, context=context)
     except (ValueError, RuntimeError, OSError) as error:
         ui.print_error(str(error))
         return
-    suffix = tr(" · thinking {level}", " · 推理 {level}", level=thinking_level) if thinking_level else ""
-    ui.print_info(tr("model: {provider}/{model}{suffix}", "模型：{provider}/{model}{suffix}", provider=provider, model=model, suffix=suffix))
+    suffix = tr("  (thinking {level})", "（推理 {level}）", level=thinking_level) if thinking_level else ""
+    label = tr("Worker model", "子 Agent 模型") if worker else tr("model", "模型")
+    ui.print_info(f"{label}: {provider}/{model}{suffix}")
 
 def _apply_provider_selection(
     provider: str, model: str, thinking_level: str | None = None,

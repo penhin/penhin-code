@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.data_structures import Size
+from prompt_toolkit.formatted_text import to_plain_text
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output.vt100 import Vt100_Output
 from rich.console import Console
@@ -36,9 +37,11 @@ def runtime_status(monkeypatch):
 @pytest.mark.parametrize("width", [40, 56, 100])
 def test_chinese_status_and_inline_choices_fit_display_columns(width, language, runtime_status):
     language[0] = "zh"
-    status = ui._status_line(width)
-    assert "权限:默认" in status
-    assert ui._terminal_width(status) <= width
+    primary, secondary = to_plain_text(ui._composer_status(width)).splitlines()
+    assert "默认权限" in secondary
+    assert "0.0%  0.0k / 200k" in secondary
+    assert "上下文" in secondary
+    assert ui._terminal_width(primary) == ui._terminal_width(secondary) == width
 
     terminal = ui.TerminalInterface(lambda _message: None)
     terminal._selection = ui.SelectionSurface(
@@ -63,9 +66,36 @@ def test_localized_card_names_keep_identity_colors(language, monkeypatch):
     assert [(card.name, card.color) for card in terminal.cards] == [
         ("你", "#67e8f9"), ("系统", "#94a3b8"), ("错误", "#f87171"), ("警告", "#fbbf24"),
     ]
+    assert terminal.transcript.render().startswith("  你  请求")
     language[0] = "en"
     rendered = terminal.transcript.render()
-    assert all(f"╴ {name} ╶" in rendered for name in ("You", "System", "Error", "Warning"))
+    assert rendered.startswith("  You  请求")
+    assert all(f"╴ {name} ╶" in rendered for name in ("System", "Error", "Warning"))
+
+
+@pytest.mark.parametrize("locale,label", [("zh", "你"), ("en", "You")])
+@pytest.mark.parametrize("width", [12, 40, 80, 120])
+def test_role_band_wraps_by_display_width_and_keeps_speaker_after_folding(language, locale, label, width):
+    language[0] = locale
+    transcript = ui.Transcript()
+    question = "窄屏测试e\u0301" * 8
+    transcript.add_message("user", "You", question)
+    transcript.begin_turn()
+    tool = transcript.add_tool_call("read", {"path": "ui.py"})
+    transcript.finish_tool_call(tool, ok=True)
+    transcript.add_message("agent", "DeepSeek", "可以。")
+    transcript.finish_turn(4.5)
+    fragments = transcript.formatted(width)
+    content = [text.rstrip("\n") for style, text in fragments if style == "class:user-message"]
+    assert "".join(part.rstrip() for part in content) == question
+    lines = "".join(text for _, text in fragments).splitlines()
+    assert lines[0].startswith(f"  {label}  ")
+    assert all(ui._terminal_width(line) == min(width, ui.MAX_CARD_WIDTH) for line in lines[:len(content)])
+    assert all(ui._terminal_width(line) <= width for line in lines)
+    if width >= 40:
+        header = lines[len(content) + 1]
+        assert header.startswith("  DeepSeek ─") and "Ctrl+O" in header
+        assert lines[len(content) + 2] == "  可以。"
 
 
 @pytest.mark.parametrize("columns", [40, 56, 100])
@@ -81,15 +111,16 @@ def test_existing_terminal_renders_language_changes_and_chinese_borders(columns,
             terminal.app.invalidate()
             await until(lambda: any("提问或输入 /命令" in line for line in screen_lines(terminal)))
             lines = screen_lines(terminal)
-            assert any("权限:默认" in line for line in lines)
+            assert "默认权限" in lines[-1]
             assert any("╴ 系统 ╶" in line for line in lines)
             assert all(ui._terminal_width(line) <= columns for line in lines)
-            card_lines = [line for line in lines if "╴ 系统 ╶" in line or line.startswith(("│ ", "╰─"))]
-            assert all(ui._fit_terminal_width(line, min(60, columns - 1)).endswith(("╮", "│", "╯")) for line in card_lines)
+            transcript = lines[:terminal.output.render_info.window_height]
+            card_lines = [line for line in transcript if "╴ 系统 ╶" in line or line.startswith(("│ ", "╰─"))]
+            assert all(ui._fit_terminal_width(line, min(ui.MAX_CARD_WIDTH, columns - 1)).endswith(("╮", "│", "╯")) for line in card_lines)
             language[0] = "en"
             terminal.app.invalidate()
             await until(lambda: any("ask or /command" in line for line in screen_lines(terminal)))
-            assert any("permissions:default" in line for line in screen_lines(terminal))
+            assert "Default" in screen_lines(terminal)[-1]
             assert any("╴ System ╶" in line for line in screen_lines(terminal))
         finally:
             terminal.app.exit()
@@ -135,6 +166,50 @@ def screen_lines(terminal):
     if screen is None:
         return []
     return ["".join(row[x].char for x in sorted(row)) for _, row in sorted(screen.data_buffer.items())]
+
+
+@pytest.mark.parametrize("locale", ["en", "zh"])
+def test_busy_coordinator_keeps_two_status_rows_below_the_input_after_resize(locale, language, runtime_status, monkeypatch):
+    language[0] = locale
+    runtime_status.permission_mode = "auto-review"
+    runtime_status.context_usage["estimated_input_tokens"] = 15_420
+    project = SimpleNamespace(active_count=3)
+    monkeypatch.setattr(ui, "status_context", SimpleNamespace(
+        status=runtime_status.status, project=project, mode="coordinator",
+    ))
+    size = [Size(rows=16, columns=80)]
+
+    async def exercise(pipe):
+        terminal = ui.TerminalInterface(lambda _: pytest.fail("A resize must not submit a draft"))
+        task = asyncio.create_task(terminal.app.run_async(set_exception_handler=False))
+        try:
+            await until(lambda: terminal.app.is_running)
+            pipe.send_text("未发送")
+            for width in (80, 40, 56, 100):
+                size[0] = Size(rows=16, columns=width)
+                terminal.app.invalidate()
+                await until(lambda: terminal.output.render_info.window_width == width - 1
+                            and "未发送" in screen_lines(terminal)[-4])
+                assert terminal.output.render_info.window_height == 11
+                top, draft, bottom, primary, secondary = screen_lines(terminal)[-5:]
+                assert top == "╭" + "─" * (width - 2) + "╮"
+                assert draft.startswith("│ ❯ 未发送") and bottom == "╰" + "─" * (width - 2) + "╯"
+                tasks = "3 active" if locale == "en" else "3 个任务"
+                assert primary.startswith("  Coordinator (3)" if width == 40 else f"  Coordinator   {tasks}")
+                assert primary.endswith("    deepseek/v4-flash  ")
+                assert secondary.startswith("  Auto-review" if locale == "en" else "  自动审核")
+                assert secondary.endswith("7.7%  15.4k / 200k  ")
+                if width >= 80:
+                    assert ("Sandbox off" if locale == "en" else "沙箱关闭") in secondary
+                assert all(ui._terminal_width(line) == width for line in (top, draft, bottom, primary, secondary))
+        finally:
+            terminal.app.exit()
+            await asyncio.wait_for(task, 5)
+
+    with create_pipe_input() as pipe:
+        output = Vt100_Output(StringIO(), lambda: size[0])
+        with create_app_session(input=pipe, output=output):
+            asyncio.run(exercise(pipe))
 
 
 def test_chinese_selection_renders_one_row_per_option_after_resize(language, runtime_status):
@@ -236,7 +311,7 @@ def test_module_list_stays_borderless_and_one_line_per_entry_after_resize(locale
                 assert all(info.get_height_for_line(line) == 1 for line in range(info.content_height))
                 lines = screen_lines(terminal)
                 assert len([line for line in lines if line.startswith(("voice-input", "custom-中文-extension"))]) == 2
-                assert not any("╭" in line or "╰" in line for line in lines)
+                assert not any("╭" in line or "╰" in line for line in lines[:info.window_height])
                 assert all(ui._terminal_width(line) <= width for line in lines)
                 if width == 40:
                     assert any("…" in line for line in lines if line.startswith("custom-中文-extension"))

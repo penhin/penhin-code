@@ -57,14 +57,17 @@ class ApprovalFlow:
 
     @staticmethod
     def instructions(mode: str) -> str:
+        policy = {
+            "default": "Edits, shell commands and plugin calls normally require approval.",
+            "auto-review": "Routine checks may run automatically. Edits are presented as diffs for approval.",
+            "full-access": "Tools run without approval prompts. Stay within the user's request.",
+        }[mode]
         return (
-            f"Current permission mode: {mode}. "
-            "In auto-review, recognized routine inspection/test commands run automatically; file changes use a diff approval and uncertain commands ask the user. "
-            "A pending tool approval is handled by the host; do not ask for duplicate approval in prose. "
-            "For a policy failure, follow value.meta.next_step and explain the named subject; approval cannot bypass workspace restrictions. "
-            "A permission_denied result without policy details means the user rejected execution. Do not repeat it or route the same change through another tool. "
-            "If the task remains blocked, state the unperformed step and a concrete next action, not 'continue to fix permissions'. "
-            "The user can inspect/change the mode using /permission; never imply that a clarification answer changes permissions."
+            f"Current permission mode: {mode}. {policy}\n"
+            "Leave approvals to the host. Clarification never grants permission.\n"
+            "Respect workspace restrictions. For policy failures, follow value.meta.next_step when provided.\n"
+            "A permission_denied result without details means the user declined. Never retry or bypass a rejection. "
+            "If blocked, explain what remains and the next step."
         )
 
     def approve(self, tool: Tool, arguments: dict) -> None:

@@ -1,0 +1,216 @@
+"""Run the actual prompt loop against offline model clients."""
+
+import json
+
+from penhin import ModelClient
+from penhin_code import config
+from penhin_code.cli import main, ui
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.formatted_text import to_plain_text
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+
+from tests.helpers import Provider, call, text
+from tests.test_cli_plugin_lifecycle import until
+
+
+def run_project(tmp_path, monkeypatch, primary, worker, scenario):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("MODEL_ID", "offline")
+    config.set_credential_backend("file")
+    providers = iter([primary])
+
+    def connect(provider, model, **kw):
+        return ModelClient(next(providers, worker), model, provider_id=provider)
+
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(connect))
+    errors = []
+
+    class Terminal(ui.TerminalInterface):
+        def run(self, *, on_start=None):
+            async def exercise():
+                try:
+                    await scenario(self, pipe)
+                except BaseException as exc:  # noqa: BLE001 - re-raise outside the terminal event loop
+                    errors.append(exc)
+                finally:
+                    self.app.exit()
+
+            def start():
+                on_start()
+                self.app.create_background_task(exercise())
+
+            super().run(on_start=start)
+
+    monkeypatch.setattr(ui, "TerminalInterface", Terminal)
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        main.main(["--mode", "coordinator", "--provider", "openai", "--model", "offline"])
+    if errors:
+        raise errors[0]
+
+
+def test_user_can_review_and_approve_without_leaving_main_conversation(tmp_path, monkeypatch):
+    primary = Provider(
+        call("delegate", {"task": "create file", "title": "Notes"}),
+        text("Dispatched"), text("Checked the result"),
+    )
+    worker = Provider(
+        call("edit", {"creates": [{"path": "notes.txt", "content": "hello"}]}),
+        text("Saved notes"),
+    )
+
+    async def scenario(terminal, pipe):
+        await until(lambda: "Coordinator" in to_plain_text(terminal._bottom_toolbar()))
+        pipe.send_text("Please make notes\r")
+        await until(lambda: terminal._selection is not None)
+        assert not (tmp_path / "notes.txt").exists()
+        assert terminal._selection.inline
+        transcript = terminal.transcript.render()
+        assert "Notes" in transcript and "+hello" in transcript
+        thread, = [card for card in terminal.cards if card.kind == "thread"]
+        assert thread.thread_id[:8] not in transcript
+        assert "/threads" not in transcript and "delegate" not in transcript
+        assert len(primary.requests) == 2
+        pipe.send_text("1\r")
+        await until(lambda: "Checked the result" in terminal.transcript.render())
+        assert "Saved notes" in str(primary.requests[-1].messages)
+        assert (tmp_path / "notes.txt").read_text() == "hello"
+        pipe.send_text("/mode solo\r")
+        await until(lambda: "Solo" in to_plain_text(terminal._bottom_toolbar()))
+
+    run_project(tmp_path, monkeypatch, primary, worker, scenario)
+
+
+def test_ask_to_expand_and_continue_deferred_work_by_name(tmp_path, monkeypatch):
+    def remember_task(request):
+        nonlocal task_id
+        task_id = json.loads(request.messages[-1]["content"][0]["content"])["value"]["id"]
+        return text("Dispatched")
+
+    task_id = ""
+    primary = Provider(
+        call("delegate", {"task": "Write the release notes", "title": "Release notes"}),
+        remember_task,
+        lambda _: call("show_session", {"session_id": task_id}, "expand"),
+        text("Here are the details"),
+        lambda _: call("show_session", {"session_id": task_id, "expanded": False}, "collapse"),
+        text("Details collapsed"),
+        lambda _: call("resume_session", {"session_id": task_id}, "continue"),
+        text("Ready for your decision"), text("All done"),
+    )
+    worker = Provider(
+        call("edit", {"creates": [{"path": "changes.md", "content": "hello"}]}),
+        text("Written"),
+    )
+
+    async def scenario(terminal, pipe):
+        pipe.send_text("Update release notes\r")
+        await until(lambda: terminal._selection is not None)
+        pipe.send_text("\r")
+        await until(lambda: "is waiting" in terminal.transcript.render())
+        assert not (tmp_path / "changes.md").exists()
+        pipe.send_text("Show me the release notes task\r")
+        await until(lambda: "Here are the details" in terminal.transcript.render())
+        assert "Write the release notes" in terminal.transcript.render()
+        pipe.send_text("Hide those details\r")
+        await until(lambda: "Details collapsed" in terminal.transcript.render())
+        assert "Write the release notes" not in terminal.transcript.render()
+        pipe.send_text("Continue with the release notes\r")
+        await until(lambda: terminal._selection is not None)
+        assert not (tmp_path / "changes.md").exists()
+        assert task_id and task_id[:8] not in terminal.transcript.render()
+        pipe.send_text("1\r")
+        await until(lambda: "All done" in terminal.transcript.render())
+        assert (tmp_path / "changes.md").read_text() == "hello"
+
+    run_project(tmp_path, monkeypatch, primary, worker, scenario)
+
+
+def test_known_answer_goes_to_worker_and_only_new_decision_reaches_user(tmp_path, monkeypatch):
+    def answer_known(request):
+        question = json.loads(request.messages[-1]["content"].split("\n", 1)[1])[0]["question"]
+        assert question["message"] == "Where should the export go?"
+        return call("answer_worker", {"request_id": question["id"], "answer": "reports/"}, "known")
+
+    def leave_open(request):
+        assert "Format for export?" in request.messages[-1]["content"]
+        return text("Please choose the export format.")
+
+    primary = Provider(
+        call("delegate", {"task": "Export", "title": "Monthly export"}),
+        text("Started"), answer_known, text("Relayed the directory"), leave_open, text("Export ready"),
+    )
+    worker = Provider(
+        call("ask_user", {"questions": [
+            {"question": "Where should the export go?"},
+            {"question": "Format for export?", "options": ["CSV", "PDF"]},
+        ]}),
+        text("Exported successfully"),
+    )
+
+    async def scenario(terminal, pipe):
+        pipe.send_text("Export to reports/\r")
+        await until(lambda: terminal._selection is not None or terminal._input_request is not None)
+        assert terminal._input_request is None
+        assert terminal._selection.inline and "Format for export?" in terminal._selection.title
+        assert "Where should the export go?" not in terminal.transcript.render()
+        assert "Relayed the directory" not in terminal.transcript.render()
+        assert "Please choose the export format." not in terminal.transcript.render()
+        pipe.send_text("2\r")
+        await until(lambda: "Export ready" in terminal.transcript.render())
+        answers = str(worker.requests[-1].messages[-1])
+        assert "reports/" in answers and "PDF" in answers
+
+    run_project(tmp_path, monkeypatch, primary, worker, scenario)
+
+
+def test_progress_does_not_scroll_away_from_what_the_user_is_reading():
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        terminal = ui.TerminalInterface(lambda _: None)
+        try:
+            terminal.transcript.update_thread("worker", "Running", "Tests", "#ffffff")
+            terminal.output.vertical_scroll = 7
+            terminal.transcript.update_thread("worker", "Running", "More tests", "#ffffff")
+            assert "More tests" in terminal.transcript.render()
+            assert terminal.output.vertical_scroll == 7
+        finally:
+            terminal.close()
+
+
+def test_worker_question_waits_for_coordinator_and_preserves_the_draft(tmp_path, monkeypatch):
+    from threading import Event
+
+    release = Event()
+
+    def ask(_):
+        assert release.wait(5)
+        return call("ask_user", {"questions": [{"question": "Which project should I use?"}]})
+
+    primary = Provider(
+        call("delegate", {"task": "Prepare export", "title": "Export"}),
+        text("Export started"), text("Ask the user"), text("Finished export"),
+    )
+    worker = Provider(ask, text("Export done"))
+
+    async def scenario(terminal, pipe):
+        try:
+            pipe.send_text("Please export\r")
+            await until(lambda: "Export started" in terminal.transcript.render())
+            pipe.send_text("/mode solo\r")
+            await until(lambda: "Solo" in to_plain_text(terminal._bottom_toolbar()))
+            release.set()
+            await until(lambda: "Waiting for an answer" in terminal.transcript.render())
+            assert terminal._input_request is None
+            assert len(primary.requests) == 2
+            pipe.send_text("/mode coordinator\rnew draft")
+            await until(lambda: terminal._input_request is not None)
+            assert "Which project should I use?" in terminal.transcript.render()
+            pipe.send_text("Dashboard\r")
+            await until(lambda: "Finished export" in terminal.transcript.render())
+            assert "Dashboard" in str(worker.requests[-1].messages)
+            assert terminal.composer.text == "new draft"
+        finally:
+            release.set()
+
+    run_project(tmp_path, monkeypatch, primary, worker, scenario)
