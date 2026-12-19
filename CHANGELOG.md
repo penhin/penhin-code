@@ -6,8 +6,13 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-20
+
 ### Added
 
+- Resume reconciliation by call ID after a plugin raises `ToolOutcomeUnknown`, including after a restart.
+- Add Solo and Coordinator modes. Ask the Coordinator to dispatch, inspect, pause or resume tasks in one conversation. It can answer worker questions from project context and brings decisions and permissions to you inline.
+- Add opt-in coding evaluations on pinned Penhin Code workspaces with independent acceptance checks, regression tests on both revisions and an offline report benchmark.
 - Stream cancellable foreground commands with configurable timeouts, process cleanup, bounded memory and paged output references.
 - Add edit diff approval previews, task change reports and guided interrupted-result reconciliation.
 - Add `/cancel`, `/continue`, `/recover`, `/output`, `/changes` and `/context` commands.
@@ -15,6 +20,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Changed
 
+- Shorten the coding prompt, keep tool descriptions in their native definitions and show skill metadata, planning guidance and permission rules only when relevant.
+- Guide the agent to reproduce bugs before editing and run tests directly so shell pipelines do not obscure failure evidence.
+- Reuse directory checks within a Git report scan while continuing to hash file contents at every pause.
 - Flatten the remaining `runtime` and `infrastructure` packages into root-level `models.py`, `config.py`, and `atomic_io.py`. Rename model lifecycle types to `ModelManager`, `ModelStatus`, and `ModelCleanupError`; keep only `agent`, `cli`, and `tools` as responsibility directories, with 30 Python source files and no old-path aliases.
 - Consolidate terminal event handling into `cli/main.py`, UI language and process status into `cli/ui.py`, small commands and registration into `cli/commands.py`, and optional-module installation and activation into `modules.py`. Move provider dialogs to `cli/providers.py`; reduce Python source files from 39 to 32 without forwarding modules.
 - Merge `AgentRunner` and the coding `Session` into one session owner for execution, planning, replies, model selection, history changes and shutdown. Internal callers now construct `Session(core, model)` or `Session(core, runtime=manager)`; remove the old runner module and global model manager.
@@ -23,7 +31,7 @@ All notable changes to this project will be documented in this file. The format 
 - Invalidate bound drafts on successful history changes even when display observers fail, and isolate command-test preferences from the user's configuration.
 
 - Resolve Penhin from the package index using its declared version range, so a standalone CLI checkout can install without a sibling core repository or a Git source override.
-- Require Penhin 0.1.1 and use its public metadata update interface; keep context hiding in host metadata instead of rewriting core messages.
+- Require Penhin 0.1.2 and use `Agent.project_history` to exclude hidden turns from model requests and manual and automatic summaries. Existing checkpoints keep the original messages.
 - Apply the same budget recovery to ordinary runs and approval/clarification resumes without repeating completed effects.
 - Version the bash tool contract as 2; pending calls from older contracts must be reissued.
 - Use strict editable installs and a local VS Code interpreter to make source imports discoverable by Pylance/Pyright.
@@ -40,6 +48,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Fixed
 
+- Advance unnumbered file reads across empty lines, including pages cut off by the byte limit.
+- Check the installed coding Session in CI after the runner consolidation.
 - Make authorization-surface cleanup tolerate concurrent terminal shutdown while preserving unrelated dispatcher errors.
 
 ## [0.1.1] - 2026-08-02
@@ -91,6 +101,7 @@ All notable changes to this project will be documented in this file. The format 
 - Standardized project verification on pytest and removed the obsolete smoke-test runner.
 - Removed superseded compatibility helpers and unused runtime APIs.
 
-[Unreleased]: https://github.com/penhin/penhin-code/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/penhin/penhin-code/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/penhin/penhin-code/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/penhin/penhin-code/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/penhin/penhin-code/releases/tag/v0.1.0

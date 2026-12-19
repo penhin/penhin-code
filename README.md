@@ -4,7 +4,13 @@ Penhin Code 是围绕 [Penhin 内核](https://github.com/penhin/penhin) 运行�
 
 ## 安装
 
-需要 Python 3.11+、Git 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。只需克隆本仓库：
+需要 Python 3.11+ 和 Git。可用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 直接运行 PyPI 上的 Penhin Code。
+
+```sh
+uvx --from penhin-code==0.1.2 penhin
+```
+
+从源码运行时，克隆本仓库即可。需要修改 Penhin 内核时，请参考[同时开发内核](#同时开发内核)。
 
 ```sh
 git clone https://github.com/penhin/penhin-code.git
@@ -15,7 +21,7 @@ uv run penhin module
 uv run penhin
 ```
 
-uv 会创建 `.venv`，从 PyPI 自动安装 `penhin[providers,keyring]>=0.1.2,<0.2` 及其它依赖。无需手动克隆 Penhin，也没有相邻目录要求。开发和运行测试时使用 `uv sync --extra dev`。当前 `0.1.2` 为未发布候选；发布前请采用下方本地联调安装，或同时安装两个项目构建的 wheel。
+uv 会创建 `.venv`，从 PyPI 自动安装 `penhin[providers,keyring]>=0.1.2,<0.2` 及其它依赖。开发和运行测试时使用 `uv sync --extra dev`。
 
 也可以使用 pip。在克隆后的本仓库目录创建并激活独立虚拟环境，然后安装 CLI：
 
@@ -44,13 +50,13 @@ uv sync --extra dev --reinstall-package penhin-code
 
 ### 同时开发内核
 
-需要联调本机 Penhin 源码时，先完成上述 uv 安装，再显式覆盖当前虚拟环境中的内核：
+需要联调本机 Penhin 源码时，在本仓库目录中一次安装两个项目。下面假设 `../penhin` 是包含所需接口的内核源码目录，已有虚拟环境时跳过第一行。
 
 ```sh
-uv pip install --config-settings editable_mode=strict -e '../penhin[providers,keyring]'
+uv venv
+uv pip install --config-settings-package penhin:editable_mode=strict -e '../penhin[providers,keyring]' -e '.[dev]'
 uv run --no-sync penhin
-# 联调测试也保留本机覆盖：
-uv run --no-sync pytest -q
+uv run --no-sync python -m pytest -q
 ```
 
 这里的路径可换成任意 Penhin checkout。新增内核模块后重新执行 editable 安装。联调期间使用 `--no-sync`；执行 `uv sync --extra dev` 会恢复包索引中的依赖。升级内核时，先发布 Penhin 新版本，再按接口兼容性调整本仓库的版本范围，运行 `uv lock --upgrade-package penhin` 并完成测试与 wheel 检查。
@@ -65,6 +71,7 @@ uv run --no-sync pytest -q
 
 ```sh
 penhin --workspace ./my-project
+penhin --mode coordinator
 penhin --once "解释这个项目的主要模块"
 penhin --sessions
 penhin --resume SESSION_ID
@@ -77,6 +84,8 @@ penhin --inspect-session SESSION_ID
 /login                 登录或保存 API Key
 /logout                删除已保存的凭据
 /model                 选择模型和推理强度
+/mode                  在 Solo 与 Coordinator 之间切换
+/memory                查看或添加共享项目记忆
 /permission <mode>     default、auto-review、full-access
 /status                查看会话、模型、认证和上下文用量
 /plan                  为下一条需求开启规划
@@ -91,11 +100,37 @@ penhin --inspect-session SESSION_ID
 
 会话内直接输入 `module` 也会打开增强模块列表。输入框开头键入 `/` 可补全本地命令及 `skills/**/SKILL.md`。使用 ↑/↓ 选择候选项，Tab 接受当前候选而不提交；候选列表打开时 Enter 也先接受候选，再按 Enter 提交。Skill 使用 `/skill:名称`，可追加需求；每次模型请求会刷新工作区 skill 元信息与 `AGENTS.md`。这些业务上下文由宿主投影，原始会话由内核保存。
 
+交互终端会实时显示工具调用和命令输出。本轮完成后，执行过程默认收起，保留耗时和最终回答。按 `Ctrl+O` 展开或收起最近一次执行记录，也可以点击任意一轮的耗时行。展开只查看记录，不会重新执行命令。耗时扣除了等待你答复的时间。长命令输出在终端保留末尾 8,000 个字符。`--once` 仍逐条打印执行过程。
+
 界面默认英文。输入 `/language` 打开语言选择器，或用 `/language zh`、`/language en` 直接切换。选择保存在 `~/.penhin/config.json`，立即应用到命令简介、模块列表、菜单和界面提示，并在下次启动时沿用。模型回答和第三方内容保留原文。选择项按终端显示宽度截断，中文字符按实际占用列数计算。
 
 `/login` 先选择“使用账号登录”或“使用 API 密钥登录”，再选择相应服务商；列表只显示服务商名称，不重复添加认证类型标签。`/model` 先选择模型，再选择该模型支持的推理强度。登录、模型选择和模块浏览中，Esc 返回上一步，最外层返回输入框；Ctrl-C 退出整个选择流程。只有完成选择才保存模型配置，返回不会改变当前模型。也可直接输入 `/model provider/model:level`。任务执行时按 Esc 取消；任务暂停后通过界面选择继续或保持暂停，无需额外命令。
 
 认证使用 Penhin 的 `AuthService`，应用负责选择凭据位置：系统钥匙串使用 `penhin-code` 服务名，文件后端为 `~/.penhin/auth.json`。文件凭据是明文，首次选择该后端时会提示确认。内核优先读取已保存凭据，再读取环境变量；钥匙串不可用而环境凭据已设置时可直接运行。服务商 ID、名称与认证方式来自 `penhin.auth`，模型及能力数据来自 `penhin.models`；宿主只负责交互和翻译提示。现有 Anthropic、OpenAI、OpenAI Codex、Google Gemini、DeepSeek 的内置清单按 2026-12-03 的官方资料核对，OpenAI API 与 Codex 分别使用各自支持的模型清单。自定义模型 ID 也可使用。
+
+## Solo 与 Coordinator
+
+首次进入工作区默认使用 **Solo**。你直接和一个编码 Agent 对话。输入 `/mode coordinator` 或启动时运行 `penhin --mode coordinator`，进入这个工作区的长期主对话。交互终端记住上次选择。普通 Solo 启动仍会新建会话，`--resume ID` 可以恢复指定会话。`--once` 和 `penhin-core` 继续面向单会话执行。
+
+在 **Coordinator** 里可以直接说「检查登录失败的原因，同时查一下 CI 为什么变红」。Coordinator 能直接回答简单问题、阅读项目文件、查看本工作区的 Solo 历史，并根据上下文创建或复用子会话。编码和命令执行交给子 Agent。子任务运行期间可继续输入新需求，子 Agent 会把结果交回主对话汇总。子会话有独立的模型连接、对话上下文和工具审批。
+
+在主对话里直接说任务名称或接着上文说即可。Coordinator 会匹配相关任务。任务卡原地更新进度，子任务结束后由 Coordinator 汇总结果。
+
+| 你可以这样说 | Coordinator 的处理方式 |
+| --- | --- |
+| 登录问题查得怎么样了？ | 查看相关会话并汇报进展 |
+| 展开登录排查的详细对话 | 在当前界面展示子会话、工具输入输出和本轮文件变化，之后可以说「收起详情」 |
+| 接下来优先查 CI | 将排队中的 CI 任务移到队首，已运行的任务继续执行 |
+| 登录那项先停一下 | 暂停排队中或运行中的任务 |
+| 继续刚才的登录排查 | 恢复任务或重新显示待处理的决定。执行结果不确定时，先请你核对 |
+
+子 Agent 的普通问题会先交给 Coordinator。已有明确答复时，Coordinator 可以直接转达。需要你决定时，主对话会显示具体问题。权限审批由终端直接展示，写入前可查看差异。每次选择只对应当前任务的请求。按 Esc 可以稍后处理，之后说「继续登录排查」即可重新打开请求。说「继续」不会批准写入。
+
+用 `/memory 项目约定` 追加一条项目记忆，`/memory` 查看，`/memory --clear` 清空。Coordinator 和后续子任务会收到这些内容。各会话继续读取工作区的 `AGENTS.md`。子 Agent 默认跟随主对话的模型，`/model worker` 可以单独选择，`/model worker default` 恢复跟随。切换模型不影响正在运行的请求。每个子任务和主对话的汇总都会产生模型用量。项目偏好与记忆保存在会话目录下按工作区区分的 `.project-*.json` 中。
+
+同一终端最多同时执行 4 个子任务。读取和分析可以并行，同一进程内同一工作区的内置编辑和前台 Shell 依次执行。若另一个会话仍有后台命令运行，须先停止该命令才能写入。子 Agent 暂停或结束时会清理自己启动的后台命令。多个会话共享真实文件，写入锁无法约束另一个终端、外部程序或插件直接进行的修改。任务报告中的变化也可能来自其他会话。
+
+输入 `/mode solo` 回到上次的 Solo 会话。若该会话正在工作，会新开一个。已分配的任务继续执行，结果和待处理请求会等你输入 `/mode coordinator` 回到主对话后再处理。关闭终端时停止本机执行，保留排队的任务和运行检查点。再次打开 Coordinator 会列出未完成的任务，告诉它想继续哪项即可。暂停的任务不会自动重跑。子 Agent 使用内置编码工具，临时授权和插件实例不会从主对话继承。
 
 ## 工具、规划与恢复
 
@@ -195,13 +230,19 @@ penhin --enable voice-input
 
 插件是可信的进程内 Python 代码，权限钩子和工作区检查不构成操作系统沙箱。激活只作用于当前进程；恢复涉及插件的会话时，需再次显式提供相同插件。
 
-`0.1.2` 候选支持命令贡献。命令名为 `/<Plugin.name>:<Command.name>`，例如 `/voice-input:transcribe`，帮助与补全随启用、停用更新。参数用 shell 引号拆分。命令返回的字符串仅作为本地提示；执行命令不自动请求模型、不写入会话工具记录。执行中或同步工作尚在取消排空时，启停操作会收到忙碌诊断；Esc 可取消当前调用。
+从 `0.1.2` 起，插件可以提供命令。命令名为 `/<Plugin.name>:<Command.name>`，例如 `/voice-input:transcribe`，帮助与补全随启用、停用更新。参数用 shell 引号拆分。命令返回的字符串仅作为本地提示。执行命令不自动请求模型、不写入会话工具记录。执行中或同步工作尚在取消排空时，启停操作会收到忙碌诊断。Esc 可取消当前调用。
 
 交互终端的 `DraftEditor.read()` 返回文本和 revision，`replace(text, expected_revision=...)` 只更新原普通草稿。用户编辑产生冲突，提交、切换会话、进入凭据/问答/选择输入、取消或退出会使旧绑定失效；插件不能写入这些特殊输入。回填后仍需用户编辑并按 Enter 提交。能力不可跨调用保存。
 
 无 UI 的 `--once` 支持无需交互资源的本地命令，但在 startup 前拒绝需要 `DraftEditor` 的实现；JSON 入口不提供命令处理器或草稿能力，工具类增强仍可使用。草稿插入与引用实现已移到 penhin-plugins 的 `tests/fixtures/`，仅用于开发验收，不在正式插件目录中。
 
 公共契约与完整生命周期见 [Penhin 的 Plugin 说明](https://github.com/penhin/penhin#plugin)，设计及各阶段验证证据见 [架构设计与实施计划](docs/architecture-design.md)。
+
+### 历史可见性与中断恢复
+
+Penhin Code 通过 Penhin 0.1.2 的 `Agent(project_history=...)` 统一排除隐藏轮次，覆盖主请求、手动和自动摘要。工作区指令和项目记忆只随主请求注入。旧检查点仍保留原始内容。
+
+插件工具在外部写入可能已生效、无法确认结果时可抛出 `penhin.ToolOutcomeUnknown`。终端沿用中断核对流程。JSON 调用会以 `InterruptedTool` 停止，使用原会话的 `--status` 查看调用 ID，核实后用 `--resolve` 记录结果，再单独继续会话。普通超时仍按工具错误处理。
 
 ### 语音实验路径
 
@@ -253,6 +294,7 @@ penhin-core --workspace ./my-project --session SESSION_ID --resolve CALL_ID --re
 | `cli/` | `main.py` 管理输入队列、执行事件展示和交互续跑，`ui.py` 管理展示、界面语言、进程状态、草稿及录音交互；`audio.py` 隔离设备采集，`modules.py` 负责模块管理对话，`outputs.py` 负责报告展示 |
 | `cli/commands.py` | 命令声明、注册、补全，以及偏好设置和会话操作的小处理器；复杂登录与模型选择流程在 `cli/providers.py` |
 | `agent/` | `session.py` 统一执行、规划、澄清、模型与历史切换及资源关闭，`context.py` 构建模型请求并管理历史压缩 |
+| `agent/coordinator.py`、`cli/threads.py` | 前者负责会话选择、任务调度与澄清转达，后者在主对话展示进度、详情和待处理的决定 |
 | `tools/` | `files.py` 定义和执行 read/edit，`shell.py` 定义命令工具及限制，`processes.py` 管理命令进程与后台句柄，`workspace.py` 管理工作区及资源归属，`outputs.py` 管理工具输出 |
 | `permissions.py` | 权限模式、决策、审批动作及标签、回复处理与会话授权；工具专属校验与预览归工具模块 |
 | `interaction.py` | 终端与 JSON 共用的请求身份、选项显示、动作解析及序列化 |
@@ -279,6 +321,8 @@ python tests/wheel_smoke.py --core-wheel /absolute/path/penhin-0.1.2-py3-none-an
 ```
 
 离线测试覆盖主 CLI、跨进程审批/恢复、文件冲突、规划与澄清、原生插件生命周期和终端展示，无需真实账户或付费模型请求。
+
+[任务评估指南](evals/README.md)介绍了十项固定任务和五项基于本仓库 Git 快照的编码任务。实模评估需要显式启动。可单独运行 `python -m evals.benchmark_report` 离线测量暂停时的工作区报告耗时。
 
 ## 旧版本升级
 
