@@ -59,6 +59,8 @@ def test_escape_responds_promptly_on_terminal_surfaces(surface):
 
 
 def test_escape_responds_promptly_in_fallback_prompt(monkeypatch):
+    # TERM=dumb selects a line reader that cannot process the simulated Escape.
+    monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setattr(ui, "prompt_session", None)
 
     async def exercise(pipe):
