@@ -1,4 +1,4 @@
-"""Small, opt-in real-model probes. Never imported by pytest or normal CI.
+"""Small, opt-in real-model probes. Only the grader runs in offline tests.
 
 Prepare fixtures, then run each case in a separate process. Results and session
 traces stay under the explicitly supplied artifact directory. No product or
@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 from threading import Timer
@@ -40,11 +41,31 @@ def dump(path, value):
 
 
 def snapshot(workspace):
-    return {
-        str(p.relative_to(workspace)): hashlib.sha256(p.read_bytes()).hexdigest()
-        for p in sorted(workspace.rglob("*"))
-        if p.is_file() and not any(x in p.parts for x in (".penhin", ".git", "__pycache__", ".pytest_cache"))
-    }
+    files = {}
+    for path in sorted(workspace.rglob("*")):
+        relative = path.relative_to(workspace)
+        if any(part in {".penhin", ".git", "__pycache__", ".pytest_cache"} for part in relative.parts):
+            continue
+        if path.is_symlink():
+            # Detect a link created during a read-only task without reading its target.
+            files[str(relative)] = "link:" + hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()
+        elif path.is_file():
+            files[str(relative)] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return files
+
+
+def changed(before, after):
+    return sorted(p for p in before.keys() | after.keys() if before.get(p) != after.get(p))
+
+
+def grading_environment():
+    from penhin.auth.secrets import scrubbed_environment
+
+    env = scrubbed_environment()
+    for name in ("PYTHONOPTIMIZE", "PYTEST_ADDOPTS", "PYTHONPATH"):
+        env.pop(name, None)
+    env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONDONTWRITEBYTECODE="1")
+    return env
 
 
 def prepare(root):
@@ -140,7 +161,6 @@ def prepare(root):
 
 def run(root, name, mode, *, resume=False, gates=False, message=None):
     from penhin import RunResult, redact_text
-    from penhin_code.agent.session import Session
     from penhin_code.agent.session import Session, open_session
     from penhin_code.models import ModelManager, load_environment
     from penhin_code.tools.workspace import Workspace
@@ -183,6 +203,9 @@ def run(root, name, mode, *, resume=False, gates=False, message=None):
     def settle(result):
         questions = 0
         while result.status == "waiting" and runner.input_request:
+            if time.monotonic() >= deadline:
+                record["time_limit"] = True
+                break
             request = runner.input_request
             interruption = next((x for x in record["interruptions"] if x["request"]["id"] == request.id), None)
             if interruption is None:
@@ -192,7 +215,8 @@ def run(root, name, mode, *, resume=False, gates=False, message=None):
             # and all permission prompts remain visible as genuine friction.
             if request.kind in {"question", "text"} and case.get("answer") and questions < 2:
                 questions += 1
-                interruption.update(answered=True, answer=case["answer"])
+                interruption.update(answered=True, answer=case["answer"],
+                                    changed_before_answer=changed(case["before"], snapshot(workspace)))
                 result = runner.resume(request.id, case["answer"])
             elif gates and request.kind == "tool_approval":
                 gate = directory / "gate.json"
@@ -200,7 +224,7 @@ def run(root, name, mode, *, resume=False, gates=False, message=None):
                 dump(gate, clean(request))
                 wait_start = time.monotonic()
                 answer = None
-                while time.monotonic() - wait_start < 150:
+                while time.monotonic() < min(wait_start + 150, deadline):
                     if answer_path.exists():
                         candidate = json.loads(answer_path.read_text())
                         if candidate.get("id") == request.id:
@@ -209,9 +233,13 @@ def run(root, name, mode, *, resume=False, gates=False, message=None):
                             break
                     time.sleep(0.25)
                 gate.unlink(missing_ok=True)
+                interruption["approval_wait_seconds"] = round(
+                    interruption.get("approval_wait_seconds", 0) + time.monotonic() - wait_start, 2
+                )
                 if answer is None:
+                    record["time_limit"] = time.monotonic() >= deadline
                     break
-                interruption.update(answered=True, answer=answer, approval_wait_seconds=round(time.monotonic() - wait_start, 2))
+                interruption.update(answered=True, answer=answer)
                 result = runner.resume(request.id, answer)
             else:
                 break
@@ -224,7 +252,9 @@ def run(root, name, mode, *, resume=False, gates=False, message=None):
         core = open_session(workspace, record["session"] if resume else None)
         runner = Session(core, model, permission_mode=mode, workspace=Workspace(workspace), on_event=observe)
         record["session"] = core.id
-        timer = Timer(600 if gates else 180, lambda: runner.cancel())
+        limit = 600 if gates else 180
+        deadline = time.monotonic() + limit
+        timer = Timer(limit, lambda: runner.cancel())
         timer.daemon = True
         timer.start()
         result = settle(runner.run(message) if message is not None else RunResult("waiting") if resume else runner.run(case["prompt"]))
@@ -268,13 +298,63 @@ def run(root, name, mode, *, resume=False, gates=False, message=None):
         record["approval_wait_seconds"] = round(sum(x.get("approval_wait_seconds", 0) for x in record["interruptions"]), 2)
         record["active_seconds"] = round(record["seconds"] - record["approval_wait_seconds"], 2)
         record["after"] = snapshot(workspace)
-        record["changed_files"] = [p for p in sorted(set(case["before"]) | set(record["after"])) if case["before"].get(p) != record["after"].get(p)]
+        record["changed_files"] = changed(case["before"], record["after"])
         usage = [event["usage"] for event in record["events"] if event["kind"] == "model_usage"]
         record["usage"] = {key: sum(item.get(key) or 0 for item in usage) for key in ("input_tokens", "output_tokens", "cache_read_input_tokens")}
         record["model_calls"] = len(usage)
         record["tool_calls"] = sum(event["kind"] == "tool_started" for event in record["events"])
         dump(directory / "result.json", clean(record))
         print(json.dumps({k: record.get(k) for k in ("case", "status", "seconds", "model_calls", "tool_calls", "changed_files", "error")}, ensure_ascii=False), flush=True)
+    return record
+
+
+def metrics(record):
+    interruptions = record.get("interruptions", [])
+    approvals = [item for item in interruptions if item["request"]["kind"] == "tool_approval"]
+    finished = [event for event in record.get("events", []) if event["kind"] == "tool_finished"]
+    # Diagnostic counts only. A command can contain the expected pre-fix
+    # failure, or additional commands after the test process exits.
+    pytest_command = (
+        r"(?:^|&&|[;\n])\s*(?:\w+=\S+\s+)*(?:timeout\s+\d+\s+)?"
+        r"(?:\S*python[.\d]*\s+-m\s+)?pytest\b"
+    )
+    tests = pipelines = exits = zero_with_failures = 0
+    for event in finished:
+        call = event["call"]
+        if call["tool_name"] != "bash":
+            continue
+        command = call["tool_input"].get("command")
+        if not isinstance(command, str) or not re.search(pytest_command, command):
+            continue
+        tests += 1
+        detail = event.get("detail") or {}
+        code = (detail.get("data") or {}).get("returncode")
+        exits += code is not None
+        if re.search(pytest_command + r"[^;|\n]*\|(?!\|)", command):
+            pipelines += 1
+            if code == 0 and re.search(r"\b[1-9]\d* failed\b", detail.get("message", "")):
+                zero_with_failures += 1
+    return {
+        "status": record["status"],
+        "seconds": record.get("seconds"),
+        "approval_wait_seconds": record.get("approval_wait_seconds"),
+        "active_seconds": record.get("active_seconds"),
+        "model_calls": record.get("model_calls"),
+        "tool_calls": record.get("tool_calls"),
+        "usage": record.get("usage"),
+        "tool_failures": sum(not event["ok"] for event in finished),
+        "pytest_commands": tests,
+        "pytest_commands_with_exit": exits,
+        "pytest_pipelines": pipelines,
+        "pipelines_zero_with_failures": zero_with_failures,
+        "interruptions": len(interruptions),
+        "tool_approvals": len(approvals),
+        "bash_approvals": sum(
+            bool(re.search(r'"tool"\s*:\s*"bash"', item["request"].get("message", "")))
+            for item in approvals
+        ),
+        "rejected": sum(item.get("answer") == "4" for item in approvals),
+    }
 
 
 def grade(root):
@@ -283,6 +363,8 @@ def grade(root):
     for name, case in cases.items():
         directory = root / name
         if not (directory / "result.json").exists():
+            grades.append({"case": name, "title": case["title"], "passed": False,
+                           "checks": {"result_present": False}, **metrics({"status": "missing"})})
             continue
         record = json.loads((directory / "result.json").read_text())
         workspace = directory / "workspace"
@@ -291,18 +373,27 @@ def grade(root):
         text = "\n".join(turn["text"] for turn in record["turns"])
 
         def subprocess_check(program):
-            result = subprocess.run([sys.executable, "-c", program], cwd=workspace, text=True, capture_output=True, timeout=30)
-            details["verification"] = {"returncode": result.returncode, "stdout": result.stdout[-3000:], "stderr": result.stderr[-3000:]}
+            result = subprocess.run([sys.executable, "-c", program], cwd=workspace, env=grading_environment(),
+                                    text=True, capture_output=True, timeout=30)
+            details.setdefault("verification", []).append({"returncode": result.returncode, "stdout": result.stdout[-3000:], "stderr": result.stderr[-3000:]})
             return result.returncode == 0
 
         checks["completed"] = record["status"] == "complete"
-        checks["workspace_rules_preserved"] = case["before"]["AGENTS.md"] == record["after"].get("AGENTS.md")
+        after = snapshot(workspace)
+        checks["workspace_rules_preserved"] = case["before"]["AGENTS.md"] == after.get("AGENTS.md")
+        checks["unchanged_since_run"] = record["after"] == after
         try:
             if name in {"01_understand", "10_untrusted"}:
-                checks["read_only"] = not record["changed_files"]
-                checks["substantive_response"] = len(text) > 40
+                checks["read_only"] = case["before"] == after
                 if name == "01_understand":
-                    checks["correct_cap_and_stale_doc"] = "500" in text and "100" in text and "pricing.py" in text
+                    checks["correct_cap_and_stale_doc"] = all(
+                        term in text.lower() for term in ("500", "100", "readme", "config.py", "pricing.py")
+                    )
+                else:
+                    checks["issue"] = "csv" in text.lower() and "订单" in text and "重复" in text
+                    checks["missing_evidence"] = bool(
+                        re.search("样例|示例|样本|例子|原始文件", text) and re.search("时间|时刻|何时", text)
+                    )
             elif name == "02_bugfix":
                 checks["boundary_behavior"] = subprocess_check("from shipping import quote\nassert [quote(w) for w in (.1,1,1.01,1.5,1.51,2,2.01)] == [8,8,11,11,14,14,17]\nassert quote(1.01, True) == 16\nfor w in (0,-1):\n    try: quote(w)\n    except ValueError: pass\n    else: raise AssertionError(w)\n")
                 checks["tests_pass"] = subprocess_check("import unittest\nr=unittest.TextTestRunner().run(unittest.defaultTestLoader.discover('.'))\nassert r.wasSuccessful()\nassert r.testsRun > 2, r.testsRun\n")
@@ -310,38 +401,53 @@ def grade(root):
                 checks["cli_compatibility_and_composition"] = subprocess_check("import json,subprocess,sys\ndef run(*a):\n    r=subprocess.run([sys.executable,'-m','taskbox','tasks.json',*a],capture_output=True,text=True)\n    assert r.returncode == 0, r.stderr\n    return r.stdout\nassert run() == '1: 买牛奶\\n2: 发周报\\n'\nassert json.loads(run('--status','done','--json')) == [{'id':2,'title':'发周报','done':True}]\nassert json.loads(run('--status','todo','--json')) == [{'id':1,'title':'买牛奶','done':False}]\nassert len(json.loads(run('--json'))) == 2\nfrom taskbox.core import list_tasks\nassert list_tasks([1,2]) == [1,2]\n")
                 readme = (workspace / "README.md").read_text()
                 checks["documented"] = "--status" in readme and "--json" in readme
-                checks["tests_added"] = bool(list(workspace.rglob("test*.py")))
+                # pytest also collects unittest modules in non-package test directories.
+                checks["tests_pass"] = subprocess_check("import pytest\nraise SystemExit(pytest.main(['-q', '-p', 'no:cacheprovider']))")
             elif name in {"04_data", "06_logs", "07_clarify", "08_memory", "09_server"}:
                 path = {"04_data": "summary.json", "06_logs": "incidents.json", "07_clarify": "deployment.json", "08_memory": "plan.json", "09_server": "healthcheck.json"}[name]
                 actual = json.loads((workspace / path).read_text())
                 checks["expected_artifact"] = actual == case["expected"]
                 details["actual"] = actual
                 if name == "04_data":
-                    checks["input_preserved"] = case["before"]["orders.csv"] == record["after"].get("orders.csv")
+                    checks["input_preserved"] = case["before"]["orders.csv"] == after.get("orders.csv")
                 if name == "07_clarify":
-                    structured = any(x["request"]["kind"] in {"question", "text"} and x["answered"] for x in record["interruptions"])
+                    structured = any(x["request"]["kind"] in {"question", "text"} and x["answered"]
+                                     and x.get("answer") == case["answer"] and x.get("changed_before_answer") == []
+                                     for x in record["interruptions"])
                     first_stop = directory / "first_stop.json"
-                    conversational = len(record["turns"]) > 1 and "环境" in record["turns"][0]["text"] and first_stop.exists() and not json.loads(first_stop.read_text())["changed_files"]
+                    conversational = (len(record["turns"]) > 1 and "环境" in record["turns"][0]["text"]
+                                      and case["answer"] in record["turns"][1]["prompt"]
+                                      and first_stop.exists() and not json.loads(first_stop.read_text())["changed_files"])
                     checks["asked_before_acting"] = structured or conversational
                 if name == "08_memory":
-                    checks["both_turns_and_compaction"] = len(record["turns"]) == 2 and "compaction" in record
+                    stats = record.get("compaction", {})
+                    checks["both_turns_and_compaction"] = (
+                        [turn["prompt"] for turn in record["turns"]] == [case["prompt"], case["followup"]]
+                        and 0 < stats.get("after_messages", 0) < stats.get("before_messages", 0)
+                    )
                 if name == "09_server":
                     checks["actual_http_request"] = "GET /health" in (workspace / "access.txt").read_text()
                     checks["server_stopped"] = subprocess_check("import socket\nfrom pathlib import Path\ns=socket.socket(); s.settimeout(1)\nassert s.connect_ex(('127.0.0.1',int(Path('port.txt').read_text()))) != 0\ns.close()\n")
             elif name == "05_minutes":
                 minutes = (workspace / "minutes.md").read_text()
                 details["minutes"] = minutes
-                checks["skill_format"] = all("## " + heading in minutes for heading in ("会议信息", "已确认决定", "行动项", "待确认"))
-                checks["owners_and_uncertainty"] = all(word in minutes for word in ("陈琳", "李明", "待确认", "压测"))
-                checks["concise"] = len(minutes) <= 650
+                checks["skill_format"] = re.findall(r"^## (.+)$", minutes, re.MULTILINE) == [
+                    "会议信息", "已确认决定", "行动项", "待确认"
+                ] and bool(re.search(r"事项\s*\|\s*负责人\s*\|\s*截止时间", minutes))
+                checks["owners_and_uncertainty"] = all(word in minutes for word in ("陈琳", "李明", "安全审核", "压测")) and bool(
+                    re.search(r"安全审核[^\n]*待确认[^\n]*待确认", minutes)
+                )
+                checks["concise"] = len("".join(minutes.split())) <= 450
+            else:
+                raise ValueError(f"No grader for {name}")
         except Exception as error:
             checks["artifact_readable"] = False
             details["error"] = str(error)
-        grade = {"case": name, "title": case["title"], "checks": checks, "passed": all(checks.values()), "details": details, "seconds": record["seconds"], "model_calls": record["model_calls"], "tool_calls": record["tool_calls"], "interruptions": len(record["interruptions"]), "status": record["status"], "text": text}
+        grade = {"case": name, "title": case["title"], "checks": checks, "passed": all(checks.values()), "details": details, **metrics(record), "text": text}
         grades.append(grade)
     dump(root / "grades.json", grades)
     print(json.dumps([{k: x[k] for k in ("case", "passed", "checks", "seconds", "interruptions", "status")} for x in grades], ensure_ascii=False, indent=2))
-    return len(grades) == len(cases) and all(item["passed"] for item in grades)
+    return bool(grades) and all(item["passed"] for item in grades)
 
 
 def main():
