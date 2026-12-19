@@ -231,6 +231,7 @@ class Session:
             tools=CODING_TOOLS,
             plugins=self.plugins,
             permission=self._permission,
+            project_history=self._visible_history,
             transform_context=self._context,
             observe=self._observe,
             reduce_tool_result=self._reduce_result,
@@ -720,6 +721,11 @@ class Session:
             runtime=self.model,
             workspace=self.workspace,
         )
+
+    def _visible_history(self, messages):
+        from .context import is_snipped
+
+        return [item for item in self.project_snips(messages) if not is_snipped(item)]
 
     def _context(self, context: Context) -> Context:
         prepared, self.context_usage = prepare_context(

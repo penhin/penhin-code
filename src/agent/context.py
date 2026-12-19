@@ -124,7 +124,7 @@ def build_main_system(tools, planning_instructions: str = "", workflow: str = ""
 
 def prepare_context(session, model, tools, context: Context, reduce_result):
     """Build the model projection and its usage estimate without changing history."""
-    messages = messages_for_api(session.project_snips(context.messages))
+    messages = messages_for_api(context.messages)
     # Old sessions and reducer failures may contain large completed results.
     # Reduce only the model projection; never replay the original invocation.
     for message in messages:
@@ -318,17 +318,16 @@ def snips_compacted(messages, metadata) -> bool:
 
 @dataclass(frozen=True)
 class CodingCompactor(Compactor):
-    """Keep hidden turns out of summaries and retain host reply correlation."""
+    """Summarize visible turns and retain host reply correlation across compaction."""
 
     session: Session = field(kw_only=True)
     include_latest: bool = field(default=False, kw_only=True)
 
-    async def compact(self, messages):
-        metadata = self.session.core.state.metadata
-        visible = [
-            item for item in self.session.project_snips(messages)
-            if not is_snipped(item)
-        ]
+    async def compact(self, visible):
+        # Position-based markers refer to the original checkpoint, never to the
+        # filtered sequence Penhin supplied for summarization.
+        original = self.session.core.state
+        metadata = original.metadata
         if (
             self.include_latest
             and visible
@@ -346,14 +345,14 @@ class CodingCompactor(Compactor):
             # commits atomically. No active query is included in this branch.
         else:
             candidate = await super().compact(visible)
-        if candidate and candidate != messages:
+        if candidate and candidate != original.messages:
             if metadata.get("snipped_turns"):
                 # Do not reapply old positional markers to the validated candidate.
                 # Identical visible turns may now occupy a removed turn's index.
                 candidate[0].setdefault("_meta", {})["coding_snipped_generation"] = (
                     snip_generation(metadata)
                 )
-            self.session.preserve_planning_submission(messages, candidate)
+            self.session.preserve_planning_submission(original.messages, candidate)
         return candidate
 
 

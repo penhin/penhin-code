@@ -5,7 +5,9 @@ import threading
 from types import ModuleType
 
 import pytest
-from penhin import BudgetExceeded, Context, Plugin, ResourceBudget, ToolWait, tool
+from penhin import (
+    BudgetExceeded, Context, InterruptedTool, Plugin, ResourceBudget, ToolOutcomeUnknown, ToolWait, tool,
+)
 
 from tests.helpers import call, text
 
@@ -15,7 +17,9 @@ def set_watermark(runner, query=None, *, ratio=0.9, extra_system=""):
     messages = runner.core.state.messages
     if query is not None:
         messages.append({"role": "user", "content": query})
-    context = runner.control(lambda: runner.agent.transform_context(Context("", messages)))
+    context = runner.control(lambda: runner.agent.transform_context(
+        Context("", runner.agent.project_history(messages))
+    ))
     runner.model.max_tokens = 64
     estimate = ResourceBudget().estimate_request(
         context.system + extra_system,
@@ -342,6 +346,44 @@ def test_auto_compaction_never_summarizes_hidden_turns(make_runner):
     assert "hidden request" not in str(provider.requests[-2].messages)
     assert "hidden request" not in str(runner.core.state.messages)
     assert runner.core.state.metadata["snipped_turns"] == []
+
+
+def test_reloaded_hidden_turns_skip_both_summary_and_request(make_runner):
+    runner, _ = make_runner(text("private answer"), text("visible answer " * 500))
+    runner.run("private request")
+    runner.run("public request")
+    runner.force_snip_turns([1])
+    restored, provider = make_runner(text("public summary"), text(), session_id=runner.core.id)
+    restored.compact()
+    restored.run("continue")
+    assert len(provider.requests) == 2
+    assert "public request" in str(provider.requests[0].messages)
+    assert "public summary" in str(provider.requests[1].messages)
+    assert all("private request" not in str(r.messages) and "private answer" not in str(r.messages)
+               for r in provider.requests)
+
+
+def test_plugin_unknown_outcome_uses_existing_recovery_after_restart(make_runner, monkeypatch):
+    writes = []
+
+    @tool
+    def send():
+        """Simulate a write that lost its response."""
+        writes.append("sent")
+        raise ToolOutcomeUnknown()
+
+    runner, provider = make_runner(call("notify__send", {}), mode="full-access")
+    install_plugin(runner, monkeypatch, Plugin("notify", "1", (send,)))
+    with pytest.raises(InterruptedTool):
+        runner.run("send")
+    assert len(provider.requests) == 1
+    restored, after = make_runner(text(), session_id=runner.core.id)
+    assert restored.snapshot()["executing"] == "call-1"
+    assert restored.recovery_info() is not None
+    restored.resolve("call-1", "confirmed sent")
+    assert restored.run().status == "complete"
+    assert "confirmed sent" in str(after.requests[0].messages)
+    assert writes == ["sent"]
 
 
 @pytest.mark.parametrize("legacy", [False, True])
