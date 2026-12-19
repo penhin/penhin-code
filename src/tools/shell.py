@@ -17,10 +17,13 @@ from penhin_code.tools.workspace import (
 
 
 USAGE_INSTRUCTIONS = (
-    "Shell approval is not an OS sandbox.\n"
-    "- Use bash(run_in_background=true) for development servers or other long-running commands. A returned running task is not proof that a service is ready; check its logs and make a real request before relying on it.\n"
-    "- Use task_output(task_id=...) to inspect or briefly wait for a background command; omit task_id to list commands in this host. Use task_stop(task_id=...) to stop a command when it is no longer needed.\n"
-    "- Background commands belong to the current host process and remain discoverable across conversation forks and restores. They are stopped when the host exits, including --once and JSON invocations; task IDs cannot be resumed after restarting the host.\n"
+    "Shell commands start in the workspace root and run without an OS sandbox.\n"
+    "Run tests as a standalone command, e.g. python -m pytest -q tests/test_example.py. "
+    "Avoid 2>&1, pipes to head/tail and trailing commands that can hide failures or change the exit code. "
+    "Bash returns stdout in value.message and stderr in value.error. If truncated, use read on "
+    "value.data.stdout_output.output or value.data.stderr_output.output before rerunning. "
+    "Only say you opened a saved log if you actually called read on it.\n"
+    "Verify background services with a real request and stop them when no longer needed."
 )
 
 
@@ -269,24 +272,25 @@ def run_bash(
     cancellation = cancellation or CancellationToken()
     cancellation.check()
     try:
-        task = workspace.processes.start(
-            command, timeout_seconds, background=run_in_background,
-            call_id=call_id, on_output=workspace.on_output,
-            on_command=workspace.on_command,
-        )
+        with workspace.writing(cancellation):
+            task = workspace.processes.start(
+                command, timeout_seconds, background=run_in_background,
+                call_id=call_id, on_output=workspace.on_output,
+                on_command=workspace.on_command,
+            )
+            try:
+                cancellation.check()
+                if not run_in_background:
+                    task.wait(cancellation=cancellation)
+                return task.result()
+            except BaseException:
+                task.stop()
+                raise
+            finally:
+                if not run_in_background:
+                    workspace.processes.release(task)
     except (OSError, RuntimeError) as error:
         return Result.failure(redact_text(str(error)), code="command_start_failed")
-    try:
-        cancellation.check()
-        if not run_in_background:
-            task.wait(cancellation=cancellation)
-        return task.result()
-    except BaseException:
-        task.stop()
-        raise
-    finally:
-        if not run_in_background:
-            workspace.processes.release(task)
 
 
 def run_task_output(

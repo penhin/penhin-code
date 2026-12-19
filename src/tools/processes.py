@@ -360,6 +360,10 @@ class CommandManager:
         with self.lock:
             return [task.result().data for task in self.commands.values() if task.background]
 
+    def has_running_background(self) -> bool:
+        with self.lock:
+            return any(task.background and not task.done.is_set() for task in self.commands.values())
+
     def close(self):
         with self.lock:
             if self.closed:

@@ -80,6 +80,33 @@ def test_file_reads_keep_snapshot_continuation(tmp_path, inspect):
     assert inspect(path="app.py").message == "1: changed"
 
 
+def test_plain_pages_advance_across_blank_lines_on_the_same_snapshot(tmp_path, inspect):
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"\r\nfirst\r\n\r\n\r\n")
+    args = {"path": path.name, "line_numbers": False}
+    first = inspect(**args, limit=1)
+    assert first.message == ""
+    assert first.data["covered_range"] == {"start": 1, "end": 1}
+    assert first.data["next_offset"] == 2
+    path.write_text("overwritten")
+    args["snapshot_id"] = first.data["snapshot_id"]
+    middle = inspect(**args, offset=2, limit=2)
+    assert middle.message == "first\n"
+    assert middle.data["next_offset"] == 4
+    last = inspect(**args, offset=4)
+    assert last.message == "" and last.data["complete"]
+    assert last.data["covered_range"] == {"start": 4, "end": 4}
+    assert last.data["next_offset"] is None
+
+
+@pytest.mark.parametrize(("prefix", "next_offset"), [("word", 2), ("word\n", 3), ("", 2)])
+def test_plain_page_stops_before_a_byte_truncated_line(tmp_path, inspect, prefix, next_offset):
+    (tmp_path / "notes.txt").write_text(prefix + "\n" + "界" * 20_000 + "\nend")
+    page = inspect(path="notes.txt", line_numbers=False)
+    assert page.message == prefix
+    assert page.data["next_offset"] == next_offset
+
+
 @pytest.mark.parametrize("pattern", [None, "**/*.py"])
 def test_large_directory_continuation_never_returns_cache_placeholders(tmp_path, inspect, pattern):
     names = [f"module_{index:04}.py" for index in range(350)]

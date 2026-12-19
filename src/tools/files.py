@@ -6,7 +6,6 @@ import concurrent.futures
 import difflib
 import hashlib
 import os
-import threading
 from pathlib import Path
 from typing import Annotated, Callable
 
@@ -25,15 +24,9 @@ from penhin_code.tools.workspace import (
 
 
 USAGE_INSTRUCTIONS = (
-    "Workspace discovery excludes .venv, .git, __pycache__, credentials and internal state files. These exclusions are handled by read, not by writing shell exclusion lists.\n"
-    'Discover with read(path="."), filter filenames with pattern="**/*.py", or search contents with query="literal text". '
-    "Follow next_offset for complete listings and file reads; obtain a file snapshot_id before editing. "
-    "- Use edit(edits=[...], creates=[...]) to group related file changes into one diff. creates is only for new paths; existing files need exact replacements and current read snapshots. Use bash for command-line workflows and verification.\n"
-    "- For truncated results, read the output: reference using its next_offset. Outputs are retained locally, up to the stated storage limit.\n"
+    "Prefer read for discovery, search and file contents. Follow next_offset when needed.\n"
+    "Use edit with the current snapshot_id from read. Group related changes into one diff."
 )
-
-
-FILE_LOCK = threading.RLock()
 
 
 class Edit(ToolInput):
@@ -215,7 +208,9 @@ def run_read(
         if line_numbers:
             lines = [f"{i}: {line}" for i, line in enumerate(lines, start=offset)]
         bounded = bound_text("\n".join(lines))
-        returned_lines = len(bounded.text.splitlines())
+        # We join logical lines with one separator. Even a blank first or
+        # last line occupies a row, including just before the byte cutoff.
+        returned_lines = bounded.text.count("\n") + 1 if lines else 0
         end_offset = offset + returned_lines - 1
         next_offset = end_offset + 1 if end_offset < total_lines else None
         omitted_ranges = []
@@ -334,7 +329,7 @@ def run_edit(path: str | None = None, old: str | None = None, new: str | None = 
         return Result.failure("Provide edits or path/old/new", code="invalid_tool_input")
     try:
         file_path = safe_path(path)
-        with FILE_LOCK:
+        with current_workspace().writing():
             text = file_path.read_text(encoding="utf-8")
 
             count = text.count(old)
@@ -385,7 +380,7 @@ def run_edit_batch(edits: list[dict[str, str]], *, creates: list[dict[str, str]]
     if not edits and not creates:
         return Result.failure("Error: edits or creates are required", code="invalid_edit_batch")
     try:
-        with FILE_LOCK:
+        with current_workspace().writing():
             prepared = _prepare_changes(edits, creates)
             written: list[Path] = []
             try:

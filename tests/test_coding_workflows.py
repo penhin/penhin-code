@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import pytest
 
@@ -6,6 +7,61 @@ from penhin import Plugin, ToolResult, tool
 
 from penhin_code.agent.session import Session, open_session
 from tests.helpers import call, text
+
+
+@pytest.mark.parametrize("use_git", [True, False])
+def test_report_tracks_external_edits_at_each_pause(tmp_path, use_git):
+    from penhin_code.agent.report import CodingReport
+    from penhin_code.tools.workspace import Workspace, using_workspace
+
+    folder = tmp_path / "项目"
+    folder.mkdir()
+    note = folder / "a b.txt"
+    note.write_text("before")
+    stamp = note.stat()
+    if use_git:
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+        subprocess.run(["git", "add", "-f", "."], cwd=tmp_path, check=True)
+    with using_workspace(Workspace(tmp_path)):
+        report = CodingReport(tmp_path, "trial")
+        report.start()
+        assert report.finish("waiting")["changes"] == []
+        note.write_text("edited")
+        os.utime(note, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        (folder / ".env.local").write_text("ignored")
+        (folder / "new.txt").write_text("new")
+        (folder / "__pycache__").mkdir()
+        (folder / "__pycache__" / "file").touch()
+        changes = report.finish("waiting")["changes"]
+        assert [(item["path"], item["operation"]) for item in changes] == [
+            (str(note.relative_to(tmp_path)), "modified"),
+            (str((folder / "new.txt").relative_to(tmp_path)), "created"),
+        ]
+        note.write_text("before")
+        (folder / "new.txt").unlink()
+        assert report.finish("complete")["changes"] == []
+
+
+def test_report_rechecks_symlinked_directories_between_scans(tmp_path):
+    from penhin_code.agent.report import CodingReport
+    from penhin_code.tools.workspace import Workspace, using_workspace
+
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    folder = root / "sub"
+    folder.mkdir(parents=True)
+    (folder / "note").write_text("tracked")
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", "-f", "."], cwd=root, check=True)
+    with using_workspace(Workspace(root)):
+        report = CodingReport(root, "trial")
+        report.start()
+        folder.rename(outside)
+        folder.symlink_to(outside, target_is_directory=True)
+        (root / "link").symlink_to(outside / "note")
+        changes = report.finish("waiting")["changes"]
+        assert [(item["path"], item["operation"]) for item in changes] == [
+            (str((folder / "note").relative_to(root)), "deleted")
+        ]
 
 
 def test_edit_approval_has_diff_and_rejects_stale_snapshot(tmp_path, make_runner):

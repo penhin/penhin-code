@@ -10,6 +10,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
 from typing import Callable
+from weakref import WeakValueDictionary
+
+from penhin.cancellation import current_cancellation
 
 from penhin_code.result import Result
 from penhin_code.tools.outputs import OutputStore
@@ -63,6 +66,33 @@ class ToolResultCache:
         self.entries.clear()
 
 
+class _Writers:
+    """Keep edits and shells from different sessions out of each other's writes."""
+
+    def __init__(self):
+        self.lock = RLock()
+        self.owner: CommandManager | None = None
+
+    @contextmanager
+    def acquire(self, commands, cancellation):
+        while not self.lock.acquire(timeout=0.05):
+            if cancellation:
+                cancellation.check()
+        try:
+            if cancellation:
+                cancellation.check()
+            if self.owner and self.owner is not commands and self.owner.has_running_background():
+                raise RuntimeError("Another session has a running background command. Stop it before writing.")
+            self.owner = commands
+            yield
+        finally:
+            self.lock.release()
+
+
+_writers: WeakValueDictionary[Path, _Writers] = WeakValueDictionary()
+_writers_lock = RLock()
+
+
 @dataclass
 class Workspace:
     root: Path
@@ -76,6 +106,11 @@ class Workspace:
         self.root = self.root.resolve()
         self.outputs = OutputStore(self.root / ".penhin" / "outputs")
         self.processes = CommandManager(self.root, self.outputs)
+        with _writers_lock:
+            self._writes = _writers.setdefault(self.root, _Writers())
+
+    def writing(self, cancellation=None):
+        return self._writes.acquire(self.processes, cancellation or current_cancellation())
 
     def close(self) -> None:
         self.processes.close()
@@ -120,13 +155,17 @@ IGNORED_PATH_PARTS = [
 ]
 
 
+def is_ignored_name(name: str) -> bool:
+    return name in IGNORED_PATH_PARTS or name.startswith(".env.")
+
+
 def is_ignored_path(path: Path) -> bool:
     try:
         relative_parts = path.resolve().relative_to(workspace_root()).parts
     except ValueError:
         return True
 
-    return any(part in IGNORED_PATH_PARTS or part.startswith(".env.") for part in relative_parts)
+    return any(is_ignored_name(part) for part in relative_parts)
 
 
 def iter_workspace_files(root: Path):
