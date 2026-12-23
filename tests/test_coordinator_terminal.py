@@ -82,6 +82,33 @@ def test_user_can_review_and_approve_without_leaving_main_conversation(tmp_path,
     run_project(tmp_path, monkeypatch, primary, worker, scenario)
 
 
+def test_topic_lookup_and_archiving_in_the_main_terminal(tmp_path, monkeypatch):
+    def archive(_):
+        report, = json.loads(primary.requests[2].messages[-1]["content"].split("\n", 1)[1])
+        return call("archive_session", {"session_id": report["session"]}, "archive")
+
+    primary = Provider(
+        call("delegate", {"title": "Export", "task": "Check the format"}), text("Dispatched"),
+        text("Checked the result"), archive, text("Set aside"),
+    )
+    worker = Provider(call("recall_project", {"topic": "Data format"}), text("Export verified"))
+
+    async def scenario(terminal, pipe):
+        pipe.send_text("/memory --set Data format = UTF-8 without BOM\r")
+        await until(lambda: "[Data format]" in terminal.transcript.render())
+        assert not primary.requests
+        pipe.send_text("Check the export\r")
+        await until(lambda: "Checked the result" in terminal.transcript.render())
+        assert "without BOM" not in str(worker.requests[0].messages)
+        assert "without BOM" in str(worker.requests[1].messages)
+        pipe.send_text("The export is resolved, archive it\r")
+        await until(lambda: "Set aside" in terminal.transcript.render())
+        assert any("Export" in line and "Archived" in line for line in terminal.transcript.render().splitlines())
+        assert len(primary.requests) == 5 and len(worker.requests) == 2
+
+    run_project(tmp_path, monkeypatch, primary, worker, scenario)
+
+
 def test_dependent_work_shows_what_it_waits_for_and_reports_together(tmp_path, monkeypatch):
     from threading import Event
 

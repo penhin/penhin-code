@@ -62,12 +62,26 @@ def handle_memory_command(args, context=None):
     if context is None or not context.project:
         ui.print_error(tr("Project memory requires the interactive terminal.", "请在交互终端中使用项目记忆。"))
         return
-    if args == ["--clear"]:
-        context.project.clear_memory()
-    elif args:
-        context.project.remember(" ".join(args))
-    notes = context.project.settings.notes
-    ui.print_info("\n".join(f"- {note}" for note in notes) or tr("No project notes.", "暂无项目记忆。"))
+    state = context.project.state
+    try:
+        if args == ["--clear"]:
+            state.clear_memory()
+        elif args[:1] == ["--set"]:
+            topic, _, note = " ".join(args[1:]).partition("=")
+            if not topic.strip() or not note.strip():
+                raise ValueError(tr("Usage: /memory --set TOPIC = NOTE", "用法：/memory --set 主题 = 内容"))
+            state.remember(note, topic=topic)
+        elif args[:1] == ["--forget"]:
+            state.forget(" ".join(args[1:]))
+        elif args:
+            state.remember(" ".join(args))
+        settings = state.settings
+    except (ValueError, OSError) as error:
+        ui.print_error(str(error))
+        return
+    lines = [f"- {note}" for note in settings.notes]
+    lines.extend(f"- [{title}] {note}" for title, note in settings.topics.items())
+    ui.print_info("\n".join(lines) or tr("No project notes.", "暂无项目记忆。"))
 
 
 def handle_permission_command(args: list[str], context: Session | None = None):
@@ -232,7 +246,7 @@ class CommandRouter:
     ):
         registered = commands if commands is not None else (
             CommandSpec("/mode", "Switch between Solo and Coordinator", handle_mode_command, "切换 Solo 和 Coordinator 模式"),
-            CommandSpec("/memory", "Show or add notes for Coordinator and workers", handle_memory_command, "查看或增加 Coordinator 与子 Agent 共享的项目记忆"),
+            CommandSpec("/memory", "Project notes and decisions (--set, --forget, --clear)", handle_memory_command, "项目约定与决策（--set、--forget、--clear）"),
             CommandSpec("/permission", "Show or set permission mode", handle_permission_command, "查看或设置权限模式"),
             CommandSpec("/help", "Show local commands", self._help, "查看本地命令"),
             CommandSpec("/status", "Show session, runtime and context status", providers.handle_status_command, description_zh="查看会话、运行和上下文状态"),

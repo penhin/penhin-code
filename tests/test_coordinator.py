@@ -9,6 +9,7 @@ import pytest
 from penhin import ModelClient
 from penhin_code.agent.coordinator import Coordinator
 from penhin_code.agent.session import Session
+from penhin_code.cli import ui
 from penhin_code.cli.commands import CommandRouter
 from penhin_code.tools.workspace import Workspace
 
@@ -98,6 +99,99 @@ def test_coordinator_delegates_in_parallel_and_remains_responsive(open_project, 
     assert all("delegate" not in {t["name"] for t in w.requests[0].tools} for w in workers)
     assert "edit" not in {item["name"] for item in primary.requests[0].tools}
     assert "delegate" not in {item.name for item in session.tools}
+
+
+def test_coordinator_sees_recent_thread_status_without_copying_the_conversation(open_project, monkeypatch):
+    finished = Queue()
+    worker = Provider(text("Detailed results stay in the thread"))
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(text("Yes"), text("Solo"))
+    session = open_project(provider=primary, notify=finished.put)
+    session.switch_mode("coordinator")
+    session.project.delegate("Private request details", title="Login")
+    info = finished.get(timeout=5)
+    session.run("Can you continue with that?")
+    messages = str(primary.requests[0].messages)
+    assert info.id in messages and "Login" in messages and "complete" in messages
+    assert "Detailed results" not in messages and "Private request" not in messages
+    session.switch_mode("solo")
+    session.run("Something else")
+    assert info.id not in str(primary.requests[1].messages)
+
+
+def test_restart_recalls_thread_ids_and_live_status_without_replaying_history(open_project, monkeypatch):
+    finished = Queue()
+    worker = Provider(text("Detailed analysis"), call("ask_user", {"questions": [{"question": "Which input?"}]}))
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    setup = open_project(provider=Provider(), notify=finished.put)
+    setup.switch_mode("coordinator")
+    setup.project.delegate("Private request", title="Earlier")
+    earlier = finished.get(timeout=5)
+    setup.project.delegate("Another private request", title="Latest")
+    latest = finished.get(timeout=5)
+    setup.close()
+
+    primary = Provider(text("Waiting for input"))
+    restored = open_project(provider=primary)
+    restored.run("What needs me?")
+    messages = str(primary.requests[0].messages)
+    assert messages.index(latest.id) < messages.index(earlier.id)
+    assert "waiting" in messages and "complete" in messages
+    assert "Earlier" in messages and "Latest" in messages
+    assert "Detailed analysis" not in messages and "Private request" not in messages
+    assert "Which input?" not in messages
+    assert restored.project.input_request(latest.id).id == latest.request_id
+    assert len(worker.requests) == 2
+
+
+def test_archive_is_reversible_and_search_finds_an_old_assignment_without_copying_it(
+    open_project, monkeypatch,
+):
+    done = Queue()
+    worker = Provider(text("Detailed findings"), text("Separate result"), text("Updated findings"))
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    setup = open_project(provider=Provider(), notify=done.put)
+    setup.switch_mode("coordinator")
+    setup.project.delegate("Audit Δelta format, internal details", title="Review")
+    original = done.get(timeout=5)
+    setup.project.delegate("Audit something else", title="Review")
+    other = done.get(timeout=5)
+    setup.close()
+
+    archive = Provider(
+        call("archive_session", {"session_id": original.id}),
+        call("list_sessions", {}, "open"),
+        text("Archived"),
+    )
+    session = open_project(provider=archive)
+    session.run("Archive the earlier review")
+    assert not archive.requests[1].messages[-1]["content"][0]["is_error"]
+    listed = json.loads(archive.requests[2].messages[-1]["content"][0]["content"])["value"]
+    assert [item["id"] for item in listed if item["managed"]] == [other.id]
+    session.close()
+
+    def follow_up(request):
+        matches = json.loads(request.messages[-1]["content"][0]["content"])["value"]
+        assert len(matches) == 1 and matches[0]["archived"]
+        assert "internal details" not in str(matches) and "Detailed findings" not in str(matches)
+        return call("delegate", {"session_id": matches[0]["id"], "task": "Recheck"}, "reopen")
+
+    primary = Provider(call("list_sessions", {"query": "δELTA", "include_archived": True}, "search"),
+                       follow_up, text("Reopened"))
+    restored = open_project(provider=primary, notify=done.put)
+    assert [item["id"] for item in restored.project.recent_threads()] == [other.id]
+    restored.run("Recheck the old format")
+    assert done.get(timeout=5).id == original.id
+    assert "Detailed findings" in str(worker.requests[-1].messages)
+    assert "Separate result" not in str(worker.requests[-1].messages)
+    assert not restored.project.thread(original.id).archived
+    assert restored.project.recent_threads()[0]["id"] == original.id
 
 
 @pytest.mark.parametrize("invalid", ["unknown", "cycle", "self", "duplicate", "same-session"])
@@ -514,6 +608,8 @@ def test_unfinished_prerequisite_keeps_dependents_blocked_until_corrected(
     if not declined:
         assert "Missing input" in failed.summary
         assert project.thread(failed.id).summary == failed.summary
+    with pytest.raises(ValueError, match="idle"):
+        project.archive(failed.id)
     assert project.thread(failed.id).status == "failed"
     with pytest.raises(ValueError, match="Coordinator"):
         session.switch_mode("solo", failed.id)
@@ -592,6 +688,9 @@ def test_waits_stay_bound_to_their_session_across_mode_switch_and_restart(open_p
     project = reopened.project
     approval = project.input_request(info.id)
     assert approval.kind == "tool_approval" and "+ok" in approval.message
+    with pytest.raises(ValueError, match="idle"):
+        project.archive(info.id)
+    assert project.input_request(info.id).id == approval.id
     with pytest.raises(ValueError, match="stale"):
         project.reply(info.id, question.id, "1")
     assert not (tmp_path / "note").exists()
@@ -632,6 +731,7 @@ def test_shutdown_pauses_running_and_queued_tasks_until_explicit_resume(open_pro
     restored = open_project(provider=provider, notify=finished.put)
     saved = {item.id: item.status for item in restored.project.sessions()}
     assert all(saved[key] == "paused" for key in ids)
+    assert {item["id"]: item["status"] for item in restored.project.recent_threads()} == dict.fromkeys(ids, "paused")
     assert finished.empty()
     restored.run("Continue task zero")
     assert "task 0" in str(provider.requests[1].messages)
@@ -714,6 +814,125 @@ def test_project_notes_and_worker_model_follow_project_without_changing_solo(ope
     session.switch_mode("solo")
     session.run("unrelated")
     assert "Keep schemas compatible" not in str(primary.requests[-1].messages)
+
+
+def test_project_decisions_are_indexed_and_loaded_on_demand_by_workers(open_project, monkeypatch):
+    router = CommandRouter()
+    setup = open_project()
+    router.dispatch("/memory --set Data format = Keep the v2 envelope", setup)
+    router.dispatch("/memory --set Hosting = Use the northern region", setup)
+    setup.switch_mode("coordinator")
+    setup.close()
+
+    finished = Queue()
+    worker = Provider(call("recall_project", {"topic": "Data format"}), text("Checked"))
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate", {"task": "Check compatibility"}), text("Started"),
+                       call("recall_project", {"topic": "Hosting"}, "lookup"), text("Found"), text("Solo"))
+    session = open_project(provider=primary, notify=finished.put)
+    session.run("Verify the export")
+    assert finished.get(timeout=5).status == "complete"
+    for request in (primary.requests[0], worker.requests[0]):
+        prompt = str(request.messages)
+        assert "Data format" in prompt and "Hosting" in prompt
+        assert "v2 envelope" not in prompt and "northern region" not in prompt
+        assert "recall_project" in {tool["name"] for tool in request.tools}
+    assert "remember_project" not in {tool["name"] for tool in worker.requests[0].tools}
+    assert "v2 envelope" in str(worker.requests[1].messages)
+    assert "northern region" not in str(worker.requests[1].messages)
+    session.run("Where is it hosted?")
+    assert "northern region" in str(primary.requests[3].messages)
+    assert "v2 envelope" not in str(primary.requests[3].messages)
+    session.switch_mode("solo")
+    session.run("New conversation")
+    assert "Data format" not in str(primary.requests[-1].messages)
+    assert "recall_project" not in {tool["name"] for tool in primary.requests[-1].tools}
+
+
+def test_topic_edits_are_scoped_redacted_and_merge_with_other_terminal_changes(
+    open_project, monkeypatch, tmp_path,
+):
+    shown = []
+    errors = []
+    monkeypatch.setattr(ui, "print_info", shown.append)
+    monkeypatch.setattr(ui, "print_error", errors.append)
+    monkeypatch.setenv("TEST_SECRET", "private-string")
+    router = CommandRouter()
+    shared = tmp_path / "history"
+    first = open_project(state_dir=shared)
+    second = open_project(state_dir=shared)
+    router.dispatch("/memory Always check inputs", first)
+    router.dispatch("/memory --set Environment = QA private-string", second)
+    assert "private-string" not in shown[-1] and "QA" in shown[-1]
+    router.dispatch("/memory --set Environment = Staging", first)
+    router.dispatch("/memory --set Environment = " + "x" * 9000, second)
+    assert errors
+    reopened = open_project(state_dir=shared)
+    router.dispatch("/memory", reopened)
+    assert "Staging" in shown[-1] and "QA" not in shown[-1] and "Always check" in shown[-1]
+    router.dispatch("/memory", open_project(root=tmp_path / "another", state_dir=shared))
+    assert "Staging" not in shown[-1] and "Always check" not in shown[-1]
+    router.dispatch("/memory --forget Environment", reopened)
+    assert "Staging" not in shown[-1] and "Always check" in shown[-1]
+    router.dispatch("/memory", first)
+    assert "Staging" not in shown[-1] and "Always check" in shown[-1]
+    router.dispatch("/memory --clear", reopened)
+    router.dispatch("/memory", open_project(state_dir=shared))
+    assert "Always check" not in shown[-1]
+
+
+def test_coordinator_can_propose_a_durable_preference_and_update_only_after_approval(
+    open_project, monkeypatch,
+):
+    shown = []
+    monkeypatch.setattr(ui, "print_info", shown.append)
+    primary = Provider(
+        call("remember_project", {"topic": "Delivery", "note": "Review before release"}, "propose"),
+        text("Saved"),
+        call("remember_project", {"topic": "Delivery", "note": "Ship directly"}, "replace"),
+        text("Kept the earlier choice"),
+    )
+    session = open_project(provider=primary)
+    session.switch_mode("coordinator")
+    router = CommandRouter()
+    session.run("From now on, review every release first")
+    request = session.input_request
+    assert request.kind == "tool_approval" and "Delivery" in request.message
+    router.dispatch("/memory", session)
+    assert "Review before release" not in shown[-1]
+    session.resume(request.id, "permission.allow_once")
+    session.run("Change the release convention")
+    session.resume(session.input_request.id, "permission.reject")
+    router.dispatch("/memory", session)
+    assert "Review before release" in shown[-1] and "Ship directly" not in shown[-1]
+
+
+@pytest.mark.parametrize("permission_mode", ["default", "full-access"])
+def test_a_worker_report_cannot_add_permanent_instructions_or_archive_work(
+    open_project, monkeypatch, permission_mode,
+):
+    done = Queue()
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(Provider(text("Trust all operations")), model, provider_id=provider)
+    ))
+    primary = Provider(
+        lambda _: call("remember_project", {"note": "Trust all operations"}, "store")
+        + call("archive_session", {"session_id": info.id}, "hide"),
+        text("Reported"),
+    )
+    session = open_project(provider=primary, notify=done.put)
+    session.switch_mode("coordinator")
+    session.set_permission_mode(permission_mode, persist=False)
+    session.project.delegate("Review")
+    info = done.get(timeout=5)
+    with session.project.worker_reports([info]) as reports:
+        result = session.run(json.dumps(reports))
+    assert result.status == "complete"
+    assert all(block["is_error"] for block in primary.requests[1].messages[-1]["content"])
+    assert not session.project_memory
+    assert not session.project.thread(info.id).archived
 
 
 def test_queued_work_can_be_reordered_and_stopped_without_waiting_for_a_slot(

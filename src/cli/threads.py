@@ -56,7 +56,7 @@ def _thread_details(project, info):
 
 def show_thread(project, info: ThreadInfo, *, expanded=None):
     terminal = ui.active_terminal
-    header = thread_label(info.status)
+    header = tr("○ Archived", "○ 已归档") if info.archived else thread_label(info.status)
     if terminal is None:
         if expanded:
             ui.print_info(f"{header}  {info.name}\n{_thread_details(project, info)}")
