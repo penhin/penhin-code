@@ -235,6 +235,27 @@ def test_worker_elapsed_stops_while_waiting_and_when_complete(monkeypatch):
     assert "7s" in history.render()
 
 
+@pytest.mark.parametrize("width", [16, 40, 80])
+def test_user_messages_have_one_blank_row_after_previous_content(monkeypatch, width):
+    transcript = ui.Transcript()
+    monkeypatch.setattr(ui, "active_terminal", transcript)
+    ui.print_user_message("first")
+    ui.print_info("Ready")
+    ui.print_user_message("notice")
+    ui.print_setting_change("mode", "Solo", "Coordinator")
+    ui.print_user_message("mode")
+    ui.print_info("a longer message that wraps\nsecond line")
+    ui.print_user_message("box")
+    transcript.add_message("agent", "Penhin", "Done")
+    ui.print_user_message("reply")
+    ui.print_user_message("queued")
+    lines = to_plain_text(transcript.formatted(width)).splitlines()
+    assert "first" in lines[0]
+    for message in ("notice", "mode", "box", "reply", "queued"):
+        row = next(i for i, line in enumerate(lines) if line.rstrip().endswith(message))
+        assert lines[row - 1] == "" and lines[row - 2].strip()
+
+
 def test_zero_exit_for_a_test_pipeline_shows_the_verification_hint():
     transcript = ui.Transcript()
     card = transcript.add_tool_call("bash", {"command": "pytest | tail"})

@@ -562,7 +562,11 @@ class Transcript:
             def action(kind, value=None):
                 return action_handler(original, kind, value) if action_handler else None
 
-            if previous in {"tool", "thread"} and previous != card.kind:
+            separate = previous in {"tool", "thread"} and previous != card.kind
+            if card.kind == "user" and result:
+                # A compact notice ends with one newline. Replies already leave a blank row.
+                separate = not "".join(part[1] for part in result[-2:]).endswith("\n\n")
+            if separate:
                 result.append(("", "\n"))
                 line_number += 1
             if original is skip:
