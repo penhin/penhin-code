@@ -8,6 +8,7 @@ account configuration is changed. Human UX review accompanies the checks.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import csv
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timedelta
@@ -48,9 +49,9 @@ def snapshot(workspace):
             continue
         if path.is_symlink():
             # Detect a link created during a read-only task without reading its target.
-            files[str(relative)] = "link:" + hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()
+            files[relative.as_posix()] = "link:" + hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()
         elif path.is_file():
-            files[str(relative)] = hashlib.sha256(path.read_bytes()).hexdigest()
+            files[relative.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     return files
 
 
@@ -311,14 +312,29 @@ def run(root, name, mode, *, resume=False, gates=False, message=None):
 def metrics(record):
     interruptions = record.get("interruptions", [])
     approvals = [item for item in interruptions if item["request"]["kind"] == "tool_approval"]
+    reasons = Counter()
+    for turn in record.get("turns", []):
+        reasons.update(turn.get("report", {}).get("approval_reasons", {}))
+    if reasons.total() == len(approvals):
+        bash_approvals = sum(n for reason, n in reasons.items() if reason.startswith("bash."))
+    else:
+        # Historical trials only recorded rendered approval messages.
+        if reasons.total() < len(approvals):
+            reasons["unknown"] = len(approvals) - reasons.total()
+        bash_approvals = sum(
+            bool(re.search(r'"tool"\s*:\s*"bash"', item["request"].get("message", "")))
+            for item in approvals
+        )
     finished = [event for event in record.get("events", []) if event["kind"] == "tool_finished"]
     # Diagnostic counts only. A command can contain the expected pre-fix
     # failure, or additional commands after the test process exits.
     pytest_command = (
         r"(?:^|&&|[;\n])\s*(?:\w+=\S+\s+)*(?:timeout\s+\d+\s+)?"
-        r"(?:\S*python[.\d]*\s+-m\s+)?pytest\b"
+        r"(?:(?:uv|poetry)\s+run\s+)?"
+        r"(?:(?:\S*[/\\])?(?:python[.\d]*|py)(?:\.exe)?\s+-m\s+)?"
+        r"(?:\S*[/\\])?py\.?test(?:\.exe)?(?=[\s;&|]|$)"
     )
-    tests = pipelines = exits = zero_with_failures = 0
+    tests = pipelines = exits = zero_with_failures = tail_lines = unverified = 0
     for event in finished:
         call = event["call"]
         if call["tool_name"] != "bash":
@@ -327,11 +343,18 @@ def metrics(record):
         if not isinstance(command, str) or not re.search(pytest_command, command):
             continue
         tests += 1
-        detail = event.get("detail") or {}
+        tail_lines += "tail_lines" in call["tool_input"]
+        detail = event.get("detail")
+        if not isinstance(detail, dict):
+            detail = {}
         code = (detail.get("data") or {}).get("returncode")
         exits += code is not None
-        if re.search(pytest_command + r"[^;|\n]*\|(?!\|)", command):
+        pipeline = detail.get("meta", {}).get("test_pipeline")
+        if pipeline is None:
+            pipeline = re.search(pytest_command + r"[^;|\n]*\|(?!\|)", command)
+        if pipeline:
             pipelines += 1
+            unverified += code == 0
             if code == 0 and re.search(r"\b[1-9]\d* failed\b", detail.get("message", "")):
                 zero_with_failures += 1
     return {
@@ -345,14 +368,14 @@ def metrics(record):
         "tool_failures": sum(not event["ok"] for event in finished),
         "pytest_commands": tests,
         "pytest_commands_with_exit": exits,
+        "pytest_tail_lines": tail_lines,
+        "pytest_unverified_exits": unverified,
         "pytest_pipelines": pipelines,
         "pipelines_zero_with_failures": zero_with_failures,
         "interruptions": len(interruptions),
         "tool_approvals": len(approvals),
-        "bash_approvals": sum(
-            bool(re.search(r'"tool"\s*:\s*"bash"', item["request"].get("message", "")))
-            for item in approvals
-        ),
+        "bash_approvals": bash_approvals,
+        "approval_reasons": dict(reasons),
         "rejected": sum(item.get("answer") == "4" for item in approvals),
     }
 

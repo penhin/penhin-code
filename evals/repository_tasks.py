@@ -65,6 +65,15 @@ def init_snapshot(base):
     (base / ".git/info/exclude").write_text(".penhin/\n__pycache__/\n.pytest_cache/\n")
 
 
+def link_sources(directory: Path, target: Path):
+    # Windows needs native separators in the symlink target. A broken link
+    # silently falls back to an installed penhin_code during pytest collection.
+    package = directory / "penhin_code"
+    package.symlink_to(target, target_is_directory=True)
+    if not package.samefile(directory / target) or not (package / "__init__.py").is_file():
+        raise RuntimeError(f"Trial package does not point to its source tree: {package}")
+
+
 def prepare(root: Path, repeats: int):
     if repeats < 1 or (root.exists() and any(root.iterdir())):
         raise ValueError("Use a new, empty directory and a positive repeat count")
@@ -88,11 +97,11 @@ def prepare(root: Path, repeats: int):
             shutil.copytree(base, workspace)
             # Test subprocesses import the trial sources, even with a strict
             # editable host installed in the interpreter running the agent.
-            (directory / "penhin_code").symlink_to("workspace/src", target_is_directory=True)
+            link_sources(directory, Path("workspace") / "src")
             cases[key] = {"title": name, "prompt": task.prompt + REQUEST, "before": before,
                           "revision": REVISION, "trial": index}
     (root / "before").mkdir()
-    (root / "before/penhin_code").symlink_to("../original/src", target_is_directory=True)
+    link_sources(root / "before", Path("..") / "original" / "src")
     probe.dump(root / "cases.json", cases)
 
 

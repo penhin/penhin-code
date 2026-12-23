@@ -42,6 +42,8 @@ python -m evals.repository_tasks grade --root "$root"
 - 带 `--gates` 的单次运行有 600 秒时限，包含审批等待。未带该参数时有 180 秒时限。暂停后使用 `resume` 会单独计时。
 - 查看 `grades.json` 和各任务的 `result.json`、`events.jsonl`、`transcript.json`。报告分开统计审批、工具失败、主模型用量及扣除审批等待后的用时。`pytest_commands` 统计包含 pytest 的 Bash 调用，`pytest_commands_with_exit` 仅计其中拿到退出码的调用。独立摘要和自动复核可能未计入用量。文本题的关键词检查需要人工复核。
 
+评分中的 `approval_reasons` 汇总各轮实际请求审批的原因。旧记录中无法还原的原因归入 `unknown`。`pytest_tail_lines` 统计显式使用行数限制的 pytest 调用。`pytest_unverified_exits` 统计返回 0 的 pytest 管道，其中输出还明确包含失败数的次数见 `pipelines_zero_with_failures`。这些数字包括修复前主动复现的失败，任务是否通过仍由独立验收判定。
+
 ## 离线性能检查
 
 运行 `python -m evals.benchmark_report` 可在临时 Git 仓库下测量 `CodingReport.finish("waiting")`。两组分别有 1,000 和 10,000 个 1 KiB 文件，每个目录 100 个文件。预热一次，连续测量五次，输出各次耗时与中位数。对照时使用同一台机器和相同解释器。

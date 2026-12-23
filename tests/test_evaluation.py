@@ -131,6 +131,69 @@ def test_trace_separates_pytest_failures_from_pipeline_exit_codes():
     assert sample["tool_failures"] == 3
     assert sample["tool_approvals"] == sample["bash_approvals"] == sample["rejected"] == 1
     assert sample["interruptions"] == 2
+    assert sample["approval_reasons"] == {"unknown": 1}
+
+
+def test_metrics_use_persisted_approval_reasons_and_shell_evidence():
+    def event(args, pipeline):
+        return {
+            "kind": "tool_finished", "ok": not pipeline,
+            "call": {"tool_name": "bash", "tool_input": args},
+            "detail": {"data": {"returncode": 0}, "meta": {"test_pipeline": pipeline}},
+        }
+
+    sample = probe.metrics({
+        "status": "complete",
+        "events": [
+            event({"command": "python -m pytest -q", "tail_lines": 20}, False),
+            event({"command": "pytest -k 'a | b'"}, False),
+            event({"command": "pytest | tail -2"}, True),
+            event({"command": ".venv/Scripts/python.exe -m pytest", "tail_lines": 2}, False),
+            event({"command": "uv run pytest | tail"}, True),
+        ],
+        "turns": [
+            {"report": {"approval_reasons": {"bash.compound_or_unsupported": 1, "edit": 1}}},
+            {"report": {"approval_reasons": {"edit": 1}}},
+        ],
+        "interruptions": [{"request": {"kind": "tool_approval"}}] * 3,
+    })
+    assert sample["approval_reasons"] == {"bash.compound_or_unsupported": 1, "edit": 2}
+    assert sample["bash_approvals"] == 1
+    assert sample["pytest_tail_lines"] == 2
+    assert sample["pytest_pipelines"] == sample["pytest_unverified_exits"] == 2
+    assert sample["pytest_commands_with_exit"] == 5
+
+
+def test_prepared_trial_uses_its_own_code_and_portable_change_paths(tmp_path, monkeypatch):
+    from evals import repository_tasks as repo
+
+    project = tmp_path / "project"
+    (project / "src").mkdir(parents=True)
+    (project / "tests").mkdir()
+    for path in ("AGENTS.md", "README.md", "CONTEXT.md", "pyproject.toml"):
+        (project / path).write_text("")
+    (project / "src/__init__.py").write_text("value = 1")
+    (project / "tests/test_revision.py").write_text(
+        "import penhin_code\ndef test_value(): assert penhin_code.value == 2"
+    )
+    repo.init_snapshot(project)
+    monkeypatch.setattr(probe, "PROJECT", project)
+    monkeypatch.setattr(repo, "REVISION", "HEAD")
+    root = tmp_path / "cases"
+    try:
+        repo.prepare(root, 1)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows requires permission to create directory symlinks")
+        raise
+    trial = root / "bounds-1"
+    workspace = trial / "workspace"
+    before = probe.snapshot(workspace)
+    (workspace / "src/__init__.py").write_text("value = 2")
+    assert probe.changed(before, probe.snapshot(workspace)) == ["src/__init__.py"]
+    for imports, expected in ((trial, 0), (root / "before", 1)):
+        result = repo.pytest_run(workspace, imports, ["tests/test_revision.py"])
+        assert result["exit"] == expected, result
 
 
 def test_submitted_tests_run_against_the_selected_sources(tmp_path):
