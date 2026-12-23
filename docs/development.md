@@ -134,7 +134,7 @@ Penhin Code 通过 Penhin 0.1.2 的 `Agent(project_history=...)` 统一排除隐
 | 模块 | 职责 |
 | --- | --- |
 | `penhin` 依赖 | Agent 执行、原生工具校验、会话存储、恢复、压缩、Provider、认证、插件运行 |
-| `cli/` | `main.py` 管理输入队列、执行事件展示和交互续跑，`ui.py` 管理展示、界面语言、配色、状态栏、草稿及录音交互。`audio.py` 隔离设备采集，`modules.py` 负责模块管理对话，`outputs.py` 负责报告展示 |
+| `cli/` | `main.py` 管理输入队列、执行事件展示和交互续跑，`ui.py` 管理展示、界面语言、配色、状态栏、草稿及录音交互。`reply.py` 负责回复排版和文件跳转，`tool_preview.py` 提取工具卡片所需的预览信息。`audio.py` 隔离设备采集，`modules.py` 负责模块管理对话，`outputs.py` 负责报告展示 |
 | `cli/commands.py` | 命令声明、注册、补全，以及偏好设置和会话操作的小处理器。复杂登录与模型选择流程在 `cli/providers.py` |
 | `agent/` | `session.py` 统一执行、规划、澄清、模型与历史切换及资源关闭，`context.py` 构建模型请求并管理历史压缩 |
 | `agent/coordinator.py`、`agent/tasks.py`、`cli/threads.py` | 分别负责会话调度、任务依赖与定向消息、主对话中的进度和决定 |

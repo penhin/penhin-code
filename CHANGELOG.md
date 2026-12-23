@@ -8,6 +8,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Added
 
+- Render Markdown replies, expandable code blocks, workspace file links, task details and tool summaries in the terminal. Keep the reading position stable during streaming.
+- Show checkpoint and prompt counts with `/chat history`. Use `/chat history all` to list revisions.
+- Search multiple literals with one read, resume matching snapshots across restarts and reuse snapshot IDs returned by edits. File reads default to 200 lines.
 - Limit the lines returned per Bash stream with `tail_lines`, keeping live output, saved logs and the original shell exit code. Flag recognized test pipelines whose exit code cannot verify the test result.
 - Count new approval requests by reason in task reports and evaluation results.
 
@@ -15,7 +18,7 @@ All notable changes to this project will be documented in this file. The format 
 
 - Show five common actions on `/`. Type a name to find more commands and skills, or use `/help` for the command list. Use `/module` in chat. Plain `module` is now a message.
 - Move language and tool permissions to `/settings` alongside terminal color preferences. Keep `/logout` separate. Manage conversation names, branches, history and compaction from `/chat`.
-- Shorten `/status` and `--sessions` output. Fit the status line to the terminal width and keep tool permissions visible when model names are long.
+- Shorten `/status` and `--sessions` output. Keep mode and model on the first status row and permissions and context usage on the second. Switch modes with Ctrl+T or permissions with Shift+Tab without submitting the draft.
 - Keep four built-in coding tools. Shell commands run in the foreground and record their result once. Use a script for one-off service checks or an external manager for services that span calls.
 - Prefer Bash with a fallback to sh on Unix or cmd.exe on Windows. Set `shell_path` in `~/.penhin/config.json` to override discovery. The model sees the shell name, and pending approvals are bound to its path.
 
@@ -25,6 +28,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Fixed
 
+- Leave a blank line before each new user message, including after short system notices.
 - Allow `/login` after an OAuth refresh failure at startup.
 - Preserve LF and CRLF when editing files across operating systems. Match multi-line edits to the line endings of the original file.
 - Preserve non-ASCII Git paths in change reports and default Python subprocess streams to UTF-8.
