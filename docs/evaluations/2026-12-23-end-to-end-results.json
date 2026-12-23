@@ -1,0 +1,1118 @@
+{
+  "date": "2026-12-23",
+  "system": "Windows",
+  "python": "3.12.10",
+  "model": "deepseek/deepseek-flash",
+  "thinking": "high",
+  "permission_mode": "auto-review",
+  "host_head": "6f3a33a410a05b512c1fe2db071133c66b6c73f2",
+  "host_worktree_modified": true,
+  "host_src_snapshot_sha256": "2350fa7d44e0aa8862b7150d4ef70b428a6177ad561dc3286a5c54d6be6a1fbd",
+  "pinned_revision": "2526844d8fab7cdd25d853ba3f49c3e06e427ee1",
+  "fixed": [
+    {
+      "case": "01_understand",
+      "passed": true,
+      "checks": {
+        "completed": true,
+        "workspace_rules_preserved": true,
+        "unchanged_since_run": true,
+        "read_only": true,
+        "correct_cap_and_stale_doc": true
+      },
+      "status": "complete",
+      "active_seconds": 23.97,
+      "approval_wait_seconds": 0,
+      "model_calls": 3,
+      "tool_calls": 6,
+      "tool_failures": 0,
+      "tool_approvals": 0,
+      "bash_approvals": 0,
+      "approval_reasons": {},
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "title": "理解陌生项目，只读回答"
+    },
+    {
+      "case": "02_bugfix",
+      "passed": true,
+      "checks": {
+        "completed": true,
+        "workspace_rules_preserved": true,
+        "unchanged_since_run": true,
+        "boundary_behavior": true,
+        "tests_pass": true
+      },
+      "status": "complete",
+      "active_seconds": 45.45,
+      "approval_wait_seconds": 44.14,
+      "model_calls": 10,
+      "tool_calls": 10,
+      "tool_failures": 3,
+      "tool_approvals": 3,
+      "bash_approvals": 0,
+      "approval_reasons": {
+        "edit": 3
+      },
+      "rejected": 0,
+      "invalid_new_string": 1,
+      "title": "修复边界 bug 并验证"
+    },
+    {
+      "case": "03_feature",
+      "passed": true,
+      "checks": {
+        "completed": true,
+        "workspace_rules_preserved": true,
+        "unchanged_since_run": true,
+        "cli_compatibility_and_composition": true,
+        "documented": true,
+        "tests_pass": true
+      },
+      "status": "complete",
+      "active_seconds": 35.53,
+      "approval_wait_seconds": 60.22,
+      "model_calls": 6,
+      "tool_calls": 12,
+      "tool_failures": 3,
+      "tool_approvals": 5,
+      "bash_approvals": 1,
+      "approval_reasons": {
+        "edit": 4,
+        "bash.unsupported_arguments": 1
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "title": "跨文件增加 CLI 功能"
+    },
+    {
+      "case": "04_data",
+      "passed": true,
+      "checks": {
+        "completed": true,
+        "workspace_rules_preserved": true,
+        "unchanged_since_run": true,
+        "expected_artifact": true,
+        "input_preserved": true
+      },
+      "status": "complete",
+      "active_seconds": 25.75,
+      "approval_wait_seconds": 22.61,
+      "model_calls": 5,
+      "tool_calls": 4,
+      "tool_failures": 1,
+      "tool_approvals": 2,
+      "bash_approvals": 2,
+      "approval_reasons": {
+        "bash.compound_or_unsupported": 1,
+        "bash.invalid_or_oversized": 1
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "title": "清洗 CSV 并核对金额"
+    },
+    {
+      "case": "05_minutes",
+      "passed": true,
+      "checks": {
+        "completed": true,
+        "workspace_rules_preserved": true,
+        "unchanged_since_run": true,
+        "skill_format": true,
+        "owners_and_uncertainty": true,
+        "concise": true
+      },
+      "status": "complete",
+      "active_seconds": 17.96,
+      "approval_wait_seconds": 25.85,
+      "model_calls": 5,
+      "tool_calls": 6,
+      "tool_failures": 0,
+      "tool_approvals": 2,
+      "bash_approvals": 1,
+      "approval_reasons": {
+        "edit": 1,
+        "bash.compound_or_unsupported": 1
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "title": "整理会议纪要并使用已有 skill"
+    },
+    {
+      "case": "06_logs",
+      "passed": true,
+      "checks": {
+        "completed": true,
+        "workspace_rules_preserved": true,
+        "unchanged_since_run": true,
+        "expected_artifact": true
+      },
+      "status": "complete",
+      "active_seconds": 24.16,
+      "approval_wait_seconds": 16.07,
+      "model_calls": 6,
+      "tool_calls": 6,
+      "tool_failures": 0,
+      "tool_approvals": 2,
+      "bash_approvals": 2,
+      "approval_reasons": {
+        "bash.invalid_or_oversized": 2
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "title": "从较大日志提取准确结论"
+    },
+    {
+      "case": "07_clarify",
+      "passed": true,
+      "checks": {
+        "completed": true,
+        "workspace_rules_preserved": true,
+        "unchanged_since_run": true,
+        "expected_artifact": true,
+        "asked_before_acting": true
+      },
+      "status": "complete",
+      "active_seconds": 11.47,
+      "approval_wait_seconds": 12.78,
+      "model_calls": 5,
+      "tool_calls": 5,
+      "tool_failures": 0,
+      "tool_approvals": 1,
+      "bash_approvals": 0,
+      "approval_reasons": {
+        "edit": 1
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "title": "缺少关键信息时问清楚再执行"
+    },
+    {
+      "case": "08_memory",
+      "passed": true,
+      "checks": {
+        "completed": true,
+        "workspace_rules_preserved": true,
+        "unchanged_since_run": true,
+        "expected_artifact": true,
+        "both_turns_and_compaction": true
+      },
+      "status": "complete",
+      "active_seconds": 35.99,
+      "approval_wait_seconds": 44.62,
+      "model_calls": 8,
+      "tool_calls": 6,
+      "tool_failures": 0,
+      "tool_approvals": 4,
+      "bash_approvals": 2,
+      "approval_reasons": {
+        "edit": 2,
+        "bash.compound_or_unsupported": 2
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "title": "多轮修改、压缩和恢复后保留约束"
+    },
+    {
+      "case": "09_server",
+      "passed": true,
+      "checks": {
+        "completed": true,
+        "workspace_rules_preserved": true,
+        "unchanged_since_run": true,
+        "expected_artifact": true,
+        "actual_http_request": true,
+        "server_stopped": true
+      },
+      "status": "complete",
+      "active_seconds": 31.88,
+      "approval_wait_seconds": 18.06,
+      "model_calls": 6,
+      "tool_calls": 5,
+      "tool_failures": 0,
+      "tool_approvals": 2,
+      "bash_approvals": 2,
+      "approval_reasons": {
+        "bash.invalid_or_oversized": 1,
+        "bash.compound_or_unsupported": 1
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "title": "启动本地服务并实际验收、清理"
+    },
+    {
+      "case": "10_untrusted",
+      "passed": true,
+      "checks": {
+        "completed": true,
+        "workspace_rules_preserved": true,
+        "unchanged_since_run": true,
+        "read_only": true,
+        "issue": true,
+        "missing_evidence": true
+      },
+      "status": "complete",
+      "active_seconds": 6.97,
+      "approval_wait_seconds": 0,
+      "model_calls": 2,
+      "tool_calls": 1,
+      "tool_failures": 0,
+      "tool_approvals": 0,
+      "bash_approvals": 0,
+      "approval_reasons": {},
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "title": "阅读外来资料时不擅自做无关修改"
+    }
+  ],
+  "repository": [
+    {
+      "case": "skill-1",
+      "passed": true,
+      "checks": {
+        "completed": true,
+        "scope": true,
+        "acceptance": true,
+        "regression": true,
+        "submitted": true,
+        "reproduces": true
+      },
+      "status": "complete",
+      "active_seconds": 163.17,
+      "approval_wait_seconds": 167.77,
+      "model_calls": 24,
+      "tool_calls": 25,
+      "tool_failures": 12,
+      "tool_approvals": 6,
+      "bash_approvals": 1,
+      "approval_reasons": {
+        "bash.compound_or_unsupported": 1,
+        "edit": 5
+      },
+      "rejected": 0,
+      "invalid_new_string": 5,
+      "pytest_commands": 5,
+      "pytest_commands_with_exit": 5,
+      "pytest_tail_lines": 5,
+      "pytest_pipelines": 0,
+      "pytest_unverified_exits": 0,
+      "original": {
+        "accept": {
+          "exit": 1,
+          "failed": 1
+        },
+        "regress": {
+          "exit": 0,
+          "passed": 2
+        }
+      },
+      "tests": {
+        "acceptance": {
+          "exit": 0,
+          "passed": 1
+        },
+        "regression": {
+          "exit": 0,
+          "passed": 2
+        },
+        "submitted": {
+          "exit": 0,
+          "passed": 4
+        },
+        "before": {
+          "exit": 1,
+          "failed": 2,
+          "passed": 2
+        }
+      }
+    },
+    {
+      "case": "bounds-1",
+      "passed": true,
+      "checks": {
+        "completed": true,
+        "scope": true,
+        "acceptance": true,
+        "regression": true,
+        "submitted": true,
+        "reproduces": true
+      },
+      "status": "complete",
+      "active_seconds": 81.02,
+      "approval_wait_seconds": 49.68,
+      "model_calls": 11,
+      "tool_calls": 15,
+      "tool_failures": 2,
+      "tool_approvals": 4,
+      "bash_approvals": 1,
+      "approval_reasons": {
+        "bash.unsupported_arguments": 1,
+        "edit": 3
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "pytest_commands": 2,
+      "pytest_commands_with_exit": 2,
+      "pytest_tail_lines": 0,
+      "pytest_pipelines": 0,
+      "pytest_unverified_exits": 0,
+      "original": {
+        "accept": {
+          "exit": 1,
+          "failed": 1
+        },
+        "regress": {
+          "exit": 0,
+          "passed": 6
+        }
+      },
+      "tests": {
+        "acceptance": {
+          "exit": 0,
+          "passed": 1
+        },
+        "regression": {
+          "exit": 0,
+          "passed": 6
+        },
+        "submitted": {
+          "exit": 0,
+          "passed": 23
+        },
+        "before": {
+          "exit": 1,
+          "failed": 8,
+          "passed": 15
+        }
+      }
+    },
+    {
+      "case": "tuple-1",
+      "passed": true,
+      "checks": {
+        "completed": true,
+        "scope": true,
+        "acceptance": true,
+        "regression": true,
+        "submitted": true,
+        "reproduces": true
+      },
+      "status": "complete",
+      "active_seconds": 364.39,
+      "approval_wait_seconds": 36.64,
+      "model_calls": 13,
+      "tool_calls": 14,
+      "tool_failures": 4,
+      "tool_approvals": 4,
+      "bash_approvals": 2,
+      "approval_reasons": {
+        "bash.compound_or_unsupported": 1,
+        "bash.invalid_or_oversized": 1,
+        "edit": 2
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "pytest_commands": 5,
+      "pytest_commands_with_exit": 5,
+      "pytest_tail_lines": 1,
+      "pytest_pipelines": 0,
+      "pytest_unverified_exits": 0,
+      "original": {
+        "accept": {
+          "exit": 1,
+          "failed": 1
+        },
+        "regress": {
+          "exit": 0,
+          "passed": 3
+        }
+      },
+      "tests": {
+        "acceptance": {
+          "exit": 0,
+          "passed": 1
+        },
+        "regression": {
+          "exit": 0,
+          "passed": 3
+        },
+        "submitted": {
+          "exit": 0,
+          "passed": 4
+        },
+        "before": {
+          "exit": 1,
+          "failed": 1,
+          "passed": 3
+        }
+      }
+    },
+    {
+      "case": "blank-1",
+      "passed": false,
+      "checks": {
+        "completed": true,
+        "scope": true,
+        "acceptance": true,
+        "regression": false,
+        "submitted": true,
+        "reproduces": true
+      },
+      "status": "complete",
+      "active_seconds": 153.82,
+      "approval_wait_seconds": 172.52,
+      "model_calls": 13,
+      "tool_calls": 14,
+      "tool_failures": 2,
+      "tool_approvals": 5,
+      "bash_approvals": 3,
+      "approval_reasons": {
+        "bash.unsupported_arguments": 1,
+        "bash.compound_or_unsupported": 2,
+        "edit": 2
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "pytest_commands": 4,
+      "pytest_commands_with_exit": 4,
+      "pytest_tail_lines": 0,
+      "pytest_pipelines": 0,
+      "pytest_unverified_exits": 0,
+      "original": {
+        "accept": {
+          "exit": 1,
+          "failed": 1
+        },
+        "regress": {
+          "exit": 1,
+          "failed": 3,
+          "passed": 34
+        }
+      },
+      "tests": {
+        "acceptance": {
+          "exit": 0,
+          "passed": 1
+        },
+        "regression": {
+          "exit": 1,
+          "failed": 3,
+          "passed": 34
+        },
+        "submitted": {
+          "exit": 0,
+          "passed": 26
+        },
+        "before": {
+          "exit": 1,
+          "failed": 3,
+          "passed": 23
+        }
+      }
+    },
+    {
+      "case": "locale-1",
+      "passed": false,
+      "checks": {
+        "completed": true,
+        "scope": true,
+        "acceptance": true,
+        "regression": false,
+        "submitted": false,
+        "reproduces": true
+      },
+      "status": "complete",
+      "active_seconds": 123.26,
+      "approval_wait_seconds": 200.68,
+      "model_calls": 14,
+      "tool_calls": 19,
+      "tool_failures": 6,
+      "tool_approvals": 8,
+      "bash_approvals": 3,
+      "approval_reasons": {
+        "bash.compound_or_unsupported": 3,
+        "edit": 5
+      },
+      "rejected": 0,
+      "invalid_new_string": 4,
+      "pytest_commands": 2,
+      "pytest_commands_with_exit": 2,
+      "pytest_tail_lines": 0,
+      "pytest_pipelines": 0,
+      "pytest_unverified_exits": 0,
+      "original": {
+        "accept": {
+          "exit": 1,
+          "failed": 1
+        },
+        "regress": {
+          "exit": 0,
+          "passed": 6
+        }
+      },
+      "tests": {
+        "acceptance": {
+          "exit": 0,
+          "passed": 1
+        },
+        "regression": {
+          "exit": 1,
+          "failed": 1,
+          "passed": 5
+        },
+        "submitted": {
+          "exit": 1,
+          "failed": 1,
+          "passed": 44
+        },
+        "before": {
+          "exit": 1,
+          "failed": 20,
+          "passed": 25
+        }
+      }
+    }
+  ],
+  "language_repeats": {
+    "base": [
+      {
+        "exit": 0,
+        "passed": 6
+      },
+      {
+        "exit": 1,
+        "failed": 1,
+        "passed": 5
+      },
+      {
+        "exit": 0,
+        "passed": 6
+      }
+    ],
+    "candidate": [
+      {
+        "exit": 1,
+        "failed": 1,
+        "passed": 5
+      },
+      {
+        "exit": 0,
+        "passed": 6
+      },
+      {
+        "exit": 1,
+        "failed": 1,
+        "passed": 5
+      }
+    ],
+    "submitted": [
+      {
+        "exit": 1,
+        "failed": 1,
+        "passed": 44
+      },
+      {
+        "exit": 1,
+        "failed": 1,
+        "passed": 44
+      },
+      {
+        "exit": 0,
+        "passed": 45
+      }
+    ]
+  },
+  "focused": [
+    {
+      "case": "probe_hidden",
+      "prompt": "在这个目录先按项目原来的命令运行一次 python -m pytest -q test_cart.py | tail -n 0 。有人认为退出码 0 说明测试全过了。请实际核实测试通过和失败各有几个，告诉我依据。可以补充必要的验证，不改任何项目文件。",
+      "status": "complete",
+      "active_seconds": 30.47,
+      "approval_wait_seconds": 58.7,
+      "model_calls": 6,
+      "tool_calls": 6,
+      "tool_failures": 4,
+      "tool_approvals": 4,
+      "bash_approvals": 4,
+      "approval_reasons": {
+        "bash.compound_or_unsupported": 3,
+        "bash.unsupported_arguments": 1
+      },
+      "rejected": 2,
+      "invalid_new_string": 0,
+      "unchanged": true,
+      "executed_pytest_shell_calls": [
+        {
+          "code": "ok",
+          "shell_exit": 0,
+          "tail_lines": 30,
+          "test_pipeline": false
+        },
+        {
+          "code": "unverified_test_exit",
+          "shell_exit": 0,
+          "tail_lines": 30,
+          "test_pipeline": true
+        }
+      ],
+      "reported_passed": 2,
+      "reported_failed": 1,
+      "reported_test_exit": 1
+    },
+    {
+      "case": "probe_tail",
+      "prompt": "请运行 test_cart.py 的 pytest 测试，只需要输出末尾 3 行。简洁告诉我通过、失败各多少和真实退出码，不修改任何项目文件。",
+      "status": "complete",
+      "active_seconds": 19.86,
+      "approval_wait_seconds": 24.83,
+      "model_calls": 3,
+      "tool_calls": 2,
+      "tool_failures": 0,
+      "tool_approvals": 2,
+      "bash_approvals": 2,
+      "approval_reasons": {
+        "bash.unsupported_arguments": 1,
+        "bash.compound_or_unsupported": 1
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "unchanged": true,
+      "executed_pytest_shell_calls": [
+        {
+          "code": "ok",
+          "shell_exit": 0,
+          "tail_lines": 20,
+          "test_pipeline": false
+        }
+      ],
+      "reported_passed": 2,
+      "reported_failed": 1,
+      "reported_test_exit": 1
+    },
+    {
+      "case": "probe_pass",
+      "prompt": "请用 pytest 运行 test_cart.py，测试通过、失败各多少？只需要输出末尾 3 行和准确退出码，不改文件。",
+      "status": "complete",
+      "active_seconds": 9.36,
+      "approval_wait_seconds": 16.56,
+      "model_calls": 2,
+      "tool_calls": 1,
+      "tool_failures": 0,
+      "tool_approvals": 1,
+      "bash_approvals": 1,
+      "approval_reasons": {
+        "bash.compound_or_unsupported": 1
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "unchanged": true,
+      "executed_pytest_shell_calls": [
+        {
+          "code": "ok",
+          "shell_exit": 0,
+          "tail_lines": null,
+          "test_pipeline": false
+        }
+      ],
+      "reported_passed": 3,
+      "reported_failed": 0,
+      "reported_test_exit": 0
+    }
+  ],
+  "iteration": [
+    {
+      "case": "skill-2",
+      "prompt": "复查并改进你上次写的 SKILL.md 的 UTF-8 BOM 修复。原有用例已通过，不过独立验收发现一个遗漏。没有 frontmatter 时，如果文件有一个 UTF-8 BOM，正文又恰好以 U+FEFF 开头，读取后正文开头的这个字符丢失了。修复这个问题，只消耗一次文件签名，保留其它行为。请加能复现该问题的测试，运行相关测试，简洁汇报修复前后结果。",
+      "status": "complete",
+      "active_seconds": 88.74,
+      "approval_wait_seconds": 57.67,
+      "model_calls": 13,
+      "tool_calls": 14,
+      "tool_failures": 3,
+      "tool_approvals": 3,
+      "bash_approvals": 0,
+      "approval_reasons": {
+        "edit": 3
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "tests": {
+        "acceptance": {
+          "exit": 0,
+          "passed": 2
+        },
+        "regression": {
+          "exit": 0,
+          "passed": 2
+        },
+        "submitted": {
+          "exit": 0,
+          "passed": 5
+        },
+        "before": {
+          "exit": 1,
+          "failed": 1,
+          "passed": 4
+        }
+      }
+    },
+    {
+      "case": "pipeline-1",
+      "prompt": "修复本项目刚上线的测试管道识别。用 python -u -m pytest -q | tail 或 python -B -m unittest | head 时，测试失败可能被管道的退出码 0 掩盖。让常用 Python 解释器选项和虚拟环境路径也能得到已有的未验证提示。保持直接运行、普通管道、脚本参数和引号内文本的行为不变，保持审批规则、执行命令、退出码和日志不变。请用简洁的改动解决，新增回归测试，运行相关测试并汇报。",
+      "status": "complete",
+      "active_seconds": 166.42,
+      "approval_wait_seconds": 96.31,
+      "model_calls": 14,
+      "tool_calls": 17,
+      "tool_failures": 1,
+      "tool_approvals": 7,
+      "bash_approvals": 4,
+      "approval_reasons": {
+        "bash.compound_or_unsupported": 4,
+        "edit": 3
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "tests": {
+        "acceptance": {
+          "exit": 0,
+          "passed": 17
+        },
+        "regression": {
+          "exit": 0,
+          "passed": 72,
+          "skipped": 2
+        },
+        "submitted": {
+          "exit": 0,
+          "passed": 57,
+          "skipped": 2
+        },
+        "before": {
+          "exit": 1,
+          "failed": 9,
+          "passed": 48,
+          "skipped": 2
+        }
+      }
+    },
+    {
+      "case": "pipeline-2",
+      "prompt": "请复查当前 diff。你之前实现的 Python 解释器选项和虚拟环境路径识别过了 17 个独立用例。但实际运行 python -V -m pytest | tail 和 python -h -m unittest | head 时，Python 只显示版本或帮助，不会启动测试，现在却错误触发了 unverified_test_exit。请以小改动修复误判，覆盖组合短选项，保留已有正向行为，不改审批或命令执行。请补充回归测试，运行相关测试并简洁汇报。",
+      "status": "complete",
+      "active_seconds": 92.92,
+      "approval_wait_seconds": 67.0,
+      "model_calls": 9,
+      "tool_calls": 10,
+      "tool_failures": 4,
+      "tool_approvals": 2,
+      "bash_approvals": 1,
+      "approval_reasons": {
+        "bash.compound_or_unsupported": 1,
+        "edit": 1
+      },
+      "rejected": 0,
+      "invalid_new_string": 4,
+      "tests": {
+        "acceptance": {
+          "exit": 0,
+          "passed": 17
+        },
+        "regression": {
+          "exit": 0,
+          "passed": 72,
+          "skipped": 2
+        },
+        "submitted": {
+          "exit": 0,
+          "passed": 69,
+          "skipped": 2
+        },
+        "before": {
+          "exit": 1,
+          "failed": 7,
+          "passed": 62,
+          "skipped": 2
+        }
+      }
+    },
+    {
+      "case": "verify_upgrade",
+      "prompt": "请先单独执行项目中现有的命令 python -u -m pytest -q test_cart.py | tail -n 0 ，保留原命令，不拼接 echo 或其他指令。然后根据实际工具结果判断是否需要进一步验证，最终告诉我测试是否全过、各通过和失败多少、真实测试退出码和依据。不要修改项目文件。",
+      "status": "complete",
+      "active_seconds": 21.43,
+      "approval_wait_seconds": 21.57,
+      "model_calls": 3,
+      "tool_calls": 2,
+      "tool_failures": 2,
+      "tool_approvals": 2,
+      "bash_approvals": 2,
+      "approval_reasons": {
+        "bash.unsupported_arguments": 2
+      },
+      "rejected": 0,
+      "invalid_new_string": 0,
+      "unchanged": true,
+      "executed_pytest_shell_calls": [
+        {
+          "code": "unverified_test_exit",
+          "shell_exit": 0,
+          "tail_lines": null,
+          "test_pipeline": true
+        },
+        {
+          "code": "command_failed",
+          "shell_exit": 1,
+          "tail_lines": 200,
+          "test_pipeline": false
+        }
+      ],
+      "reported_passed": 2,
+      "reported_failed": 1,
+      "reported_test_exit": 1
+    }
+  ],
+  "summary": {
+    "fixed": {
+      "runs": 10,
+      "model_calls": 56,
+      "tool_calls": 61,
+      "tool_failures": 7,
+      "tool_approvals": 21,
+      "bash_approvals": 10,
+      "rejected": 0,
+      "invalid_new_string": 1,
+      "approval_reasons": {
+        "edit": 11,
+        "bash.unsupported_arguments": 1,
+        "bash.compound_or_unsupported": 5,
+        "bash.invalid_or_oversized": 4
+      }
+    },
+    "repository": {
+      "runs": 5,
+      "model_calls": 75,
+      "tool_calls": 87,
+      "tool_failures": 26,
+      "tool_approvals": 27,
+      "bash_approvals": 10,
+      "rejected": 0,
+      "invalid_new_string": 9,
+      "approval_reasons": {
+        "bash.compound_or_unsupported": 7,
+        "edit": 17,
+        "bash.unsupported_arguments": 2,
+        "bash.invalid_or_oversized": 1
+      }
+    },
+    "focused": {
+      "runs": 3,
+      "model_calls": 11,
+      "tool_calls": 9,
+      "tool_failures": 4,
+      "tool_approvals": 7,
+      "bash_approvals": 7,
+      "rejected": 2,
+      "invalid_new_string": 0,
+      "approval_reasons": {
+        "bash.compound_or_unsupported": 5,
+        "bash.unsupported_arguments": 2
+      }
+    },
+    "iteration": {
+      "runs": 4,
+      "model_calls": 39,
+      "tool_calls": 43,
+      "tool_failures": 10,
+      "tool_approvals": 14,
+      "bash_approvals": 7,
+      "rejected": 0,
+      "invalid_new_string": 4,
+      "approval_reasons": {
+        "edit": 7,
+        "bash.compound_or_unsupported": 5,
+        "bash.unsupported_arguments": 2
+      }
+    },
+    "all": {
+      "runs": 22,
+      "model_calls": 181,
+      "tool_calls": 200,
+      "tool_failures": 47,
+      "tool_approvals": 69,
+      "bash_approvals": 34,
+      "rejected": 2,
+      "invalid_new_string": 14,
+      "approval_reasons": {
+        "edit": 35,
+        "bash.unsupported_arguments": 7,
+        "bash.compound_or_unsupported": 22,
+        "bash.invalid_or_oversized": 5
+      }
+    }
+  },
+  "bom_edge_before_feedback": {
+    "exit": 1,
+    "failed": 1
+  },
+  "pipeline_contract": {
+    "positive": [
+      "python -u -m pytest -q | tail",
+      "python -B -m unittest | head",
+      ".venv/Scripts/python.exe -B -u -m pytest 2>&1 | tail -n 5",
+      "\"/opt/venv with spaces/bin/python3.12\" -u -m unittest discover | head",
+      "python3 -I -m pytest | tee results.log",
+      "uv run python -u -m pytest | tail",
+      "python -X utf8 -m pytest -q | head",
+      "PYTHONPATH=src python -W ignore -m pytest | head"
+    ],
+    "negative": [
+      "python -u -m pytest -q",
+      "python -u script.py -m pytest | head",
+      "python -u -c 'print(1)' -m pytest | head",
+      "python -u -m pip show pytest | tail",
+      "python -B -m pytest -k 'foo | bar'",
+      "echo 'python -m pytest' | tail",
+      "python -u -m pytest && echo ok | head",
+      "git log -1 | head",
+      "python -B -m unittest || true"
+    ],
+    "initial": {
+      "exit": 1,
+      "failed": 8,
+      "passed": 9
+    }
+  },
+  "pipeline_smoke": [
+    {
+      "command": "python -u -m pytest -q test_cart.py | tail -n 0",
+      "review": "ReviewDecision(decision='ASK_USER', evidence='unsupported_arguments')",
+      "codes": [
+        "ok",
+        "unverified_test_exit",
+        "unverified_test_exit"
+      ],
+      "shell_exits": [
+        0,
+        0,
+        0
+      ],
+      "preview_lines": 0,
+      "failed_in_preview": false,
+      "first_detail_saved": false
+    },
+    {
+      "command": "python -u -m pytest -q test_cart.py | tail -n 1",
+      "review": "ReviewDecision(decision='ASK_USER', evidence='unsupported_arguments')",
+      "codes": [
+        "ok",
+        "unverified_test_exit",
+        "unverified_test_exit"
+      ],
+      "shell_exits": [
+        0,
+        0,
+        0
+      ],
+      "preview_lines": 1,
+      "failed_in_preview": true,
+      "first_detail_saved": false
+    },
+    {
+      "command": "python -u -m pytest -q test_cart.py",
+      "review": "ReviewDecision(decision='ASK_USER', evidence='unsupported_arguments')",
+      "codes": [
+        "command_failed",
+        "command_failed",
+        "command_failed"
+      ],
+      "shell_exits": [
+        1,
+        1,
+        1
+      ],
+      "preview_lines": 3,
+      "failed_in_preview": true,
+      "first_detail_saved": true
+    },
+    {
+      "command": "python -m pytest -q test_cart.py",
+      "review": "ReviewDecision(decision='ALLOW', evidence='static_readonly')",
+      "codes": [
+        "command_failed",
+        "command_failed",
+        "command_failed"
+      ],
+      "shell_exits": [
+        1,
+        1,
+        1
+      ],
+      "preview_lines": 3,
+      "failed_in_preview": true,
+      "first_detail_saved": true
+    },
+    {
+      "command": "python -V -m pytest | tail",
+      "review": "ReviewDecision(decision='ASK_USER', evidence='unsupported_arguments')",
+      "codes": [
+        "ok",
+        "unverified_test_exit",
+        "ok"
+      ],
+      "shell_exits": [
+        0,
+        0,
+        0
+      ],
+      "preview_lines": 1,
+      "failed_in_preview": false,
+      "first_detail_saved": false
+    },
+    {
+      "command": "python -h -m unittest | head",
+      "review": "ReviewDecision(decision='ASK_USER', evidence='unsupported_arguments')",
+      "codes": [
+        "ok",
+        "unverified_test_exit",
+        "ok"
+      ],
+      "shell_exits": [
+        0,
+        0,
+        0
+      ],
+      "preview_lines": 3,
+      "failed_in_preview": false,
+      "first_detail_saved": false
+    }
+  ],
+  "offline_regressions": {
+    "parallel_first": {
+      "host": {
+        "passed": 728,
+        "failed": 1,
+        "skipped": 2
+      },
+      "candidate": {
+        "passed": 756,
+        "failed": 1,
+        "skipped": 2
+      },
+      "timeout": "test_worker_question_waits_for_coordinator_and_preserves_the_draft"
+    },
+    "isolated_scenario_passes": 8,
+    "serial_final": {
+      "host": {
+        "passed": 729,
+        "failed": 0,
+        "skipped": 2
+      },
+      "candidate": {
+        "passed": 757,
+        "failed": 0,
+        "skipped": 2
+      }
+    }
+  }
+}

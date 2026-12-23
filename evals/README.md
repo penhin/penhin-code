@@ -48,4 +48,4 @@ python -m evals.repository_tasks grade --root "$root"
 
 运行 `python -m evals.benchmark_report` 可在临时 Git 仓库下测量 `CodingReport.finish("waiting")`。两组分别有 1,000 和 10,000 个 1 KiB 文件，每个目录 100 个文件。预热一次，连续测量五次，输出各次耗时与中位数。对照时使用同一台机器和相同解释器。
 
-[2026-12-12 的评估记录](../docs/evaluations/2026-12-12-coding-cycle.md)列出了本轮使用的任务、计量范围和已知失败。
+[2026-12-12 的评估记录](../docs/evaluations/2026-12-12-coding-cycle.md)列出了任务、计量范围和已知失败。[2026-12-23 的端到端回归](../docs/evaluations/2026-12-23-end-to-end.md)补充了 Windows 上的独立验收、审批原因和模型修改自身源码的复验结果。
