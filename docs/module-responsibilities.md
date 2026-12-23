@@ -48,7 +48,7 @@ src/
 | 模型上下文 | `agent/context.py` | 装配系统及项目指令，按会话角色投影历史、近期子对话状态或组内上下文，估算 token 并执行压缩策略 |
 | 文件功能 | `tools/files.py` | read/edit 的声明、使用说明、读取搜索、快照、编辑校验、审批 diff 的生成与限长、执行和缓存失效 |
 | shell 功能 | `tools/shell.py` | 命令工具声明与使用说明、静态限制、shell 解析、前缀判断、自动复核和进程调用 |
-| 命令进程 | `tools/processes.py` | 前后台共用的执行、输出读取、取消、超时、任务句柄和进程清理 |
+| 命令进程 | `tools/processes.py` | 按用户配置 `shell_path` 或系统环境选择解释器、前台执行、流式输出、取消、超时和进程清理 |
 | 权限策略 | `permissions.py` | 模式、规划门禁、会话授权、审批动作及中英文标签、回复处理；具体工具检查委托给工具所有者 |
 | 交互请求 | `interaction.py` | `InputRequest`、`Choice`、稳定请求 ID、选项显示与动作解析、JSON 形状；不读取会话、配置或 UI |
 | 任务证据 | `agent/report.py` | 保存文件基线、变更、命令结果、用量与输出引用。为 Coordinator 提供当轮计数和用户拒绝操作的记录，执行恢复仍以会话状态为准 |
@@ -98,8 +98,8 @@ flowchart TD
 - 执行调用 `run()`、`resume()`。JSON 的持久化审批 ID 使用 `reply_permission()`；问题和规划回复使用 `reply_question()`。入口不解释数字选项、不翻译批准含义、不读取规划元数据。
 - 模型切换调用 `switch_model()`，认证变化后调用 `reload_model()`。连接更换、执行引用同步和上下文失效在同一个串行操作中完成；旧连接关闭失败也不会恢复已经关闭的对象。没有全局 `runtime_manager`。
 - 历史变化调用 `restore_session()`、`fork_session()`。成功后交互身份立即更新，草稿即使收不到展示事件也会失效；失败的恢复或只读历史查询不影响草稿。派生会话不继承当前会话的临时授权。
-- 工具栏读取不等待运行锁的 `status()`；JSON 读取 `snapshot()`。`finish_invocation()` 先清理本次调用的后台进程，再生成最终快照，保证退出报告包含最终进程状态。
-- 后台命令属于宿主进程，在同一进程内跨 fork/restore 可见；退出时停止，句柄不跨进程恢复。命令证据仍绑定启动时的报告。
+- 工具栏读取不等待运行锁的 `status()`；JSON 读取 `snapshot()`。每次前台命令结束时，宿主将退出状态和日志引用记录到当前报告。
+- 跨调用运行的服务由外部工具管理。工作区写入锁仅覆盖宿主内的编辑与前台命令。Coordinator 的子会话仍由 `agent/coordinator.py` 管理。
 
 终端和 JSON 不再访问业务会话的 `.core`、`.agent` 或 `.runner`，也不创建运行中的模型管理器。终端启动处负责装配；磁盘会话列表及检查可以直接读取 Penhin 的持久化接口。业务模块不导入终端。
 
@@ -108,7 +108,7 @@ flowchart TD
 | 变化 | 修改位置 | 不需要跟着修改的地方 |
 | --- | --- | --- |
 | 改 read/edit 的参数、行为、提示或预览错误 | `tools/files.py` | 通用上下文构建器、终端适配器、JSON 入口 |
-| 改 shell 自动复核、命令前缀或后台用法 | `tools/shell.py` | 终端选项映射、会话规划流程、上下文构建器 |
+| 改 shell 自动复核、命令前缀或外部工具指引 | `tools/shell.py` | 终端选项映射、会话规划流程、上下文构建器 |
 | 改批准动作或显示文字 | `permissions.py` 的 `Choice` 与回复规则 | 终端和 JSON 不再各自维护数字含义及翻译表 |
 | 改规划阶段、恢复或批准后的行为 | `agent/session.py` | 不需要协调另一个 Runner 对象及其锁、会话反向引用 |
 | 改模型切换或历史恢复后的状态更新 | `agent/session.py` | 命令分派之后没有补做同步或缓存清理 |
@@ -179,7 +179,9 @@ flowchart TD
 
 源码新增或移动后，strict editable 开发环境需执行 `uv pip install --no-deps -e .` 刷新安装映射。
 
-## 验证依据
+## 历史验证记录
+
+下列数据来自早期 Session 重构，记录的是当时的六工具版本。当前基础编码工具为 `read`、`edit`、`bash`、`ask_user`，命令工具契约为版本 4。
 
 Session 重构前离线基线为 582 项通过。重构保持 CLI 命令、JSON 字段、持久化元数据和原生工具契约；删除的是内部双对象 API，不为它保留兼容转发层。
 

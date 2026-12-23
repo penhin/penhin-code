@@ -10,6 +10,7 @@ __pycache__/
 .benchmarks/
 skills/
 AGENTS.md
+!/AGENTS.md
 
 .penhin_todos.json
 .penhin/

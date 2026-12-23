@@ -747,7 +747,7 @@ python scripts/check_repository.py
 
 独立插件的测试和构建在其包目录执行，具体命令随新增包的开发配置写入 README。包边界或导出变更还需 wheel 安装验证，不能只运行源码目录中的测试。
 
-本地用 editable Penhin 联调 penhin-code 时，遵循现有 [开发说明](../README.md)；安装覆盖后用 `uv run --no-sync` 执行检查，避免同步依赖时退回已发布版本。发行验证必须另建干净环境，从实际构建的 wheel 安装。
+本地用 editable Penhin 联调 penhin-code 时，遵循现有 [开发说明](development.md#同时开发内核)；安装覆盖后用 `uv run --no-sync` 执行检查，避免同步依赖时退回已发布版本。发行验证必须另建干净环境，从实际构建的 wheel 安装。
 
 ## 14 分阶段完成清单
 
