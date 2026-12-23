@@ -17,6 +17,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Fixed
 
+- Allow `/login` after an OAuth refresh failure at startup.
 - Preserve LF and CRLF when editing files across operating systems. Match multi-line edits to the line endings of the original file.
 - Preserve non-ASCII Git paths in change reports and default Python subprocess streams to UTF-8.
 - Load prompt history before the next keypress and serialize configuration file access on Windows.

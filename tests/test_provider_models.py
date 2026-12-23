@@ -2,6 +2,7 @@ import pytest
 from types import SimpleNamespace
 from penhin import ModelClient
 from penhin.auth import AuthService, InMemoryCredentialStore, provider_auth_ids
+from penhin.auth.oauth import OAuthError
 from penhin.models import model_profiles
 from penhin_code import models as runtime
 from penhin_code.models import (
@@ -51,6 +52,23 @@ def test_start_without_credentials(monkeypatch, required):
     else:
         manager.initialize(required=False)
     assert not manager.available()
+
+
+def test_refresh_failure_allows_interactive_login_but_required_auth_still_fails(monkeypatch):
+    auth = AuthService(InMemoryCredentialStore(), environment={})
+
+    def failed_refresh(provider):
+        raise OAuthError("OAuth token request failed with HTTP 401")
+
+    monkeypatch.setattr(auth, "resolve", failed_refresh)
+    monkeypatch.setattr(runtime, "load_environment", lambda: None)
+    monkeypatch.setattr(runtime, "configured_provider", lambda: "openai-codex")
+    monkeypatch.setattr(runtime, "configured_model", lambda provider: model_options(provider)[0].id)
+    manager = runtime.ModelManager(auth)
+    manager.initialize(required=False)
+    assert not manager.available()
+    with pytest.raises(OAuthError, match="401"):
+        manager.initialize(required=True)
 
 
 def test_manager_creates_core_clients_and_closes_replaced_transport(monkeypatch):

@@ -10,6 +10,7 @@ from pathlib import Path
 from dotenv import dotenv_values, load_dotenv
 from penhin import AuthService, AuthenticationRequired, CircuitBreaker, ModelClient
 from penhin.auth import CredentialStoreUnavailable, provider_auth_ids
+from penhin.auth.oauth import OAuthError
 from penhin.models import model_profiles
 
 from penhin_code.auth import auth_service
@@ -262,7 +263,7 @@ class ModelManager:
             self.switch_provider(
                 configured_provider(), configured_model(configured_provider())
             )
-        except (AuthenticationRequired, CredentialStoreUnavailable, ValueError):
+        except (AuthenticationRequired, CredentialStoreUnavailable, OAuthError, ValueError):
             if required:
                 raise
 
