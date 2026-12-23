@@ -97,9 +97,9 @@ def _terminal_style(*, accent, mark, muted, border, success, warning, error, use
         "border": border,
         "card-content": "fg:default",
         "composer": "fg:default",
-        "bottom-toolbar": "bg:default fg:default noreverse",
-        "bottom-toolbar.primary": "bold",
-        "bottom-toolbar.warning": f"bold {error}",
+        "bottom-toolbar": "bg:#adc6df #223d58 noreverse",
+        "bottom-toolbar.primary": "bold #102b46",
+        "bottom-toolbar.warning": "bold #842c11",
         "success": success,
         "error": f"bold {error}",
         "warning": f"bold {warning}",
@@ -259,7 +259,7 @@ class TurnActivity:
         details = []
         if latest:
             action = tr("Collapse", "收起") if self.expanded else tr("Expand", "展开")
-            details.extend((f"{elapsed}    Ctrl+O {action}", f"{elapsed}  Ctrl+O", f"{short}  Ctrl+O"))
+            details.extend((f"{elapsed}    {action} (Ctrl+O)", f"{elapsed}  (Ctrl+O)", f"{short}  (Ctrl+O)"))
         details.extend((elapsed, short))
         return _reply_header(width, title, *details, activity=True)
 
@@ -644,8 +644,22 @@ def permission_label(mode: str, *, localized: bool = True) -> str:
     return tr(english, chinese) if localized else english
 
 
-def _composer_status(width: int) -> FormattedText:
-    """Reserve room for permissions before adding optional session details."""
+def _context_labels(used: int, window: int | None) -> tuple[str, ...]:
+    used_label = f"{used / 1000:.1f}k"
+    if not window:
+        return f"Context {used_label}", used_label
+    # Some providers give a binary rather than a decimal million-token limit.
+    if window >= 1_000_000:
+        unit = 1_048_576 if window % 1_048_576 == 0 else 1_000_000
+        limit = f"{window / unit:g}M"
+    else:
+        limit = f"{window / 1000:g}k"
+    counts = f"{used_label} / {limit}"
+    return f"Context {used / window:.1%}  {counts}", counts, f"{used_label}/{limit}"
+
+
+def _composer_status(width: int, *, hints: tuple[str, ...] | None = None) -> FormattedText:
+    """Keep each shortcut with its label, even when the terminal narrows."""
     if status_context is None:
         return FormattedText()
     status = status_context.status()
@@ -663,15 +677,22 @@ def _composer_status(width: int) -> FormattedText:
     ), "")
 
     room = available - _terminal_width(mode + permission)
+    permission_key = ""
     if status_context.model is None:
         right = next((hint for hint in ("/login to start", "/login")
                       if _terminal_width(hint) + 2 <= room), "")
     else:
         identity = terminal_text(_runtime_identity(status.provider, status.model), multiline=False)
-        if status.estimated_input_tokens and status.context_window:
-            usage = f"  Context {status.estimated_input_tokens / status.context_window:.0%}"
-            if _terminal_width(identity + usage) + 2 <= room:
-                identity += usage
+        if hints is None:
+            # Leave space for a short model ID or at least 20 columns of a long one.
+            key = " (Shift+Tab)"
+            if room - _terminal_width(key) > min(_terminal_width(identity), 20):
+                permission_key = key
+                room -= _terminal_width(key)
+                hints = ("Steps (Ctrl+O)  Cancel (Esc)", "Steps (Ctrl+O)", "Cancel (Esc)")
+            else:
+                hints = ("Permissions (Shift+Tab)  Steps (Ctrl+O)", "Permissions (Shift+Tab)",
+                         "Steps (Ctrl+O)", "Cancel (Esc)")
         if _terminal_width(identity) >= room:
             identity = identity.partition("/")[2] or identity
         # One separating space is enough when it keeps the full model ID visible.
@@ -679,11 +700,24 @@ def _composer_status(width: int) -> FormattedText:
             right = identity
         else:
             right = _clip_terminal_width(identity, room - 2) if room >= 6 else ""
-    return FormattedText([
+    footer = FormattedText([
         ("class:bottom-toolbar.primary", pad + mode),
         (permission_style, permission),
-        ("class:prompt-label", " " * (room - _terminal_width(right)) + right + pad),
+        ("class:bottom-toolbar", permission_key),
+        ("class:bottom-toolbar.primary", " " * (room - _terminal_width(right)) + right + pad),
     ])
+    if hints is None or status_context.model is None:
+        return footer
+
+    labels = _context_labels(status.estimated_input_tokens, status.context_window)
+    # Shorten the hints before dropping either count on narrow terminals.
+    keys, usage = next((
+        (keys, label) for keys in (*hints, "") for label in labels
+        if _terminal_width(keys + label) + (1 if keys else 0) <= available
+    ), ("", _clip_terminal_width(labels[-1], available)))
+    gap = " " * (available - _terminal_width(keys + usage))
+    footer.append(("class:bottom-toolbar", "\n" + pad + keys + gap + usage + pad))
+    return footer
 
 
 def _runtime_identity(provider: str, model: str) -> str:
@@ -1537,13 +1571,19 @@ class TerminalInterface:
             recording = f"Recording ({self._recording_seconds:g}s limit)"
             return FormattedText([
                 ("class:bottom-toolbar.warning", _clip_terminal_width("  " + recording, width) + "\n"),
-                *_toolbar_hint(width, "Enter finish   Esc cancel"),
+                *_toolbar_hint(width, "Finish (Enter)   Cancel (Esc)", "Cancel (Esc)", "Cancel"),
             ])
         if self._selection is not None:
-            keys = "Enter confirm   Esc back"
-            move = "↑/↓ move   " + keys
-            return _toolbar_hint(width, move + "   type to filter", move, keys)
+            keys = "Confirm (Enter)   Back (Esc)"
+            move = "Move (↑/↓)   " + keys
+            return _toolbar_hint(width, move + "   type to filter", move, keys, "Back (Esc)", "Back")
         try:
+            if self._waiting is not None:
+                return _composer_status(width, hints=("Cancel (Esc)",))
+            if self._input_request is not None:
+                return _composer_status(width, hints=("Confirm (Enter)  Back (Esc)", "Back (Esc)"))
+            if self.composer.buffer.complete_state is not None:
+                return _composer_status(width, hints=("Move (↑/↓)  Complete (Tab)  Cancel (Esc)", "Complete (Tab)"))
             return _composer_status(width)
         except Exception:
             return _toolbar_hint(width, "Runtime status unavailable")
@@ -1758,7 +1798,7 @@ def get_prompt_session() -> PromptSession:
 
         prompt_session = PromptSession(
             key_bindings=bindings,
-            bottom_toolbar=lambda: _composer_status(get_app().output.get_size().columns),
+            bottom_toolbar=lambda: _composer_status(get_app().output.get_size().columns, hints=("Back (Esc)",)),
             reserve_space_for_menu=8,
             complete_while_typing=True,
             style=THEMES[current_theme()][1],

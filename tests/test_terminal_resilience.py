@@ -34,17 +34,19 @@ def runtime_status(monkeypatch):
 ])
 def test_footer_pairs_mode_and_permissions_with_right_aligned_model_and_usage(runtime_status, width, mode, label):
     runtime_status[0].set_permission_mode(mode, persist=False)
-    line = to_plain_text(ui._composer_status(width))
+    line, hints = to_plain_text(ui._composer_status(width)).splitlines()
     assert line.startswith("  Solo") and label in line
     assert line.endswith("v4-flash  ")
-    assert ui._terminal_width(line) == width and "\n" not in line
+    assert ui._terminal_width(line) == ui._terminal_width(hints) == width
+    assert f"{label} (Shift+Tab)" in line or "Permissions (Shift+Tab)" in hints
+    assert (line + hints).count("Shift+Tab") == 1 and "0.0k / 200k" in hints
 
 
 @pytest.mark.parametrize("width", [1, 12, 24, 32, 40])
 def test_extremely_small_status_prioritizes_permissions(runtime_status, width):
     runtime_status[0].set_permission_mode("full-access", persist=False)
-    line = to_plain_text(ui._composer_status(width))
-    assert ui._terminal_width(line) == width
+    line, details = to_plain_text(ui._composer_status(width)).splitlines()
+    assert ui._terminal_width(line) == ui._terminal_width(details) == width
     if width >= len("Full access"):
         assert "Full access" in line
 
@@ -52,7 +54,7 @@ def test_extremely_small_status_prioritizes_permissions(runtime_status, width):
 def test_status_uses_live_session_settings(runtime_status):
     runtime_status[0].set_permission_mode("auto-review", persist=False)
     line = to_plain_text(ui._composer_status(100))
-    assert "Auto-review" in line and "deepseek/v4-flash" in line
+    assert "Auto-review (Shift+Tab)" in line and "deepseek/v4-flash" in line
 
 
 @pytest.mark.parametrize("mode,label", [
@@ -68,8 +70,8 @@ def test_unicode_runtime_identity_uses_display_columns(runtime_status):
     _context, runtime = runtime_status
     runtime.provider_id = "模型"
     runtime.model = "模型/中文e\u0301" * 30
-    line = to_plain_text(ui._composer_status(56))
-    assert ui._terminal_width(line) == 56
+    line, details = to_plain_text(ui._composer_status(56)).splitlines()
+    assert ui._terminal_width(line) == ui._terminal_width(details) == 56
     assert "Default" in line and line.endswith("…  ")
 
 

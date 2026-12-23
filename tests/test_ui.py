@@ -36,19 +36,25 @@ def test_auth_surface_cleanup_handles_concurrent_close_without_hiding_other_fail
         terminal.close()
 
 
-@pytest.mark.parametrize("window", [200_000, 1_048_576, 1_000_000])
-def test_footer_summarizes_live_context_once_on_one_line(monkeypatch, window) -> None:
+@pytest.mark.parametrize("window,limit", [(200_000, "200k"), (1_048_576, "1M"), (1_000_000, "1M")])
+def test_footer_reports_live_context_and_shortcuts_from_the_first_frame(monkeypatch, window, limit) -> None:
     from tests.helpers import display_session
 
     session = display_session(window=window)
     monkeypatch.setattr(ui, "status_context", session)
-    session.context_usage["estimated_input_tokens"] = window // 4
-    footer = to_plain_text(ui._composer_status(80))
-    assert "\n" not in footer and ui._terminal_width(footer) == 80
-    assert "Default" in footer and "Solo" in footer
-    assert "deepseek/v4-flash" in footer
-    assert "Context 25%" in footer and "tokens" not in footer
-    assert "PID" not in footer and "Sandbox off" not in footer
+    try:
+        for used, count in ((0, "0.0k"), (1_600, "1.6k"), (15_420, "15.4k")):
+            session.context_usage["estimated_input_tokens"] = used
+            primary, secondary = to_plain_text(ui._composer_status(80)).splitlines()
+            assert ui._terminal_width(primary) == ui._terminal_width(secondary) == 80
+            assert "Default" in primary and "Solo" in primary
+            assert primary.rstrip().endswith("deepseek/v4-flash")
+            assert "Default (Shift+Tab)" in primary and "Shift+Tab" not in secondary
+            assert secondary.lstrip().startswith("Steps (Ctrl+O)  Cancel (Esc)")
+            assert secondary.rstrip().endswith(f"Context {used / window:.1%}  {count} / {limit}")
+    finally:
+        session.close()
+        session.model.close()
 
 
 def test_status_line_allows_starting_before_runtime_authentication(monkeypatch) -> None:
@@ -235,9 +241,12 @@ def test_theme_keeps_terminal_background_and_distinguishes_errors(theme) -> None
 
     style = merge_styles([default_ui_style(), ui.THEMES[theme][1]])
     attrs = style.get_attrs_for_style_str
-    for role in ("composer", "card-content", "bottom-toolbar", "completion-menu"):
+    for role in ("composer", "card-content", "completion-menu"):
         assert attrs("class:" + role).bgcolor in ("", "default")
     assert not attrs("class:bottom-toolbar").reverse
+    assert attrs("class:bottom-toolbar").bgcolor == "adc6df"
+    assert attrs("class:bottom-toolbar").color == "223d58"
+    assert attrs("class:bottom-toolbar.warning").color == "842c11"
     assert attrs("class:user-message.label").bold
     assert attrs("class:prompt").color == attrs("class:completion-menu.completion.current").color
     assert len({attrs("class:" + role).color for role in ("success", "warning", "error")}) == 3
@@ -440,6 +449,8 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
             menu_row = next(i for i, line in enumerate(lines) if labels[0] in line)
             status_row = next(i for i, line in enumerate(lines) if line.startswith("  Solo"))
             assert composer_row < menu_row < status_row
+            assert "Complete (Tab)" in lines[status_row + 1]
+            assert "Shift+Tab" not in lines[status_row]
             assert menu_row - (composer_row + 1) - 1 == status_row - (menu_row + 4) - 1 == 1
             assert lines[menu_row].startswith("  › " + labels[0])
             assert buffer.text == "/"
@@ -597,7 +608,7 @@ def test_selection_surface_replaces_status_with_keyboard_help() -> None:
         scroll_position=0,
     )
 
-    assert "↑/↓ move   Enter confirm   Esc back   type to filter" in to_plain_text(terminal._bottom_toolbar())
+    assert "Move (↑/↓)   Confirm (Enter)   Back (Esc)   type to filter" in to_plain_text(terminal._bottom_toolbar())
 
 
 def test_selection_viewport_follows_the_selected_option() -> None:

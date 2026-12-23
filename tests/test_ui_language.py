@@ -37,11 +37,12 @@ def runtime_status(monkeypatch):
 @pytest.mark.parametrize("width", [40, 56, 100])
 def test_english_footer_and_chinese_inline_choices_fit_display_columns(width, language, runtime_status):
     language[0] = "zh"
-    line = to_plain_text(ui._composer_status(width))
+    line, details = to_plain_text(ui._composer_status(width)).splitlines()
     assert "Default" in line
     assert ui.permission_label("default") == "默认权限"
-    assert "0.0%" not in line
-    assert ui._terminal_width(line) == width and "\n" not in line
+    assert "Default (Shift+Tab)" in line or "Permissions (Shift+Tab)" in details
+    assert "0.0k / 200k" in details
+    assert ui._terminal_width(line) == ui._terminal_width(details) == width
 
     terminal = ui.TerminalInterface(lambda _message: None)
     terminal._selection = ui.SelectionSurface(
@@ -63,9 +64,10 @@ def test_coordinator_preserves_a_short_model_name_at_40_columns(language, runtim
         status=runtime_status.status, project=SimpleNamespace(active_count=3),
         mode="coordinator", model=runtime_status.model,
     ))
-    line = to_plain_text(ui._composer_status(40))
+    line, details = to_plain_text(ui._composer_status(40)).splitlines()
     assert line.split() == ["Coordinator", "(3)", "Auto-review", "gpt-5.5"]
-    assert ui._terminal_width(line) == 40
+    assert "Permissions (Shift+Tab)" in details
+    assert ui._terminal_width(line) == ui._terminal_width(details) == 40
 
 
 def test_login_recording_and_unavailable_hints_stay_english(language, monkeypatch):
@@ -79,10 +81,37 @@ def test_login_recording_and_unavailable_hints_stay_english(language, monkeypatc
         terminal._recording_stop = ui.Event()
         terminal._recording_seconds = 30
         lines = to_plain_text(terminal._bottom_toolbar()).splitlines()
-        assert [line.strip() for line in lines] == ["Recording (30s limit)", "Enter finish   Esc cancel"]
+        assert [line.strip() for line in lines] == ["Recording (30s limit)", "Finish (Enter)   Cancel (Esc)"]
         terminal._recording_stop = None
         monkeypatch.setattr(ui, "status_context", object())
         assert to_plain_text(terminal._bottom_toolbar()).strip() == "Runtime status unavailable"
+    finally:
+        terminal.close()
+
+
+def test_footer_shows_known_usage_and_keys_for_the_current_input(monkeypatch):
+    status = SimpleNamespace(
+        permission_mode="default", provider="local", model="custom",
+        estimated_input_tokens=1234, context_window=None,
+    )
+    context = SimpleNamespace(mode="solo", project=None, model=object(), status=lambda: status)
+    monkeypatch.setattr(ui, "status_context", context)
+    terminal = ui.TerminalInterface(lambda _: None)
+    try:
+        def details():
+            return to_plain_text(terminal._bottom_toolbar()).splitlines()[-1].strip()
+
+        assert details().endswith("Context 1.2k")
+        assert "%" not in details()
+        terminal._waiting = "Waiting"
+        assert details().startswith("Cancel (Esc)") and "Shift+Tab" not in to_plain_text(terminal._bottom_toolbar())
+        terminal._waiting = None
+        terminal._input_request = ui.Queue()
+        assert details().startswith("Confirm (Enter)  Back (Esc)")
+        terminal._input_request = None
+        assert details().startswith("Steps (Ctrl+O)")
+        terminal._quiet_input = True
+        assert not terminal._bottom_toolbar()
     finally:
         terminal.close()
 
@@ -140,13 +169,13 @@ def test_existing_terminal_renders_language_changes_and_chinese_borders(columns,
         task = asyncio.create_task(terminal.app.run_async(set_exception_handler=False))
         try:
             await until(lambda: any("ask or /command" in line for line in screen_lines(terminal)))
-            english_footer = screen_lines(terminal)[-1]
+            english_footer = screen_lines(terminal)[-2:]
             language[0] = "zh"
             ui.print_info("中文消息和 e\u0301 组合字符 " * 8)
             terminal.app.invalidate()
             await until(lambda: any("提问或输入 /命令" in line for line in screen_lines(terminal)))
             lines = screen_lines(terminal)
-            assert lines[-1] == english_footer
+            assert lines[-2:] == english_footer
             assert any("╴ 系统 ╶" in line for line in lines)
             assert all(ui._terminal_width(line) <= columns for line in lines)
             transcript = lines[:terminal.output.render_info.window_height]
@@ -155,7 +184,8 @@ def test_existing_terminal_renders_language_changes_and_chinese_borders(columns,
             language[0] = "en"
             terminal.app.invalidate()
             await until(lambda: any("ask or /command" in line for line in screen_lines(terminal)))
-            assert "Default" in screen_lines(terminal)[-1]
+            assert "Default" in screen_lines(terminal)[-2]
+            assert "(Shift+Tab)" in "".join(screen_lines(terminal)[-2:])
             assert any("╴ System ╶" in line for line in screen_lines(terminal))
         finally:
             terminal.app.exit()
@@ -205,7 +235,7 @@ def screen_lines(terminal):
 
 @pytest.mark.parametrize("locale", ["en", "zh"])
 @pytest.mark.parametrize("long_labels", [False, True])
-def test_busy_coordinator_keeps_one_status_row_below_the_input_after_resize(
+def test_busy_coordinator_keeps_both_status_rows_below_the_input_after_resize(
     locale, long_labels, language, runtime_status, monkeypatch,
 ):
     language[0] = locale
@@ -231,9 +261,9 @@ def test_busy_coordinator_keeps_one_status_row_below_the_input_after_resize(
                 size[0] = Size(rows=16, columns=width)
                 terminal.app.invalidate()
                 await until(lambda: terminal.output.render_info.window_width == width - 1
-                            and "未发送" in screen_lines(terminal)[-3])
-                assert terminal.output.render_info.window_height == 12
-                top, draft, bottom, footer = screen_lines(terminal)[-4:]
+                            and "未发送" in screen_lines(terminal)[-4])
+                assert terminal.output.render_info.window_height == 11
+                top, draft, bottom, footer, details = screen_lines(terminal)[-5:]
                 assert top == "╭" + "─" * (width - 2) + "╮"
                 assert draft.startswith("│ ❯ 未发送") and bottom == "╰" + "─" * (width - 2) + "╯"
                 assert f"({project.active_count})" in footer
@@ -246,8 +276,16 @@ def test_busy_coordinator_keeps_one_status_row_below_the_input_after_resize(
                 else:
                     assert "Auto-review" in footer
                     if width >= 80:
-                        assert "deepseek/v4-flash" in footer and "Context 8%" in footer
-                assert all(ui._terminal_width(line) == width for line in (top, draft, bottom, footer))
+                        assert "deepseek/v4-flash" in footer
+                assert "200k" in details
+                assert all(row.count("(") == row.count(")") for row in (footer, details))
+                if width >= 39:
+                    assert (footer + details).count("(Shift+Tab)") == 1
+                if width >= 80:
+                    assert "Context 7.7%  15.4k / 200k" in details
+                    assert ("Full access" if long_labels else "Auto-review") + " (Shift+Tab)" in footer
+                    assert "Steps (Ctrl+O)" in details and "Cancel (Esc)" in details
+                assert all(ui._terminal_width(line) == width for line in (top, draft, bottom, footer, details))
         finally:
             terminal.app.exit()
             await asyncio.wait_for(task, 5)
@@ -287,12 +325,12 @@ def test_chinese_selection_renders_one_row_per_option_after_resize(language, run
                 info = terminal.output.render_info
                 assert all(info.get_height_for_line(line) == 1 for line in range(info.content_height))
                 assert any("筛选:" in line for line in screen_lines(terminal))
-                assert "Enter confirm   Esc back" in screen_lines(terminal)[-1]
+                assert "Confirm (Enter)   Back (Esc)" in screen_lines(terminal)[-1]
                 assert all(ui._terminal_width(line) <= width for line in screen_lines(terminal))
             language[0] = "en"
             terminal.app.invalidate()
             await until(lambda: any("Filter:" in line for line in screen_lines(terminal)))
-            assert any("Esc back" in line for line in screen_lines(terminal))
+            assert any("Back (Esc)" in line for line in screen_lines(terminal))
             pipe.send_text("\x1b[A")
             await until(lambda: any("› module-28" in line for line in screen_lines(terminal)))
             pipe.send_text("module-03")

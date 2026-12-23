@@ -61,7 +61,7 @@ def test_live_command_folds_after_answer_and_ignores_approval_time(make_runner, 
     assert any("running" in line and line.count("command-output") == 2 for line in seen)
     closed = terminal.transcript.render()
     assert "Run the check" in closed and "The check is complete" in closed
-    assert "Worked for 5s" in closed and "Ctrl+O" in closed
+    assert "Worked for 5s" in closed and "Expand (Ctrl+O)" in closed
     header = next(line for line in closed.splitlines() if "Ctrl+O" in line)
     speaker = terminal.cards[-1].name
     assert header.startswith(f"  {speaker} ─") and "▸" in header
@@ -69,6 +69,7 @@ def test_live_command_folds_after_answer_and_ignores_approval_time(make_runner, 
     terminal._main_panel()
     terminal._toggle_activity(next(iter(terminal._activity_rows)))
     opened = terminal.transcript.render()
+    assert "Collapse (Ctrl+O)" in opened
     assert opened.count("command-output") == 2
     assert "  Activity ─" in opened and f"  {speaker} ─" in opened
     assert "Checking now" in opened and "Commands: 1 recorded" in opened
