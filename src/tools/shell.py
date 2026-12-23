@@ -11,6 +11,7 @@ from typing import Annotated
 from penhin import CancellationToken, ToolContext, ToolResult, safe_value, tool
 from pydantic import Field
 from penhin_code.result import Result
+from penhin_code.tools.outputs import MAX_TOOL_OUTPUT_LINES
 from penhin_code.tools.processes import SHELL_NAME, SHELL_PATH, run_command
 from penhin_code.tools.workspace import (
     current_workspace,
@@ -20,7 +21,7 @@ from penhin_code.tools.workspace import (
 
 USAGE_INSTRUCTIONS = (
     "Shell commands start in the workspace root and run without an OS sandbox.\n"
-    "Run tests as a standalone command, e.g. python -m pytest -q tests/test_example.py. "
+    'Run tests directly, e.g. bash(command="python -m pytest -q tests/test_example.py", tail_lines=20). '
     "Avoid 2>&1, pipes to head/tail and trailing commands that can hide failures or change the exit code. "
     "Bash returns stdout in value.message and stderr in value.error. If truncated, use read on "
     "value.data.stdout_output.output or value.data.stderr_output.output before rerunning. "
@@ -141,18 +142,21 @@ def _command_paths(command: str) -> list[str]:
 
 
 # Bind saved approvals to the interpreter without publishing its full path to the model.
-@tool(version=f"4/{SHELL_PATH}", description=(
+@tool(version=f"5/{SHELL_PATH}", description=(
     f"Run a foreground command with {SHELL_NAME} in the workspace and wait for exit "
-    "(default 300s, maximum 86400s). Read saved logs via output: references, up to 32 MiB per stream."
+    "(default 300s, maximum 86400s). Use tail_lines to limit each returned stream without piping. "
+    "Read saved logs via output: references, up to 32 MiB per stream."
 ))
 def bash(
     command: str,
     context: ToolContext,
     timeout_seconds: Annotated[float, Field(gt=0, le=86400)] = 300,
+    tail_lines: Annotated[int, Field(strict=True, ge=1, le=MAX_TOOL_OUTPUT_LINES)] = MAX_TOOL_OUTPUT_LINES,
 ) -> ToolResult:
     return run_bash(
         command,
         timeout_seconds,
+        tail_lines=tail_lines,
         cancellation=context.cancellation,
         call_id=context.invocation_id,
     ).to_tool_result()
@@ -233,16 +237,68 @@ def command_preflight(command: str) -> Result | None:
 TOOLS = (bash,)
 
 
+def _runs_tests(words: list[str]) -> bool:
+    index = 0
+    while index < len(words) and re.match(r"\w+=", words[index]):
+        index += 1
+    if words[index:index + 1] == ["timeout"]:
+        index += 2
+    if words[index:index + 2] in (["uv", "run"], ["poetry", "run"]):
+        index += 2
+    if index >= len(words):
+        return False
+    name = Path(words[index].strip("\"'")).name.lower().removesuffix(".exe")
+    args = words[index + 1:index + 3]
+    if re.fullmatch(r"python[.\d]*|py", name):
+        return args in (["-m", "pytest"], ["-m", "unittest"])
+    if name in {"npm", "pnpm", "yarn", "bun", "go", "cargo", "dotnet"}:
+        return args[:1] == ["test"] or args == ["run", "test"]
+    return name in {"pytest", "py.test"}
+
+
+# Skip quoted text, escapes and comments before looking for a pipe. Descriptor
+# duplication such as 2>&1 stays with the command on the left of the pipe.
+_SHELL_BOUNDARIES = re.compile(
+    r"""\\[\s\S]|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\S)#[^\n]*"""
+    r"""|(?P<op>\|\||\|&?|&&|(?<![<>])&(?!>)|[;()\n])"""
+)
+
+
+def has_test_pipeline(command: str) -> bool:
+    """Recognize common piped test commands for diagnostics only, never for authorization."""
+    if "|" not in command:
+        return False
+    start = 0
+    for match in _SHELL_BOUNDARIES.finditer(command):
+        if not (op := match["op"]):
+            continue
+        if op in {"|", "|&"}:
+            try:
+                words = shlex.split(command[start:match.start()], posix=False)
+            except ValueError:
+                return False
+            if _runs_tests(words):
+                return True
+        start = match.end()
+    return False
+
+
 def run_bash(
     command: str,
     timeout_seconds: float = 300,
     *,
+    tail_lines: int = MAX_TOOL_OUTPUT_LINES,
     cancellation: CancellationToken | None = None,
     call_id: str = "",
 ) -> Result:
     if not 0 < timeout_seconds <= 86400:
         return Result.failure(
             "timeout_seconds must be between 0 and 86400", code="invalid_timeout"
+        )
+    if type(tail_lines) is not int or not 1 <= tail_lines <= MAX_TOOL_OUTPUT_LINES:
+        return Result.failure(
+            f"tail_lines must be an integer between 1 and {MAX_TOOL_OUTPUT_LINES}",
+            code="invalid_tail_lines",
         )
     blocked = command_preflight(command)
     if blocked is not None:
@@ -254,7 +310,10 @@ def run_bash(
     cancellation.check()
     try:
         with workspace.writing(cancellation):
-            return run_command(workspace, command, timeout_seconds, cancellation, call_id)
+            return run_command(
+                workspace, command, timeout_seconds, cancellation, call_id,
+                tail_lines=tail_lines, test_pipeline=has_test_pipeline(command),
+            )
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         return Result.failure(redact_text(str(error)), code="command_failed")
 

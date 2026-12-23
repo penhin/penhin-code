@@ -13,7 +13,7 @@ from pathlib import Path
 from penhin.auth.secrets import redact_text, scrubbed_environment
 from penhin_code.config import load_config
 from penhin_code.result import Result
-from penhin_code.tools.outputs import MAX_TOOL_OUTPUT_BYTES, bound_text
+from penhin_code.tools.outputs import MAX_TOOL_OUTPUT_BYTES
 
 
 FINAL_DRAIN_BYTES = 1024 * 1024
@@ -200,7 +200,9 @@ def _wait(process, stdout, stderr, deadline, cancellation):
                 _drain_remaining(read, stream)
 
 
-def run_command(workspace, command, timeout_seconds, cancellation, call_id) -> Result:
+def run_command(
+    workspace, command, timeout_seconds, cancellation, call_id, *, tail_lines: int, test_pipeline: bool,
+) -> Result:
     """Finish cleanup and record the command before returning or propagating cancellation."""
     def stream(channel):
         callback = workspace.on_output
@@ -236,6 +238,7 @@ def run_command(workspace, command, timeout_seconds, cancellation, call_id) -> R
                 "command": redact_text(command),
                 "state": state,
                 "returncode": process.returncode,
+                "test_pipeline": test_pipeline,
                 "timeout": state == "timed_out",
                 "cancelled": state == "cancelled",
                 "duration_seconds": round(time.monotonic() - started, 3),
@@ -243,11 +246,28 @@ def run_command(workspace, command, timeout_seconds, cancellation, call_id) -> R
             })
 
     budget = MAX_TOOL_OUTPUT_BYTES // 2 if stdout.total_bytes and stderr.total_bytes else MAX_TOOL_OUTPUT_BYTES
-    out = bound_text(stdout.text, max_bytes=budget, keep="tail").text
-    err = bound_text(stderr.text, max_bytes=budget, keep="tail").text
+    out = stdout.preview(max_bytes=budget, max_lines=tail_lines)
+    err = stderr.preview(max_bytes=budget, max_lines=tail_lines)
     timed_out = state == "timed_out"
+    meta = {
+        "code": "timeout" if timed_out else "ok" if state == "completed" else "command_failed",
+        "test_pipeline": test_pipeline,
+        "truncated": stdout.total_bytes > len(out.encode("utf-8"))
+        or stderr.total_bytes > len(err.encode("utf-8")),
+        "stdout_bytes": stdout.total_bytes,
+        "stderr_bytes": stderr.total_bytes,
+        "tail_preserved": True,
+        "tail_lines": tail_lines,
+        "timeout_seconds": timeout_seconds,
+    }
+    if test_pipeline and state == "completed":
+        meta["code"] = "unverified_test_exit"
+        meta["next_step"] = (
+            "The shell exit code belongs to a pipeline. Run the test command alone "
+            "with tail_lines to verify its result."
+        )
     return Result(
-        ok=state == "completed",
+        ok=meta["code"] == "ok",
         message=out,
         error=f"Timeout ({timeout_seconds:g}s)\n{err}".rstrip() if timed_out else err,
         data={
@@ -256,13 +276,5 @@ def run_command(workspace, command, timeout_seconds, cancellation, call_id) -> R
             "stdout_output": stdout.details(),
             "stderr_output": stderr.details(),
         },
-        meta={
-            "code": "timeout" if timed_out else "ok" if state == "completed" else "command_failed",
-            "truncated": stdout.total_bytes > len(out.encode("utf-8"))
-            or stderr.total_bytes > len(err.encode("utf-8")),
-            "stdout_bytes": stdout.total_bytes,
-            "stderr_bytes": stderr.total_bytes,
-            "tail_preserved": True,
-            "timeout_seconds": timeout_seconds,
-        },
+        meta=meta,
     )

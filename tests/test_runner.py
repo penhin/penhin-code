@@ -60,7 +60,7 @@ def test_real_file_tools_and_approval_share_the_core_loop(tmp_path, make_runner)
     assert events[-1] == "run_summary"
     tools = {item["name"]: item for item in provider.requests[0].tools}
     assert set(tools) == {"read", "edit", "bash", "ask_user"}
-    assert set(tools["bash"]["input_schema"]["properties"]) == {"command", "timeout_seconds"}
+    assert set(tools["bash"]["input_schema"]["properties"]) == {"command", "timeout_seconds", "tail_lines"}
 
 
 def test_pending_background_command_cannot_be_approved_as_foreground(make_runner, tmp_path):
@@ -97,6 +97,7 @@ def test_shell_permission_choices(tmp_path, make_runner, reply, expected):
     runner, _ = make_runner(call("bash", {"command": "touch created.txt"}), text())
     assert runner.run("create").status == "waiting"
     assert runner.resume(runner.input_request.id, reply).status == "complete"
+    assert runner.snapshot()["report"]["approval_reasons"] == {"bash.default": 1}
     assert (tmp_path / "created.txt").exists() == expected
     assert runner.approval.is_approved(
         bash, {"command": "touch created.txt"}

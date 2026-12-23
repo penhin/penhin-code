@@ -31,6 +31,13 @@ def report_text(summary):
             "命令：共 {count} 条记录，{passed} 条退出码为 0",
             count=len(commands), passed=passed,
         ))
+        pipelines = sum(bool(item.get("test_pipeline")) for item in commands)
+        if pipelines:
+            lines.append(tr(
+                "Piped test commands: {count}. Shell exit codes alone cannot confirm their test results.",
+                "含 {count} 条测试管道，单凭管道退出码无法确认测试结果。",
+                count=pipelines,
+            ))
     if summary.get("failures"):
         lines.append(tr("Earlier tool failures: {count}", "过程记录含 {count} 次工具失败", count=len(summary["failures"])))
     return terminal_text("\n".join(lines))

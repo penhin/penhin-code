@@ -175,6 +175,14 @@ def test_finished_turn_has_a_compact_report_without_claiming_success(display):
     assert len(compact.splitlines()) <= 6
 
 
+def test_summary_distinguishes_pipeline_exit_from_test_exit(monkeypatch):
+    monkeypatch.setattr(outputs.ui, "get_language", lambda: "zh")
+    summary = {"commands": [{"returncode": 0, "test_pipeline": True}, {"returncode": 0}]}
+    report = outputs.report_text(summary)
+    assert "2 条退出码为 0" in report
+    assert "1 条测试管道" in report
+
+
 def test_browser_cancel_does_not_read_output(monkeypatch, display):
     def cancel(*args, **kwargs):
         raise EOFError()

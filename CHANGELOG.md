@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Added
+
+- Limit the lines returned per Bash stream with `tail_lines`, keeping live output, saved logs and the original shell exit code. Flag recognized test pipelines whose exit code cannot verify the test result.
+- Count new approval requests by reason in task reports and evaluation results.
+
 ### Changed
 
 - Show five common actions on `/`. Type a name to find more commands and skills, or use `/help` for the command list. Use `/module` in chat. Plain `module` is now a message.
@@ -16,7 +21,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Removed
 
-- Remove `task_output`, `task_stop` and the `run_in_background` argument. Pending calls from older Bash contracts must be reissued for version 4. Saved output references remain readable.
+- Remove `task_output`, `task_stop` and the `run_in_background` argument. Pending calls from older Bash contracts must be reissued for version 5. Saved output references remain readable.
 
 ### Fixed
 

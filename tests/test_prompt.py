@@ -24,6 +24,7 @@ def test_normal_prompt_keeps_tool_descriptions_in_the_native_catalog(make_runner
     assert "/plan" not in request.system
     assert "snapshot_id" in request.system
     assert "python -m pytest -q" in request.system
+    assert "tail_lines" in request.system
     assert "exit code" in request.system
 
 

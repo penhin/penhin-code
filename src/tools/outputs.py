@@ -179,7 +179,12 @@ class OutputStream:
 
     @property
     def text(self):
-        return bound_text(self.tail.decode("utf-8", errors="ignore"), keep="tail").text
+        return self.preview(max_bytes=MAX_TOOL_OUTPUT_BYTES, max_lines=MAX_TOOL_OUTPUT_LINES)
+
+    def preview(self, *, max_bytes: int, max_lines: int) -> str:
+        """Slice the redacted tail once, keeping line endings (including empty lines)."""
+        text = self.tail[-max_bytes:].decode("utf-8", errors="ignore")
+        return "".join(text.splitlines(keepends=True)[-max_lines:])
 
     def details(self):
         return {

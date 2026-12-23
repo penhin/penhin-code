@@ -37,6 +37,34 @@ def test_mutating_flags_and_uncertain_shell_are_not_statically_allowed(command):
     assert review_bash(command).decision == ASK_USER
 
 
+def test_report_counts_permission_prompts_once_through_restart_and_reply(make_runner):
+    command = "echo approved > result.txt"
+    session, _ = make_runner(
+        call("bash", {"command": "git status --short"}, "routine"),
+        call("bash", {"command": "cat .env"}, "blocked"),
+        call("bash", {"command": command}, "requested"),
+        mode="auto-review",
+    )
+    assert session.run("check").status == "waiting"
+    first = session.snapshot()
+    assert first["waiting"]["payload"]["reason"] == "bash.compound_or_unsupported"
+    assert first["report"]["approval_reasons"] == {"bash.compound_or_unsupported": 1}
+    session.close()
+
+    resumed, _ = make_runner(
+        call("bash", {"command": command}, "granted"),
+        call("edit", {"creates": [{"path": "note.txt", "content": "new"}]}, "write"),
+        text(), mode="auto-review", session_id=session.core.id,
+    )
+    assert resumed.run().status == "waiting"
+    assert resumed.resume(first["request"]["id"], "2").status == "waiting"
+    assert resumed.snapshot()["waiting"]["payload"]["reason"] == "edit"
+    assert resumed.resume(resumed.input_request.id, "4").status == "complete"
+    assert resumed.snapshot()["report"]["approval_reasons"] == {
+        "bash.compound_or_unsupported": 1, "edit": 1,
+    }
+
+
 def test_preflight_blocks_before_asking_and_matches_execution(make_runner):
     runner, _ = make_runner(
         call("bash", {"command": "cat /etc/passwd"}), text(),

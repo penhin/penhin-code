@@ -15,12 +15,118 @@ from uuid import uuid4
 import pytest
 
 from penhin import CancellationToken, ToolResult
-from penhin_code.tools.shell import run_bash
+from penhin_code.tools.shell import has_test_pipeline, run_bash
 from penhin_code.tools.workspace import Workspace, using_workspace
 from tests.helpers import call, text
+from tests.test_runner import results
 
 
 PYTHON = "python" if os.name == "nt" else "python3"
+
+
+def test_tail_lines_limits_each_preview_without_changing_exit_or_logs(tmp_path, make_runner):
+    (tmp_path / "finish.py").write_text(
+        "import sys\n"
+        "for stream in (sys.stdout, sys.stderr):\n"
+        "    print('first', '第二行', 'last', sep='\\n', file=stream)\n"
+        "sys.exit(7)\n", encoding="utf-8",
+    )
+    command = f"{PYTHON} finish.py"
+    runner, _ = make_runner(call("bash", {"command": command, "tail_lines": 2}), text(), mode="full-access")
+    assert runner.run("check").status == "complete"
+    result, = results(runner)
+    assert result["error"] == "command_failed"
+    value = result["value"]
+    assert value["data"]["returncode"] == 7
+    assert value["message"].splitlines() == value["error"].splitlines() == ["第二行", "last"]
+    assert value["meta"]["truncated"]
+    record, = runner.snapshot()["report"]["commands"]
+    assert record["command"] == command and record["returncode"] == 7
+    for output in record["outputs"]:
+        assert not output["storage_truncated"]
+        assert runner.workspace.outputs.read(output["output"]).message.splitlines() == ["first", "第二行", "last"]
+
+
+def test_tail_lines_counts_trailing_empty_lines_once_even_after_long_output(tmp_path):
+    (tmp_path / "many.py").write_text("print('old\\n' * 2500 + 'last\\n')\n")
+    with using_workspace(Workspace(tmp_path)):
+        result = run_bash(f"{PYTHON} many.py", tail_lines=2)
+    assert result.message.splitlines() == ["last", ""]
+    assert result.meta["truncated"]
+
+
+@pytest.mark.parametrize("invalid", [0, -1, 2001, True, 1.5])
+def test_invalid_tail_lines_never_request_permission_or_run(make_runner, tmp_path, invalid):
+    args = {"command": "echo unexpected > marker", "tail_lines": invalid}
+    runner, _ = make_runner(call("bash", args), text())
+    assert runner.run("invalid limit").status == "complete"
+    assert results(runner)[0]["error"] == "invalid_arguments"
+    assert runner.snapshot()["report"]["approval_reasons"] == {}
+    with using_workspace(Workspace(tmp_path)):
+        assert run_bash(**args).meta["code"] == "invalid_tail_lines"
+    assert not (tmp_path / "marker").exists()
+
+
+def test_piped_pytest_zero_is_not_evidence_of_a_passing_test(tmp_path, make_runner, monkeypatch):
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_broken.py").write_text("def test_broken(): assert 1 == 2\n")
+    command = f"{PYTHON} -m pytest -q test_broken.py"
+    # The reader consumes the whole stream and succeeds even when pytest fails.
+    (tmp_path / "reader.py").write_text("import sys\nprint(sys.stdin.read().strip())\n")
+    piped = f"{command} 2>&1 | {PYTHON} reader.py"
+    runner, _ = make_runner(
+        call("bash", {"command": piped}, "pipeline"),
+        call("bash", {"command": command, "tail_lines": 1}, "direct"),
+        text(), mode="auto-review",
+    )
+    assert runner.run("check tests").status == "waiting"
+    assert runner.resume(runner.input_request.id, "1").status == "complete"
+    pipeline, direct = results(runner)
+    assert "1 failed" in pipeline["value"]["message"]
+    assert pipeline["value"]["data"]["returncode"] == 0
+    assert pipeline["error"] == "unverified_test_exit"
+    assert "tail_lines" in pipeline["value"]["meta"]["next_step"]
+    assert direct["error"] == "command_failed"
+    assert direct["value"]["data"]["returncode"] == 1
+    assert "1 failed" in direct["value"]["message"]
+    report = runner.snapshot()["report"]
+    assert report["approval_reasons"] == {"bash.compound_or_unsupported": 1}
+    commands = report["commands"]
+    assert [c["command"] for c in commands] == [piped, command]
+    assert [c.get("test_pipeline", False) for c in commands] == [True, False]
+    assert runner.report.evidence_counts()["test_pipelines"] == 1
+
+
+@pytest.mark.parametrize("command", [
+    "pytest -q | tail -10",
+    "cd project && PYTHONPATH=src python3.12 -m pytest -q 2>&1|tail -10",
+    "uv run pytest |& tee tests.log",
+    ".venv/Scripts/python.exe -m unittest | head",
+    "npm test | tail",
+    "pytest -q 2>&1 |\n tee test.log",
+    "echo ready;\npytest -q | tail",
+])
+def test_recognizes_test_output_piped_to_another_command(command):
+    assert has_test_pipeline(command)
+
+
+@pytest.mark.parametrize("command", [
+    "grep pytest tests/example.py | head",
+    "echo 'pytest -q | tail'",
+    "pytest -k '|'",
+    "pytest -k 'a | b'",
+    "pytest --override-ini='filterwarnings=a|b'",
+    r"pytest path\|name",
+    "pytest # documentation\nls | head",
+    "pytest -q;\nls | head",
+    "pytest -q &&\nls | head",
+    "pytest -q || exit 1",
+    "pytest -q && git diff | head",
+    "echo arguments | pytest -q",
+])
+def test_unrelated_pipes_do_not_invalidate_a_command(command):
+    assert not has_test_pipeline(command)
 
 
 @pytest.mark.parametrize("code", [0, 7])

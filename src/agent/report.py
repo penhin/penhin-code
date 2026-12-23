@@ -103,6 +103,7 @@ class CodingReport:
                 "baseline": workspace_snapshot(self.root),
                 "preexisting": dirty_paths(),
                 "commands": [],
+                "approval_reasons": {},
                 "failures": [],
                 "usage": [],
                 "compactions": [],
@@ -114,6 +115,13 @@ class CodingReport:
         with self.lock:
             if self.state:
                 self.state.setdefault(field, []).append(safe_value(value))
+                self._save()
+
+    def count_approval(self, reason: str):
+        with self.lock:
+            if self.state:
+                counts = self.state.setdefault("approval_reasons", {})
+                counts[reason] = counts.get(reason, 0) + 1
                 self._save()
 
     def finish(self, status):
@@ -155,6 +163,7 @@ class CodingReport:
             commands = self.state.get("commands", [])
             return {
                 "commands": len(commands),
+                "test_pipelines": sum(bool(command.get("test_pipeline")) for command in commands),
                 "nonzero_exits": sum(
                     command.get("returncode") not in (None, 0) and not command.get("cancelled")
                     for command in commands

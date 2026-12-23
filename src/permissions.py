@@ -104,9 +104,14 @@ class ApprovalFlow:
             or self.is_approved(tool, arguments)
         ):
             return Permission()
-        if mode == "auto-review" and tool.name == "bash":
-            if review_bash(arguments.get("command"), runtime).decision == ALLOW:
-                return Permission()
+        reason = tool.name if tool.name in {"edit", "remember_project"} else "plugin"
+        if tool.name == "bash":
+            reason = "bash.default"
+            if mode == "auto-review":
+                review = review_bash(arguments.get("command"), runtime)
+                if review.decision == ALLOW:
+                    return Permission()
+                reason = f"bash.{review.evidence}"
         preview = ""
         if tool.name == "edit":
             from penhin_code.tools.files import edit_approval_preview
@@ -121,6 +126,7 @@ class ApprovalFlow:
                 "tool": tool.name,
                 "arguments": arguments,
                 "fingerprint": tool.fingerprint,
+                "reason": reason,
                 "preview": preview,
             },
         )
