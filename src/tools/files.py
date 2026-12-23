@@ -320,6 +320,14 @@ def edit_preview(arguments: dict) -> str:
     )
 
 
+def _match_line_endings(text: str, old: str, new: str) -> tuple[str, str]:
+    # read presents lines with LF. Keep mixed-ending files byte-exact.
+    if "\r\n" in text and "\n" not in text.replace("\r\n", ""):
+        old = old.replace("\r\n", "\n").replace("\n", "\r\n")
+        new = new.replace("\r\n", "\n").replace("\n", "\r\n")
+    return old, new
+
+
 def run_edit(path: str | None = None, old: str | None = None, new: str | None = None, *, edits: list[dict[str, str]] | None = None) -> Result:
     if edits is not None:
         if any(value is not None for value in (path, old, new)):
@@ -330,7 +338,8 @@ def run_edit(path: str | None = None, old: str | None = None, new: str | None = 
     try:
         file_path = safe_path(path)
         with current_workspace().writing():
-            text = file_path.read_text(encoding="utf-8")
+            text = file_path.read_bytes().decode("utf-8")
+            old, new = _match_line_endings(text, old, new)
 
             count = text.count(old)
             if count == 0:
@@ -360,10 +369,12 @@ def _prepare_changes(edits, creates, *, require_snapshots=True) -> dict[Path, tu
         identity = hashlib.sha256(str(path).encode() + b"\0" + raw).hexdigest()[:24]
         if item.get("snapshot_id") is not None and identity != item["snapshot_id"]:
             raise ValueError(f"Stale read snapshot for {item['path']}")
-        original, current = prepared.get(path, (raw.decode("utf-8"), raw.decode("utf-8")))
-        if current.count(item["old"]) != 1:
+        text = raw.decode("utf-8")
+        original, current = prepared.get(path, (text, text))
+        old, new = _match_line_endings(original, item["old"], item["new"])
+        if current.count(old) != 1:
             raise ValueError(f"Expected one matching hunk in {item['path']}")
-        prepared[path] = (original, current.replace(item["old"], item["new"], 1))
+        prepared[path] = (original, current.replace(old, new, 1))
     for item in creates:
         if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("path", "content")):
             raise ValueError("Each create requires string path and content")

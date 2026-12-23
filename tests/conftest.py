@@ -1,8 +1,23 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 import pytest
+
+
+@pytest.fixture(scope="session", autouse=True)
+def headless_windows_terminal():
+    # prompt_toolkit defaults to a Win32 screen buffer, unavailable on CI.
+    if sys.platform == "win32" and not (sys.__stdout__ and sys.__stdout__.isatty()):
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import DummyInput
+        from prompt_toolkit.output import DummyOutput
+
+        with create_app_session(input=DummyInput(), output=DummyOutput()):
+            yield
+    else:
+        yield
 
 
 @pytest.fixture(autouse=True)

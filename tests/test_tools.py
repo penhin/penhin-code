@@ -1,6 +1,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -123,6 +125,22 @@ def test_edit_batch_rejects_a_stale_snapshot_without_changing_any_target() -> No
         current_workspace().cache.clear()
         first.unlink(missing_ok=True)
         second.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+@pytest.mark.parametrize("batch", [False, True])
+def test_edits_match_read_lines_and_keep_original_endings(tmp_path, newline, batch):
+    path = tmp_path / "note.txt"
+    path.write_bytes(newline.join([b"unchanged", b"before", b"end", b""]))
+    with using_workspace(Workspace(tmp_path)):
+        args = dict(path="note.txt", old="before\nend\n", new="after\nend\n")
+        if batch:
+            snapshot = run_read("note.txt").data["snapshot_id"]
+            result = run_edit(edits=[dict(args, snapshot_id=snapshot)])
+        else:
+            result = run_edit(**args)
+    assert result.ok
+    assert path.read_bytes() == newline.join([b"unchanged", b"after", b"end", b""])
 
 
 def test_bash_preserves_tail_without_duplicating_output_in_data() -> None:

@@ -101,7 +101,7 @@ def test_plain_pages_advance_across_blank_lines_on_the_same_snapshot(tmp_path, i
 
 @pytest.mark.parametrize(("prefix", "next_offset"), [("word", 2), ("word\n", 3), ("", 2)])
 def test_plain_page_stops_before_a_byte_truncated_line(tmp_path, inspect, prefix, next_offset):
-    (tmp_path / "notes.txt").write_text(prefix + "\n" + "界" * 20_000 + "\nend")
+    (tmp_path / "notes.txt").write_text(prefix + "\n" + "界" * 20_000 + "\nend", encoding="utf-8")
     page = inspect(path="notes.txt", line_numbers=False)
     assert page.message == prefix
     assert page.data["next_offset"] == next_offset

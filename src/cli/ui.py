@@ -1200,6 +1200,8 @@ class TerminalInterface:
                 finish_input(value)
                 return
             self.composer.buffer.history.append_string(value)
+            # A fast Up key can arrive before the next repaint loads history.
+            self.composer.buffer.load_history_if_not_yet_loaded()
             self._submit(value)
 
         @bindings.add("c-q", filter=Condition(self._can_restore_prompt))

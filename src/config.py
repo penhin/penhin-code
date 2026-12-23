@@ -4,6 +4,7 @@ import json
 import os
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from penhin_code.atomic_io import atomic_write_text
@@ -14,6 +15,8 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 ENV_FILE = CONFIG_DIR / ".env"
 DEFAULT_CONFIG = {"permission_mode": "default", "language": "en"}
 PACKAGE_NAME = "penhin-code"
+# Windows cannot replace an open file while the terminal reads preferences.
+_config_io = Lock()
 
 
 def get_version() -> str:
@@ -28,11 +31,10 @@ def get_version() -> str:
 
 
 def load_config() -> dict[str, Any]:
-    if not CONFIG_FILE.exists():
-        return dict(DEFAULT_CONFIG)
-
     try:
-        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        with _config_io:
+            text = CONFIG_FILE.read_text(encoding="utf-8")
+        data = json.loads(text)
     except (OSError, json.JSONDecodeError):
         return dict(DEFAULT_CONFIG)
 
@@ -43,12 +45,9 @@ def load_config() -> dict[str, Any]:
 
 
 def save_config(config: dict[str, Any]) -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(
-        CONFIG_FILE,
-        json.dumps(config, ensure_ascii=False, indent=2) + "\n",
-        mode=0o600,
-    )
+    text = json.dumps(config, ensure_ascii=False, indent=2) + "\n"
+    with _config_io:
+        atomic_write_text(CONFIG_FILE, text, mode=0o600)
 
 
 def get_permission_mode() -> str:

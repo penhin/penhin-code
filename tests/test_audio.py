@@ -132,7 +132,8 @@ def test_enter_finishes_recording_without_submitting_and_preserves_edits(tmp_pat
         assert terminal._recording_stop is None
         if edit_during_recording:
             assert terminal.composer.text == "user draft"
-            assert "recover: captured audio" in terminal.transcript.render()
+            # The terminal can render the reply after the command releases the session.
+            await until(lambda: "recover: captured audio" in terminal.transcript.render())
         else:
             assert terminal.composer.text == "captured audio"
             pipe.send_text(" edited")
