@@ -158,6 +158,28 @@ class CodingReport:
             self._save()
             return self.summary()
 
+    def user_declined(self) -> bool:
+        with self.lock:
+            return any(
+                failure.get("error") == "permission_denied" and failure.get("detail") is None
+                for failure in self.state.get("failures", [])
+            )
+
+    def evidence_counts(self) -> dict[str, int]:
+        """A point-in-time snapshot for the Coordinator, without commands, paths or output."""
+        with self.lock:
+            commands = self.state.get("commands", [])
+            return {
+                "commands": len(commands),
+                # Stopping a managed service can produce a signal return code.
+                "nonzero_exits": sum(
+                    command.get("returncode") not in (None, 0) and not command.get("cancelled")
+                    for command in commands
+                ),
+                "tool_failures": len(self.state.get("failures", [])),
+                "changed_files": len(self.state.get("changes", [])),
+            }
+
     def summary(self):
         with self.lock:
             return deepcopy({

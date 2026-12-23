@@ -82,6 +82,48 @@ def test_user_can_review_and_approve_without_leaving_main_conversation(tmp_path,
     run_project(tmp_path, monkeypatch, primary, worker, scenario)
 
 
+def test_dependent_work_shows_what_it_waits_for_and_reports_together(tmp_path, monkeypatch):
+    from threading import Event
+
+    allow_first, allow_second = Event(), Event()
+
+    def prepare(_):
+        assert allow_first.wait(5)
+        return text("Contract ready")
+
+    def check(request):
+        assert "Contract ready" in str(request.messages)
+        assert allow_second.wait(5)
+        return text("Contract verified")
+
+    primary = Provider(call("delegate_plan", {"tasks": [
+        {"title": "Contract", "task": "Review spec"},
+        {"title": "Tests", "task": "Test the contract", "depends_on": ["Contract"]},
+    ]}), text("Dispatched"), text("Joint summary"))
+    worker = Provider(prepare, check)
+
+    async def scenario(terminal, pipe):
+        try:
+            pipe.send_text("Prepare and test the contract\r")
+            await until(lambda: "Dispatched" in terminal.transcript.render())
+            transcript = to_plain_text(terminal.transcript.formatted(90))
+            assert "Tests" in transcript and "Waiting for Contract" in transcript
+            allow_first.set()
+            await until(lambda: len(worker.requests) == 2)
+            assert "Waiting for Contract" not in to_plain_text(terminal.transcript.formatted(90))
+            assert len(primary.requests) == 2
+            allow_second.set()
+            await until(lambda: "Joint summary" in terminal.transcript.render())
+            reports = json.loads(primary.requests[-1].messages[-1]["content"].split("\n", 1)[1])
+            assert {report["report"] for report in reports} == {"Contract ready", "Contract verified"}
+            assert len(primary.requests) == 3
+        finally:
+            allow_first.set()
+            allow_second.set()
+
+    run_project(tmp_path, monkeypatch, primary, worker, scenario)
+
+
 def test_ask_to_expand_and_continue_deferred_work_by_name(tmp_path, monkeypatch):
     def remember_task(request):
         nonlocal task_id

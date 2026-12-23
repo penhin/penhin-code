@@ -458,7 +458,7 @@ def main(argv=None) -> int | None:
         try:
             threads.show_thread(context.project, info)
         finally:
-            if info.status in {"complete", "failed", "waiting", "interrupted"}:
+            if info.reports:
                 pending.report(info)
 
     if context.project:

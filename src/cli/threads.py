@@ -14,6 +14,7 @@ from penhin_code.cli.ui import tr
 def thread_label(status):
     labels = {
         "queued": ("○ Queued", "○ 排队中"),
+        "blocked": ("○ Waiting for prerequisites", "○ 等待前置任务"),
         "running": ("◉ Running", "◉ 运行中"),
         "waiting": ("◇ Waiting for an answer", "◇ 等待答复"),
         "paused": ("Ⅱ Paused", "Ⅱ 已暂停"),
@@ -44,7 +45,7 @@ def _thread_details(project, info):
                 except (TypeError, ValueError):
                     pass
                 lines.append(f'← {block.get("tool_name", "")}\n{value}')
-    if info.status not in {"queued", "running"}:
+    if info.status not in {"queued", "blocked", "running"}:
         with project.review(info.id) as session:
             if summary := session.report.summary():
                 lines.append(outputs.report_text(summary))
@@ -64,10 +65,14 @@ def show_thread(project, info: ThreadInfo, *, expanded=None):
     if expanded or (expanded is None and terminal.transcript.expanded(info.id)):
         details = _thread_details(project, info)
     preview = " ".join(info.summary.split()) if info.status in {"running", "failed"} else ""
+    if info.blocked_by:
+        preview = tr("Waiting for {names}", "等待前置任务 {names}", names=", ".join(info.blocked_by))
+        if info.status == "paused":
+            preview = tr("Paused · ", "已暂停 · ") + preview
     if len(preview) > 180:
         preview = preview[:179] + "…"
     content = "\n".join(part for part in (info.name, preview) if part)
-    color = {"waiting": "#fbbf24", "failed": "#f87171", "complete": "#22c55e",
+    color = {"waiting": "#fbbf24", "failed": "#f87171", "complete": "#22c55e", "blocked": "#94a3b8",
              "interrupted": "#f87171", "paused": "#94a3b8"}.get(info.status, "#22d3ee")
     terminal.transcript.update_thread(
         info.id, header, content, color, details=details, expanded=expanded,

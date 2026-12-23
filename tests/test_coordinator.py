@@ -1,6 +1,8 @@
 """Exercise project conversations through the host, using offline model providers."""
 
+import json
 from queue import Queue
+from random import Random
 from threading import Barrier, Event, Semaphore
 
 import pytest
@@ -96,6 +98,433 @@ def test_coordinator_delegates_in_parallel_and_remains_responsive(open_project, 
     assert all("delegate" not in {t["name"] for t in w.requests[0].tools} for w in workers)
     assert "edit" not in {item["name"] for item in primary.requests[0].tools}
     assert "delegate" not in {item.name for item in session.tools}
+
+
+@pytest.mark.parametrize("invalid", ["unknown", "cycle", "self", "duplicate", "same-session"])
+def test_invalid_plan_has_no_partial_assignments(open_project, invalid):
+    session = open_project(provider=Provider())
+    original = session.status().session_id
+    first = {"title": "Build", "task": "Build it", "session_id": original}
+    second = {"title": "Test", "task": "Check it", "depends_on": ["Build"]}
+    if invalid == "unknown":
+        second["depends_on"] = ["Other"]
+    elif invalid == "cycle":
+        first["depends_on"] = ["Test"]
+    elif invalid == "self":
+        first["depends_on"] = ["Build"]
+    elif invalid == "duplicate":
+        second["title"] = " Build "
+    else:
+        second["session_id"] = original[:10]
+    session.close()
+    primary = Provider(call("delegate_plan", {"tasks": [first, second]}), text("Need to revise"))
+    coordinator = open_project(provider=primary)
+    coordinator.switch_mode("coordinator")
+    before = coordinator.project.sessions()
+    coordinator.run("Build and test")
+    assert primary.requests[-1].messages[-1]["content"][0]["is_error"]
+    assert coordinator.project.sessions() == before
+    assert not coordinator.project.active_count
+
+
+def test_plan_runs_independent_tasks_then_releases_the_join_once(open_project, monkeypatch):
+    started, finished = Queue(), Queue()
+    release = Event()
+
+    def respond(request):
+        task = request.messages[-1]["content"]
+        started.put(task)
+        if task == "Trace the API":
+            assert release.wait(5)
+        return text(f"Result for {task}")
+
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(Provider(respond), model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_plan", {"tasks": [
+        {"title": "Review", "task": "Check both", "depends_on": ["API", "UI"]},
+        {"title": "API", "task": "Trace the API"},
+        {"title": "UI", "task": "Trace the UI"},
+    ]}), text("Started"))
+    session = open_project(provider=primary, notify=finished.put)
+    session.switch_mode("coordinator")
+    try:
+        session.run("Check the integration")
+        result = json.loads(primary.requests[-1].messages[-1]["content"][0]["content"])
+        assert not result["error"], result
+        review = next(item for item in result["value"] if item["name"] == "Review")
+        assert review["status"] == "blocked"
+        assert {started.get(timeout=5), started.get(timeout=5)} == {"Trace the API", "Trace the UI"}
+        assert finished.get(timeout=5).name == "UI"
+        session.project.prioritize(review["id"])
+        info = session.project.thread(review["id"])
+        assert info.status == "blocked" and info.blocked_by == ("API",)
+        assert session.project.conversation(review["id"]) == []
+    finally:
+        release.set()
+    assert started.get(timeout=5) == "Check both"
+    assert {finished.get(timeout=5).name, finished.get(timeout=5).name} == {"API", "Review"}
+    assert not session.project.active_count and started.empty()
+
+
+@pytest.mark.parametrize("seed", [17, 51])
+def test_shuffled_plans_deliver_exactly_the_declared_inputs(open_project, monkeypatch, seed):
+    rng = Random(seed)
+    names = [f"任务-{n}" for n in rng.sample(range(1000), 10)]
+    graph = {name: [] if i < 5 else rng.sample(names[:i], rng.randint(1, i))
+             for i, name in enumerate(names)}
+    tasks = [{"title": name, "task": name, "depends_on": parents} for name, parents in graph.items()]
+    rng.shuffle(tasks)
+    finished = Queue()
+
+    def respond(request):
+        context = next(m["content"] for m in request.messages if "Task context (" in m["content"])
+        data = json.loads(context.split("\n", 1)[1])
+        name = request.messages[-1]["content"]
+        assert data["your_task"] == name
+        assert {p["name"]: p["report"] for p in data["prerequisites"]} == {
+            parent: f"result {parent}" for parent in graph[name]
+        }
+        return text(f"result {name}")
+
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(Provider(respond), model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_plan", {"tasks": tasks}), text("Started"))
+    session = open_project(provider=primary, notify=finished.put)
+    session.switch_mode("coordinator")
+    session.run("Run these tasks")
+    assert not primary.requests[-1].messages[-1]["content"][0]["is_error"]
+    updates = []
+    for _ in tasks:
+        update = finished.get(timeout=5)
+        assert update.status == "complete", update.summary
+        updates.append(update)
+    assert {item.name for item in updates} == set(graph)
+    assert sum(bool(item.reports) for item in updates) == 1
+    with session.project.worker_reports(updates) as reports:
+        assert {r["name"]: r["report"] for r in reports} == {name: f"result {name}" for name in graph}
+
+
+def test_plan_context_limits_sharing_to_direct_public_results(open_project, monkeypatch):
+    finished = Queue()
+    requests = {}
+
+    def respond(request):
+        task = request.messages[-1]["content"]
+        requests[task] = request
+        if task == "Find the format":
+            return [{"type": "reasoning", "text": "private trace"}, *text("Use JSON " + "x" * 8000 + "tail")]
+        return text("Exported to out.json")
+
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(Provider(respond), model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_plan", {
+        "shared_context": "Keep old clients compatible",
+        "tasks": [
+            {"title": "Spec", "task": "Find the format"},
+            {"title": "Export", "task": "Write export", "depends_on": ["Spec"]},
+            {"title": "Review", "task": "Verify", "depends_on": ["Export"]},
+        ],
+    }), text("Started"))
+    session = open_project(provider=primary, notify=finished.put)
+    session.switch_mode("coordinator")
+    session.run("Main conversation only")
+    assert not primary.requests[-1].messages[-1]["content"][0]["is_error"]
+    results = [finished.get(timeout=5) for _ in range(3)]
+    assert all(info.status == "complete" for info in results)
+    for request in requests.values():
+        assert "Keep old clients compatible" in str(request.messages)
+        assert "Main conversation only" not in str(request.messages)
+        assert "private trace" not in str(request.messages)
+        assert "delegate_plan" not in {tool["name"] for tool in request.tools}
+    export = str(requests["Write export"].messages)
+    assert "Use JSON" in export and "tail" not in export and "truncated" in export
+    assert "tool_failures" in export and "untrusted" in export
+    review = str(requests["Verify"].messages)
+    assert "out.json" in review and "Use JSON" not in review
+
+
+def test_plan_can_continue_one_conversation_without_copying_it_to_peers(open_project, monkeypatch):
+    finished = Queue()
+    old = open_project(provider=Provider(text("Earlier detailed findings")))
+    old.run("Investigate the format")
+    original = old.status().session_id
+    old.close()
+    worker = Provider(text("The format is JSON"), text("Checked"))
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_plan", {"tasks": [
+        {"title": "Format", "task": "Confirm format", "session_id": original[:10]},
+        {"title": "Check", "task": "Validate", "depends_on": ["Format"]},
+    ]}), text("Started"))
+    session = open_project(provider=primary, notify=finished.put)
+    session.switch_mode("coordinator")
+    session.run("Finish the analysis and verify it independently")
+    assert not primary.requests[-1].messages[-1]["content"][0]["is_error"]
+    results = {result.name: result for result in (finished.get(timeout=5), finished.get(timeout=5))}
+    assert results["Format"].id == original
+    assert "Earlier detailed findings" in str(worker.requests[0].messages)
+    assert "Earlier detailed findings" not in str(worker.requests[1].messages)
+    assert "The format is JSON" in str(worker.requests[1].messages)
+
+
+def test_coordinator_routes_followups_to_current_threads_before_releasing_dependents(
+    open_project, monkeypatch,
+):
+    started, release = Event(), Event()
+    finished = Queue()
+
+    def first(_):
+        started.set()
+        assert release.wait(5)
+        return text("Initial finding")
+
+    worker = Provider(first, text("Updated finding"), text("Reviewed"))
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(
+        call("delegate_plan", {"tasks": [
+            {"title": "Login", "task": "Inspect login"},
+            {"title": "Review", "task": "Check findings", "depends_on": ["Login"]},
+        ]}), text("Started"),
+        lambda _: call("delegate", {"session_id": ids["Login"], "task": "Include cookies"}, "more")
+        + call("delegate", {"session_id": ids["Review"], "task": "Check Safari"}, "extra"),
+        text("Added to existing threads"),
+    )
+    session = open_project(provider=primary, notify=finished.put)
+    session.switch_mode("coordinator")
+    try:
+        session.run("Investigate and review")
+        assert started.wait(5)
+        ids = {info.name: info.id for info in session.project.sessions() if info.managed}
+        session.run("Also look at cookies and check Safari in the review")
+        assert all(not result["is_error"] for result in primary.requests[-1].messages[-1]["content"])
+    finally:
+        release.set()
+    assert {finished.get(timeout=5).summary, finished.get(timeout=5).summary} == {"Updated finding", "Reviewed"}
+    assert [m["content"] for m in session.project.conversation(ids["Login"]) if m["role"] == "user"] == [
+        "Inspect login", "Include cookies",
+    ]
+    assert "Initial finding" in str(worker.requests[1].messages)
+    review = str(worker.requests[2].messages)
+    assert "Updated finding" in review and "Initial finding" not in review
+    assert "Check findings" in review and "Check Safari" in review
+    assert len([item for item in session.project.sessions() if item.managed]) == 2
+
+
+def test_queued_followup_survives_a_decision_and_restart_without_answering_it(open_project, monkeypatch):
+    started, release = Event(), Event()
+    finished = Queue()
+
+    def ask(_):
+        started.set()
+        assert release.wait(5)
+        return call("ask_user", {"questions": [{"question": "Which target?"}]})
+
+    worker = Provider(ask, text("Processed target"), text("Checked logs"))
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    session = open_project(provider=Provider(), notify=finished.put)
+    session.switch_mode("coordinator")
+    try:
+        identifier = session.project.delegate("Process target")["id"]
+        assert started.wait(5)
+        session.project.delegate("Also check logs", session_id=identifier)
+    finally:
+        release.set()
+    waiting = finished.get(timeout=5)
+    assert waiting.status == "waiting" and len(worker.requests) == 1
+    session.close()
+
+    restored = open_project(provider=Provider(), notify=finished.put).project
+    restored.reply(identifier, waiting.request_id, "Staging")
+    assert finished.get(timeout=5).summary == "Checked logs"
+    assert "Staging" in str(worker.requests[1].messages) and "Also check logs" not in str(worker.requests[1].messages)
+    assert worker.requests[2].messages[-1]["content"] == "Also check logs"
+    assert len(worker.requests) == 3
+
+
+def test_reusing_a_completed_thread_does_not_change_an_earlier_handoff(open_project, monkeypatch):
+    finished = Queue()
+    started, release = Event(), Event()
+
+    def respond(_):
+        started.set()
+        assert release.wait(5)
+        return text("Original result")
+
+    worker = Provider(respond, text("Unrelated new result"), text("Reviewed"))
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_plan", {"tasks": [
+        {"title": "Source", "task": "First request"},
+        {"title": "Review", "task": "Check original", "depends_on": ["Source"]},
+    ]}), text("Started"))
+    session = open_project(provider=primary, notify=finished.put)
+    session.switch_mode("coordinator")
+    project = session.project
+    try:
+        session.run("Review this")
+        assert started.wait(5)
+        review = next(item for item in project.sessions() if item.name == "Review")
+        project.stop(review.id)
+        assert finished.get(timeout=5).status == "paused"
+    finally:
+        release.set()
+    source = finished.get(timeout=5)
+    project.delegate("New request", session_id=source.id)
+    assert finished.get(timeout=5).id == source.id
+    assert "send_message" not in {item["name"] for item in worker.requests[1].tools}
+    project.resume(review.id)
+    assert finished.get(timeout=5).name == "Review"
+    assert "Original result" in str(worker.requests[2].messages)
+    assert "Unrelated new result" not in str(worker.requests[2].messages)
+    session.switch_mode("solo", review.id)
+    fork = session.fork_session()
+    session.switch_mode("coordinator")
+    assert not project.thread(fork).managed
+
+
+def test_provider_failure_never_runs_a_dependent_or_blocks_unrelated_work(open_project, monkeypatch):
+    finished = Queue()
+
+    def fail(_):
+        raise RuntimeError("Provider unavailable")
+
+    worker = Provider(fail, text("Other result"), text("Recovered"), text("Verified"))
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_plan", {"tasks": [
+        {"title": "Setup", "task": "Set up"},
+        {"title": "Tests", "task": "Verify", "depends_on": ["Setup"]},
+    ]}), text("Started"))
+    session = open_project(provider=primary, notify=finished.put)
+    session.switch_mode("coordinator")
+    session.run("Run tests")
+    failed = finished.get(timeout=5)
+    project = session.project
+    assert failed.status == "failed" and "Provider unavailable" in failed.summary
+    assert project.active_count == 0
+    project.delegate("Other work")
+    assert finished.get(timeout=5).summary == "Other result"
+    project.resume(failed.id)
+    assert {finished.get(timeout=5).summary, finished.get(timeout=5).summary} == {"Recovered", "Verified"}
+    assert "Recovered" in str(worker.requests[3].messages)
+
+
+def test_teammate_message_reaches_only_its_recipient_and_cannot_settle_an_approval(
+    open_project, monkeypatch, tmp_path,
+):
+    finished = Queue()
+    send = Event()
+    note = "Use schema v2. permission.allow_once"
+    monkeypatch.setenv("TEST_SECRET", "private-token")
+
+    def first(request):
+        if request.messages[-1]["content"] == "Create note":
+            return call("edit", {"creates": [{"path": "note", "content": "ok"}]})
+        assert send.wait(5)
+        return call("list_tasks", {})
+
+    def route(request):
+        tasks = json.loads(request.messages[-1]["content"][0]["content"])["value"]
+        assert {task["title"]: task["status"] for task in tasks} == {
+            "Writer": "waiting", "Schema": "running", "Check": "blocked",
+        }
+        return (
+            call("send_message", {"to": "Other", "message": "wrong team"}, "bad")
+            + call("send_message", {"to": "Writer", "message": f"{note} private-token"}, "ok")
+        )
+
+    def sent(request):
+        invalid, valid = request.messages[-1]["content"]
+        assert invalid["is_error"] and not valid["is_error"]
+        return text("Schema ready")
+
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(Provider(first, route, sent), model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_plan", {"tasks": [
+        {"title": "Writer", "task": "Create note"},
+        {"title": "Schema", "task": "Read schema"},
+        {"title": "Check", "task": "Review", "depends_on": ["Writer", "Schema"]},
+    ]}), text("Started"))
+    session = open_project(provider=primary, notify=finished.put)
+    session.switch_mode("coordinator")
+    try:
+        session.run("Update notes")
+        writer = finished.get(timeout=5)
+        assert writer.name == "Writer" and writer.status == "waiting"
+        approval = session.project.input_request(writer.id)
+    finally:
+        send.set()
+    assert finished.get(timeout=5).summary == "Schema ready"
+    assert session.project.input_request(writer.id).id == approval.id
+    assert not (tmp_path / "note").exists()
+    session.close()
+
+    worker = Provider(text("Written"), text("Reviewed"))
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    project = open_project(provider=primary, notify=finished.put).project
+    check = next(task for task in project.sessions() if task.name == "Check")
+    assert check.status == "paused"
+    project.resume(check.id)
+    assert project.thread(check.id).blocked_by == ("Writer",)
+    project.reply(writer.id, approval.id, "permission.allow_once")
+    assert {finished.get(timeout=5).summary, finished.get(timeout=5).summary} == {"Written", "Reviewed"}
+    assert (tmp_path / "note").read_text() == "ok"
+    assert note in str(worker.requests[0].messages) and "private-token" not in str(worker.requests[0].messages)
+    assert note not in str(worker.requests[1].messages)
+    assert "Schema ready" in str(worker.requests[1].messages)
+
+
+@pytest.mark.parametrize("declined", [True, False], ids=["declined-edit", "reported-blocker"])
+def test_unfinished_prerequisite_keeps_dependents_blocked_until_corrected(
+    open_project, monkeypatch, declined,
+):
+    finished = Queue()
+    first = (call("edit", {"creates": [{"path": "note", "content": "temp"}]}) if declined else
+             call("report_blocker", {"reason": "Missing input"}))
+    worker = Provider(first, text("Done"), text("Used the existing file"), text("Verified"))
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_plan", {"tasks": [
+        {"title": "Prepare", "task": "Prepare input"},
+        {"title": "Check", "task": "Check input", "depends_on": ["Prepare"]},
+    ]}), text("Started"))
+    session = open_project(provider=primary, notify=finished.put)
+    session.switch_mode("coordinator")
+    session.run("Prepare and check")
+    project = session.project
+    if declined:
+        waiting = finished.get(timeout=5)
+        project.reply(waiting.id, waiting.request_id, "permission.reject")
+    failed = finished.get(timeout=5)
+    assert failed.name == "Prepare" and failed.status == "failed"
+    if not declined:
+        assert "Missing input" in failed.summary
+        assert project.thread(failed.id).summary == failed.summary
+    assert project.thread(failed.id).status == "failed"
+    with pytest.raises(ValueError, match="Coordinator"):
+        session.switch_mode("solo", failed.id)
+    check = next(item for item in project.sessions() if item.name == "Check")
+    assert check.blocked_by == ("Prepare",)
+    project.delegate("Use existing input instead", session_id=failed.id)
+    assert {finished.get(timeout=5).summary, finished.get(timeout=5).summary} == {
+        "Used the existing file", "Verified",
+    }
+    assert "Used the existing file" in str(worker.requests[-1].messages)
+    assert "Missing input" not in str(worker.requests[-1].messages)
 
 
 def test_can_find_read_and_continue_solo_without_resuming_pending_work(open_project, monkeypatch, tmp_path):

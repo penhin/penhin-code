@@ -1,0 +1,176 @@
+"""A group of assignments and the handoffs that unblock them."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
+from typing import Annotated
+from uuid import UUID
+
+from filelock import FileLock
+from penhin import ToolInput, redact_text, safe_value, tool
+from penhin_code.atomic_io import atomic_write_text
+from pydantic import BaseModel, Field, field_validator
+
+# Bound the size of a model-generated batch and the context each member receives.
+MAX_PLAN_TASKS = 12
+MAX_TITLE_CHARS = 80
+MAX_REPORT_CHARS = 4000
+MAX_SHARED_CHARS = 2000
+
+
+class PlanTask(ToolInput):
+    title: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
+    task: str = Field(min_length=1)
+    depends_on: list[str] = Field(default_factory=list)
+    session_id: str = ""
+
+    @field_validator("title", "task")
+    @classmethod
+    def nonempty(cls, value):
+        if not value.strip():
+            raise ValueError("Give each task a title and a concrete assignment")
+        return redact_text(value.strip())
+
+
+def validate_tasks(tasks: list[PlanTask]) -> None:
+    graph = {task.title: task.depends_on for task in tasks}
+    if len(graph) != len(tasks):
+        raise ValueError("Task titles must be unique within a plan")
+    for title, parents in graph.items():
+        if len(parents) != len(set(parents)) or not set(parents) <= graph.keys():
+            raise ValueError(f"Use distinct task titles from this plan in depends_on for {title}")
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as error:
+        raise ValueError("Cyclic task dependencies: " + " -> ".join(error.args[1])) from None
+
+
+class Assignment(BaseModel):
+    session_id: str
+    depends_on: list[str]
+    report: str | None = None
+    evidence: dict[str, int] | None = None
+    messages: list[dict[str, str]] = Field(default_factory=list)
+    blocker: str | None = None
+
+
+class TaskPlan(BaseModel):
+    """The host owns dependencies. Penhin sessions still own execution and recovery."""
+
+    tasks: dict[str, Assignment]
+    shared_context: str = ""
+
+    @staticmethod
+    def path(directory: Path, identifier: str) -> Path:
+        return directory / f".tasks-{UUID(identifier).hex}.json"
+
+    @classmethod
+    def load(cls, directory: Path, identifier: str) -> TaskPlan:
+        return cls.model_validate_json(cls.path(directory, identifier).read_bytes())
+
+    @classmethod
+    def pending_for(cls, core) -> str | None:
+        """A finished model turn can still owe its group a result."""
+        if identifier := core.state.metadata.get("task_plan"):
+            plan = cls.load(core.store.directory, identifier)
+            if plan.tasks[plan.title(core.id)].report is None:
+                return identifier
+        return None
+
+    def save(self, directory: Path, identifier: str) -> None:
+        atomic_write_text(self.path(directory, identifier), self.model_dump_json(), mode=0o600)
+
+    @classmethod
+    @contextmanager
+    def update(cls, directory: Path, identifier: str):
+        # Messages and completions from sibling workers can arrive together.
+        with FileLock(cls.path(directory, identifier).with_suffix(".lock"), timeout=5):
+            plan = cls.load(directory, identifier)
+            yield plan
+            plan.save(directory, identifier)
+
+    def title(self, session_id: str) -> str:
+        for title, task in self.tasks.items():
+            if task.session_id == session_id:
+                return title
+        raise ValueError("Session is not a member of this task plan")
+
+    def blocked_by(self, title: str) -> tuple[str, ...]:
+        return tuple(name for name in self.tasks[title].depends_on if self.tasks[name].report is None)
+
+    def handoff(self, title, session_id, summary, evidence) -> str | None:
+        task = self.tasks[title]
+        if task.session_id != session_id or task.report is not None:
+            raise ValueError("Assignment is stale or already complete")
+        if task.blocker:
+            return task.blocker
+        if not summary.strip():
+            return "Missing handoff"
+        task.report = safe_value(summary, max_string_chars=MAX_REPORT_CHARS)
+        task.evidence = evidence
+        return None
+
+
+@dataclass(frozen=True)
+class TeamMember:
+    directory: Path
+    plan_id: str
+    title: str
+    status: Callable[[str], str]
+
+    def context(self) -> dict:
+        plan = TaskPlan.load(self.directory, self.plan_id)
+        parents = plan.tasks[self.title].depends_on
+        limit = MAX_REPORT_CHARS // max(1, len(parents))
+        return {
+            "your_task": self.title,
+            "shared_context": plan.shared_context,
+            "messages": plan.tasks[self.title].messages,
+            "prerequisites": [
+                {"name": name, "report": safe_value(plan.tasks[name].report, max_string_chars=limit),
+                 "evidence": plan.tasks[name].evidence}
+                for name in parents
+            ],
+        }
+
+    def tools(self):
+        @tool
+        def list_tasks():
+            """See task titles, statuses and outstanding prerequisites in your group."""
+            plan = TaskPlan.load(self.directory, self.plan_id)
+            return [
+                {"title": title, "status": "complete" if task.report is not None else self.status(task.session_id),
+                 "blocked_by": plan.blocked_by(title)}
+                for title, task in plan.tasks.items()
+            ]
+
+        @tool
+        def send_message(to: str, message: Annotated[str, Field(min_length=1, max_length=MAX_SHARED_CHARS)]):
+            """Queue a concise finding for another unfinished task by title. It appears on the next model request and cannot resume work or grant approval."""
+            if not message.strip() or to == self.title:
+                raise ValueError("Provide a finding and another task's title")
+            with TaskPlan.update(self.directory, self.plan_id) as plan:
+                recipient = plan.tasks.get(to)
+                if recipient is None or recipient.report is not None:
+                    raise ValueError("Select an unfinished task from list_tasks")
+                note = redact_text(message.strip())
+                used = sum(len(item["from"]) + len(item["message"]) for item in recipient.messages)
+                if used + len(self.title) + len(note) > MAX_SHARED_CHARS:
+                    raise ValueError("Recipient message budget exceeded. Include findings in your report.")
+                recipient.messages.append({"from": self.title, "message": note})
+            return {"status": "queued for next request"}
+
+        @tool
+        def report_blocker(reason: Annotated[str, Field(min_length=1, max_length=MAX_SHARED_CHARS)]):
+            """Keep dependent work on hold when this assignment cannot deliver. Give the reason and end the turn. Use ask_user for a missing user decision."""
+            if not reason.strip():
+                raise ValueError("Describe what prevents completion")
+            with TaskPlan.update(self.directory, self.plan_id) as plan:
+                plan.tasks[self.title].blocker = redact_text(reason.strip())
+            return {"status": "blocked"}
+
+        return (list_tasks, send_message, report_blocker)

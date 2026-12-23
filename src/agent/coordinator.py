@@ -8,20 +8,32 @@ import logging
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import RLock
-from typing import Literal
+from typing import Annotated, Literal
+from uuid import uuid4
 
 from penhin import ModelClient, redact_text, safe_value, tool
 from penhin import Session as CoreSession
 from penhin_code.agent.context import is_snipped, project_snips
 from penhin_code.agent.session import Session, load_session, session_store
+from penhin_code.agent.tasks import (
+    MAX_PLAN_TASKS,
+    MAX_REPORT_CHARS,
+    MAX_SHARED_CHARS,
+    MAX_TITLE_CHARS,
+    Assignment,
+    PlanTask,
+    TaskPlan,
+    TeamMember,
+    validate_tasks,
+)
 from penhin_code.atomic_io import atomic_write_text
 from penhin_code.models import ModelManager
 from penhin_code.permissions import ApprovalFlow
 from penhin_code.tools.workspace import Workspace
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 MAX_WORKERS = 4
 logger = logging.getLogger(__name__)
@@ -35,6 +47,21 @@ class ThreadInfo:
     summary: str = ""
     managed: bool = True
     request_id: str | None = None
+    evidence: dict[str, int] | None = None
+    blocked_by: tuple[str, ...] = ()
+    report_batch: tuple[ThreadInfo, ...] | None = None
+
+    def brief(self):
+        item = {"id": self.id, "name": self.name, "status": self.status, "managed": self.managed}
+        if self.blocked_by:
+            item["blocked_by"] = self.blocked_by
+        return item
+
+    @property
+    def reports(self) -> tuple[ThreadInfo, ...]:
+        if self.report_batch is not None:
+            return self.report_batch
+        return (self,) if self.status in {"complete", "failed", "waiting", "interrupted"} else ()
 
 
 def thread_name(state):
@@ -42,7 +69,7 @@ def thread_name(state):
         m["content"] for m in project_snips(state.messages, state.metadata)
         if not is_snipped(m) and m["role"] == "user" and isinstance(m["content"], str)
     ), "-")
-    return redact_text(" ".join(name.split()))[:80]
+    return redact_text(" ".join(name.split()))[:MAX_TITLE_CHARS]
 
 
 @dataclass
@@ -51,6 +78,9 @@ class _Work:
     name: str
     model: tuple[str, str, str | None]
     reply: tuple[str, str] | None
+    plan_id: str | None = None
+    blocked_by: tuple[str, ...] = ()
+    followup: str = ""
     worker: Session | None = None
     stopping: bool = False
 
@@ -58,6 +88,10 @@ class _Work:
         self.stopping = True
         if self.worker:
             self.worker.cancel(closing=True)
+
+    def queued_info(self):
+        status = "blocked" if self.blocked_by else "queued"
+        return ThreadInfo(self.core.id, self.name, status, blocked_by=self.blocked_by)
 
 
 class ProjectSettings(BaseModel):
@@ -88,6 +122,7 @@ class Coordinator:
         self._pool = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="penhin-worker")
         self._active: dict[str, _Work] = {}
         self._queued: deque[str] = deque()
+        self._held_reports: dict[str, list[ThreadInfo]] = {}
         self._grants: dict[str, ApprovalFlow] = {}
         self._questions: dict[str, str] | None = None
         self.checking_questions = False
@@ -111,7 +146,7 @@ class Coordinator:
         @tool
         def list_sessions():
             """Find tasks by name and status. Managed tasks belong to the Coordinator. Other entries are Solo history."""
-            return [asdict(info) for info in self.sessions()]
+            return [info.brief() for info in self.sessions()]
 
         @tool
         def inspect_session(session_id: str, offset: int = -10, limit: int = 10):
@@ -130,8 +165,16 @@ class Coordinator:
 
         @tool
         def delegate(task: str, title: str = "", session_id: str = ""):
-            """Start a self-contained background task. Supply session_id to continue an idle coding session, otherwise give a short title. Returns the assigned session ID."""
+            """Start a task with a short title or route a follow-up by session_id. A queued task includes it from the start. A running task takes it next turn. Never answers a pending decision."""
             return self.delegate(task, title=title, session_id=session_id)
+
+        @tool
+        def delegate_plan(
+            tasks: Annotated[list[PlanTask], Field(min_length=2, max_length=MAX_PLAN_TASKS)],
+            shared_context: Annotated[str, Field(max_length=MAX_SHARED_CHARS)] = "",
+        ):
+            """Assign related deliverables together. Use unique titles in depends_on. Give shared constraints once in shared_context. Direct results pass automatically. Set session_id only to reuse a relevant idle conversation."""
+            return self.delegate_plan(tasks, shared_context)
 
         @tool
         def stop_session(session_id: str):
@@ -175,18 +218,22 @@ class Coordinator:
             self.remember(note)
             return {"saved": True}
 
-        return (list_sessions, inspect_session, show_session, delegate, stop_session, resume_session, answer_worker,
-                prioritize_session, remember_project)
+        return (list_sessions, inspect_session, show_session, delegate, delegate_plan, stop_session,
+                resume_session, answer_worker, prioritize_session, remember_project)
 
     @contextmanager
     def worker_reports(self, updates: list[ThreadInfo]):
         """Expose only new ask_user questions for the duration of one reporting turn."""
         reports = []
         questions = {}
-        for info in updates:
+        batch = [info for update in updates for info in update.reports]
+        for info in batch:
             item = {"session": info.id, "name": info.name, "status": info.status}
             if info.status in {"complete", "failed"}:
-                item["report"] = info.summary[:4000]
+                limit = min(MAX_REPORT_CHARS, MAX_WORKERS * MAX_REPORT_CHARS // len(batch))
+                item["report"] = safe_value(info.summary, max_string_chars=limit)
+                if info.evidence is not None:
+                    item["evidence"] = info.evidence
             elif info.status == "waiting" and info.request_id:
                 with self.review(info.id) as session:
                     request = session.input_request
@@ -227,15 +274,32 @@ class Coordinator:
         return core
 
     def _describe(self, core, state):
+        with self._lock:
+            if work := self._active.get(core.id):
+                if core.id in self._queued:
+                    return work.queued_info()
+                return ThreadInfo(core.id, work.name, "running")
         status = core.inspect().status
         if state.metadata.get("planning", {}).get("awaiting"):
             status = "waiting"
         elif status == "pending" or state.metadata.get("planning_submission") or state.metadata.get("queued_task"):
             status = "paused"
-        with self._lock:
-            if core.id in self._active:
-                status = "queued" if core.id in self._queued else "running"
-        return ThreadInfo(core.id, thread_name(state), status, managed=bool(state.metadata.get("coordinator_id")))
+        name = thread_name(state)
+        blocked_by = ()
+        summary = ""
+        if plan_id := state.metadata.get("task_plan"):
+            try:
+                plan = TaskPlan.load(self.store.directory, plan_id)
+                name = plan.title(core.id)
+                blocked_by = plan.blocked_by(name)
+                if status == "complete" and plan.tasks[name].report is None:
+                    status = "failed"
+                    summary = plan.tasks[name].blocker or ""
+            except (OSError, ValueError, KeyError) as error:
+                # A lost assignment must not prevent opening the rest of the workspace.
+                return ThreadInfo(core.id, name, "failed", redact_text(str(error)))
+        return ThreadInfo(core.id, name, status, summary, managed=bool(state.metadata.get("coordinator_id")),
+                          blocked_by=blocked_by)
 
     def thread(self, reference: str) -> ThreadInfo:
         core = self._load(reference)
@@ -297,28 +361,70 @@ class Coordinator:
                 raise ValueError("Input request is stale or belongs to another session")
             self._start(session.core, reply=(request_id, answer))
 
+    def _pending_plan(self, core):
+        metadata = core.state.metadata
+        if core.id in self._active or not core.inspect().can_accept_query or (
+            metadata.get("planning_submission") or metadata.get("planning", {}).get("active")
+            or metadata.get("queued_task")
+        ):
+            raise ValueError("Session is busy, paused or pending user input")
+        return TaskPlan.pending_for(core)
+
+    def _assign(self, title, task, *, core=None, plan_id=None):
+        metadata = {"coordinator_id": self.settings.coordinator_id, "queued_task": task, "task_plan": plan_id}
+        if core is not None:
+            core.update_metadata(**metadata)
+            return core
+        name = redact_text(" ".join((title.strip() or task).split()))[:MAX_TITLE_CHARS]
+        return CoreSession(self.store, metadata={"workspace": str(self.root), "name": name, **metadata})
+
+    def delegate_plan(self, tasks: list[PlanTask], shared_context: str = "") -> list[dict]:
+        validate_tasks(tasks)
+        with self._lock:
+            if self.mode != "coordinator":
+                raise ValueError("Switch to Coordinator to delegate new work")
+            self._worker_model()
+            # Resolve even abbreviated IDs before creating or changing any sessions.
+            reuse = {}
+            for task in tasks:
+                if task.session_id:
+                    core = self._load(task.session_id)
+                    if self._pending_plan(core) or any(item.id == core.id for item in reuse.values()):
+                        raise ValueError("Each task needs a distinct session with no unfinished assignment")
+                    reuse[task.title] = core
+            identifier = uuid4().hex
+            cores = {t.title: self._assign(t.title, t.task, core=reuse.get(t.title), plan_id=identifier)
+                     for t in tasks}
+            plan = TaskPlan(shared_context=redact_text(shared_context), tasks={
+                t.title: Assignment(session_id=cores[t.title].id, depends_on=t.depends_on) for t in tasks
+            })
+            plan.save(self.store.directory, identifier)
+            return [self._start(core, plan=plan) for core in cores.values()]
+
     def delegate(self, task: str, *, title: str = "", session_id: str = "") -> dict:
         if not task.strip():
             raise ValueError("Provide a task")
         with self._lock:
             if self.mode != "coordinator":
                 raise ValueError("Switch to Coordinator to delegate new work")
-            if session_id:
-                core = self._load(session_id)
-                metadata = core.state.metadata
-                if core.id in self._active or not core.inspect().can_accept_query or (
-                    metadata.get("planning_submission") or metadata.get("planning", {}).get("active")
-                    or metadata.get("queued_task")
-                ):
-                    raise ValueError("Session is busy, paused or pending user input")
-                core.update_metadata(coordinator_id=self.settings.coordinator_id, queued_task=task)
-            else:
-                core = CoreSession(self.store, metadata={
-                    "workspace": str(self.root), "name": redact_text(" ".join((title.strip() or task).split()))[:80],
-                    "coordinator_id": self.settings.coordinator_id, "queued_task": task,
-                })
-            self._start(core)
-            return {"id": core.id, "name": thread_name(core.state), "status": "submitted"}
+            self._worker_model()
+            if not session_id:
+                return self._start(self._assign(title, task))
+            core = self._load(session_id)
+            if work := self._active.get(core.id):
+                if work.stopping or self._questions is not None:
+                    raise ValueError("Only user follow-ups can be queued on an active task")
+                if core.id in self._queued and (original := work.core.state.metadata.get("queued_task")):
+                    work.core.update_metadata(queued_task=f"{original}\n\nFollow-up:\n{task}")
+                    status = "added to assignment"
+                else:
+                    # Penhin owns the checkpoint during execution. Only append a
+                    # new turn after it releases the session, never as a reply.
+                    work.followup = "\n\n".join(filter(None, (work.followup, task)))
+                    status = "queued for next turn"
+                return {"id": core.id, "name": work.name, "status": status}
+            pending = self._pending_plan(core)
+            return self._start(self._assign(title, task, core=core, plan_id=pending))
 
     def resume(self, reference: str):
         """Only an explicit user action may resume paused work."""
@@ -342,7 +448,8 @@ class Coordinator:
                 return
             self._queued.remove(identifier)
             self._active.pop(identifier)
-        self._publish(ThreadInfo(identifier, work.name, "paused"))
+            update = self._batch_report(work, ThreadInfo(identifier, work.name, "paused"))
+        self._publish(update)
 
     def prioritize(self, reference: str):
         identifier = self._load(reference).id
@@ -354,36 +461,102 @@ class Coordinator:
 
     @property
     def active_count(self) -> int:
-        return len(self._active)
+        with self._lock:
+            return sum(not work.blocked_by for work in self._active.values())
 
     def _publish(self, info: ThreadInfo):
-        callback = self.progress if info.status in {"queued", "running"} else self.notify
+        callback = self.progress if info.status in {"queued", "blocked", "running"} else self.notify
         try:
             callback(info)
         except Exception as error:  # noqa: BLE001 - display failures cannot lose assignments
             logger.warning("Could not display session %s (%s)", info.id, type(error).__name__)
 
-    def _start(self, core, *, reply=None):
+    def _batch_report(self, work, info):
+        """Update every card immediately. Collect ordinary results while siblings can make progress."""
+        if not work.plan_id or info.status in {"waiting", "interrupted"}:
+            return info
+        if any(other.plan_id == work.plan_id and not other.blocked_by for other in self._active.values()):
+            if info.status == "complete":
+                self._held_reports.setdefault(work.plan_id, []).append(info)
+                return replace(info, report_batch=())
+        elif previous := self._held_reports.pop(work.plan_id, None):
+            return replace(info, report_batch=(*previous, info))
+        return info
+
+    def _worker_model(self):
+        if self._closed:
+            raise RuntimeError("Project is closing")
+        model = self.settings.worker_model or self.model
+        if not model:
+            raise ValueError("Use /login before starting a coding session")
+        return model
+
+    def _start(self, core, *, reply=None, plan=None):
         with self._lock:
-            if self._closed:
-                raise RuntimeError("Project is closing")
             if core.id in self._active:
                 raise ValueError("Session is already running")
-            model = self.settings.worker_model or self.model
-            if not model:
-                raise ValueError("Use /login before starting a coding session")
-            work = _Work(core, thread_name(core.state), model, reply)
+            state = core.state
+            plan_id = state.metadata.get("task_plan")
+            work = _Work(core, thread_name(state), self._worker_model(), reply, plan_id)
+            work.followup = state.metadata.get("queued_followup") or ""
+            if plan_id:
+                plan = plan or TaskPlan.load(self.store.directory, plan_id)
+                work.name = plan.title(core.id)
+                if plan.tasks[work.name].report is not None:
+                    raise ValueError("This assignment has already delivered its result")
+                if state.metadata.get("queued_task") and plan.tasks[work.name].blocker:
+                    # Only a new assignment can address a reported blocker. An
+                    # approval or a resumed model request is still the same turn.
+                    with TaskPlan.update(self.store.directory, plan_id) as plan:
+                        plan.tasks[work.name].blocker = None
+                work.blocked_by = plan.blocked_by(work.name)
             self._active[core.id] = work
             self._queued.append(core.id)
-            self._publish(ThreadInfo(core.id, work.name, "queued"))
+            self._publish(work.queued_info())
             self._schedule()
+            return {"id": core.id, "name": work.name, "status": "blocked" if work.blocked_by else "submitted"}
 
     def _schedule(self):
         # Only hand runnable jobs to the executor. The remaining assignments
         # stay in the host queue so users can pause or reorder them immediately.
         while self._queued and len(self._active) - len(self._queued) < MAX_WORKERS:
-            work = self._active[self._queued.popleft()]
-            self._pool.submit(self._run, work)
+            ready = next((key for key in self._queued if not self._active[key].blocked_by), None)
+            if ready is None:
+                break
+            self._queued.remove(ready)
+            self._pool.submit(self._run, self._active[ready])
+
+    def _finish_assignment(self, work: _Work, info: ThreadInfo) -> ThreadInfo | None:
+        """Persist pending input before exposing a decision or releasing dependents."""
+        if info.status != "complete":
+            if work.followup and work.core.state.metadata.get("queued_followup") != work.followup:
+                work.core.update_metadata(queued_followup=work.followup)
+            # Input request identities include the checkpoint revision.
+            if info.status == "waiting" and (request := work.worker.input_request):
+                return replace(info, request_id=request.id)
+            return info
+        if not (work.plan_id or work.followup):
+            return info
+        declined = work.worker.report.user_declined()
+        if work.followup:
+            work.core.update_metadata(queued_task=work.followup, queued_followup=None)
+            if work.stopping:
+                return replace(info, status="paused")
+            if not declined:
+                self._start(work.core)
+                return None
+        if declined:
+            return replace(info, status="failed", summary="User declined the operation. " + info.summary)
+        with TaskPlan.update(self.store.directory, work.plan_id) as plan:
+            blocker = plan.handoff(work.name, info.id, info.summary, info.evidence)
+        if blocker:
+            return replace(info, status="failed", summary=blocker)
+        for key in self._queued:
+            dependent = self._active[key]
+            if dependent.plan_id == work.plan_id and work.name in dependent.blocked_by:
+                dependent.blocked_by = plan.blocked_by(dependent.name)
+                self._publish(dependent.queued_info())
+        return info
 
     def _execute(self, work):
         core = work.core
@@ -392,6 +565,10 @@ class Coordinator:
             if kind in {"tool_started", "tool_finished", "assistant_finished"}:
                 call = payload.get("call")
                 detail = call.tool_name if call else ""
+                if detail in {"read", "edit", "bash"} and isinstance(call.tool_input, dict):
+                    target = call.tool_input.get("command" if detail == "bash" else "path")
+                    if isinstance(target, str) and len(target) <= 16_384 and not target.startswith("output:"):
+                        detail += " " + " ".join(redact_text(target).split())[:160]
                 self._publish(ThreadInfo(core.id, work.name, "running", detail))
 
         manager = ModelManager()
@@ -402,6 +579,9 @@ class Coordinator:
                 core, runtime=manager, permission_mode=self.permission_mode,
                 workspace=Workspace(self.root), on_event=observe,
                 project_notes=self.settings.notes,
+                member=TeamMember(
+                    self.store.directory, work.plan_id, work.name, lambda ref: self.thread(ref).status,
+                ) if work.plan_id else None,
             )
         except BaseException:
             manager.close()
@@ -423,27 +603,36 @@ class Coordinator:
     def _run(self, work):
         identifier = work.core.id
         summary = ""
-        request_id = None
+        evidence = None
         try:
             if work.stopping:
                 raise asyncio.CancelledError()
             result = self._execute(work)
             status = result.status
             summary = redact_text(result.text)
-            if status == "waiting" and (request := work.worker.input_request):
-                request_id = request.id
+            if status == "complete":
+                # Capture the turn before this session can be reused for other work.
+                evidence = work.worker.report.evidence_counts()
         except asyncio.CancelledError:
             status = "paused"
         except Exception as error:  # noqa: BLE001 - relay provider errors and release the worker slot
             status, summary = "failed", redact_text(str(error))
         with self._lock:
             self._active.pop(identifier)
-            self._schedule()
             if status == "waiting" and work.worker:
                 self._grants[identifier] = work.worker.approval
             if status in {"limit", "cancelled"} or work.stopping and status != "complete":
                 status = "paused"
-        self._publish(ThreadInfo(identifier, work.name, status, summary, request_id=request_id))
+            info = ThreadInfo(identifier, work.name, status, summary, evidence=evidence)
+            try:
+                info = self._finish_assignment(work, info)
+                if info is None:
+                    return  # A follow-up is already scheduled on this conversation.
+            except Exception as error:  # noqa: BLE001 - failed persistence must not release dependents
+                info = ThreadInfo(identifier, work.name, "failed", redact_text(str(error)))
+            self._schedule()
+            update = self._batch_report(work, info)
+        self._publish(update)
 
     def close(self):
         with self._lock:
@@ -481,15 +670,17 @@ class Coordinator:
             if mode == "solo" and identifier in self._active:
                 identifier = None  # The previous Solo is now a worker. Keep it running.
             core = load_session(self.store, identifier, self.root) if identifier else None
-            if mode == "solo" and core and core.state.metadata.get("queued_task"):
+        if mode == "solo" and core:
+            metadata = core.state.metadata
+            if metadata.get("queued_task") or metadata.get("queued_followup") or TaskPlan.pending_for(core):
+                if reference:
+                    raise ValueError("Ask the Coordinator to continue this unfinished task")
                 core = None
-            if core is None:
-                metadata = {"workspace": str(self.root)}
-                if mode == "coordinator":
-                    metadata.update(name="Coordinator", coordinator=True)
-                core = CoreSession(self.store, metadata=metadata)
-        if core.state.metadata.get("queued_task"):
-            raise ValueError("Ask the Coordinator to continue this queued task")
+        if core is None:
+            metadata = {"workspace": str(self.root)}
+            if mode == "coordinator":
+                metadata.update(name="Coordinator", coordinator=True)
+            core = CoreSession(self.store, metadata=metadata)
         if bool(core.state.metadata.get("coordinator")) != (mode == "coordinator"):
             raise ValueError("Incorrect project conversation ID")
         if mode == "coordinator":
