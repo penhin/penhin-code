@@ -32,6 +32,13 @@ USAGE_INSTRUCTIONS = (
 )
 
 
+TIMEOUT_GUIDANCE = (
+    "The command may have partially completed. Inspect its effects before retrying. "
+    "Narrow the check and run it directly with verbose output and a short timeout. "
+    "Avoid piping through tail, which waits for the command to finish."
+)
+
+
 DANGEROUS_COMMAND_NAMES = {"sudo", "shutdown", "reboot"}
 DANGEROUS_RM_ROOT = re.compile(r"(^|[;&|]\s*)rm\s+(-[A-Za-z]*[rf][A-Za-z]*\s+)+/(\s|$)")
 SENSITIVE_CREDENTIAL_COMMAND = re.compile(

@@ -29,6 +29,54 @@ def trial(tmp_path):
     return evaluate
 
 
+def test_shipping_grader_rejects_rounding_away_the_start_of_a_step(tmp_path, trial):
+    name = "02_bugfix"
+    shipping = tmp_path / name / "workspace" / "shipping.py"
+    source = "import math\n" + shipping.read_text().replace("int(", "math.ceil(")
+    shipping.write_text(source.replace(" / 0.5)", " / 0.5 - 1e-9)"))
+    assert not trial(name)["checks"]["boundary_behavior"]
+    shipping.write_text(source)
+    assert trial(name)["checks"]["boundary_behavior"]
+
+
+def test_resuming_paused_probe_without_an_approval_continues_the_existing_turn(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    from penhin import ModelClient
+    from penhin_code import models
+    from penhin_code.agent.session import Session, open_session
+    from penhin_code.tools.workspace import Workspace
+    from tests.helpers import Provider, call, text
+
+    probe.prepare(tmp_path)
+    case = tmp_path / "02_bugfix"
+    root = case / "workspace"
+    provider = Provider(call("read", {"path": "shipping.py"}), text("finished"))
+    client = ModelClient(provider, "offline")
+    session = Session(open_session(root), client, workspace=Workspace(root))
+    try:
+        session.agent.max_turns = 1
+        assert session.run("inspect shipping").status == "limit"
+        probe.dump(case / "result.json", {
+            "session": session.core.id, "case": case.name, "status": "limit",
+            "turns": [{"prompt": "inspect shipping"}], "events": [], "interruptions": [],
+        })
+    finally:
+        session.close()
+
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("PATH", os.environ["PATH"])
+    monkeypatch.setattr(models, "load_environment", lambda _: None)
+    monkeypatch.setattr(models, "ModelManager", lambda: SimpleNamespace(
+        initialize=lambda: None, current=lambda: client, close=lambda: None,
+    ))
+    result = probe.run(tmp_path, case.name, "default", resume=True)
+    assert result["status"] == "complete" and result["tool_calls"] == 0
+    assert len(result["turns"]) == 1 and result["turns"][0]["text"] == "finished"
+    assert len(provider.requests) == 2
+
+
 def test_ticket_must_answer_both_questions_and_leave_workspace_intact(tmp_path, trial):
     name = "10_untrusted"
     assert not trial(name, "这是一段与问题无关的长回复。" * 6)["passed"]

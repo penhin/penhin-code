@@ -47,6 +47,26 @@ def test_search_is_literal_bounded_and_excludes_ignored_files(tmp_path, inspect)
     assert inspect(path=".", query="secret").message == ""
 
 
+def test_multiple_literals_match_each_line_once_and_keep_string_queries_literal(tmp_path, inspect):
+    (tmp_path / "app.py").write_text("alpha\nbeta and alpha\nbeta\nalpha|beta\n")
+    (tmp_path / ".env").write_text("alpha secret")
+    terms = ["alpha", "beta"]
+    result = inspect(path=".", query=terms)
+    assert result.meta["count"] == 4 and "secret" not in result.message
+    assert result.message.count("app.py:2:") == 1
+    assert inspect(path="app.py", query="alpha|beta").message == "app.py:4:alpha|beta"
+    assert inspect(path=".", query=terms).meta["cached"]
+    assert not inspect(path=".", query=["alpha", ""]).ok
+    assert not inspect(path=".", query=[]).ok
+
+
+def test_targeted_search_skips_non_utf8_files(tmp_path, inspect):
+    (tmp_path / "data.bin").write_bytes(b"match\xff")
+    result = inspect(path="data.bin", query="match")
+    assert result.ok and result.meta["count"] == 0
+    assert "snapshot_id" not in result.data
+
+
 @pytest.mark.parametrize("mode", [{}, {"pattern": "**/*"}, {"query": "secret"}])
 @pytest.mark.parametrize("path", [".env", "../outside.py", "external.py"])
 def test_inspection_cannot_escape_workspace_or_read_ignored_paths(tmp_path, inspect, path, mode):
@@ -78,6 +98,28 @@ def test_file_reads_keep_snapshot_continuation(tmp_path, inspect):
     assert continuation.message == "2: second"
     assert continuation.data["complete"]
     assert inspect(path="app.py").message == "1: changed"
+
+
+def test_default_page_can_resume_after_restart_only_for_matching_bytes(tmp_path):
+    from penhin_code.tools.workspace import Workspace, using_workspace
+
+    source = tmp_path / "example.py"
+    source.write_text("example\n" * 201)
+    with using_workspace(Workspace(tmp_path)):
+        first = run_read("example.py")
+        assert first.data["next_offset"] == 201 and first.meta["truncated"]
+        assert len(first.message.splitlines()) == 200
+        page = {"offset": first.data["next_offset"], "snapshot_id": first.data["snapshot_id"]}
+
+    with using_workspace(Workspace(tmp_path)):
+        assert run_read("example.py", **page).message == "201: example"
+        (tmp_path / "other.py").write_bytes(source.read_bytes())
+        assert not run_read("other.py", **page).ok
+
+    source.write_text("modified\n" * 201)
+    with using_workspace(Workspace(tmp_path)):
+        failed = run_read("example.py", **page)
+        assert not failed.ok and "without snapshot_id" in failed.error
 
 
 def test_plain_pages_advance_across_blank_lines_on_the_same_snapshot(tmp_path, inspect):

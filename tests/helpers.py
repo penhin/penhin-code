@@ -20,7 +20,11 @@ class Provider:
 
     def create_message(self, request):
         self.requests.append(request)
-        content = next(self.responses)
+        try:
+            content = next(self.responses)
+        except StopIteration:
+            # asyncio cannot deliver StopIteration from a model worker to its caller.
+            raise AssertionError(f"No scripted model response for request {len(self.requests)}") from None
         if callable(content):
             content = content(request)
         return LLMResponse(

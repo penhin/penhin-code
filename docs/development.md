@@ -61,6 +61,10 @@ uv run --no-sync python -m pytest -q
 
 基础编码工具为 `read`、`edit`、`bash`、`ask_user`，均使用原生 `penhin.Tool`，参数 Schema 与执行校验由同一个 Pydantic 模型生成。`read(path=".")` 列出文件，`pattern="**/*.py"` 筛选文件名，`query="文本"` 搜索内容，自动排除内部文件。`edit(edits=[{path,snapshot_id,old,new}], creates=[{path,content}])` 可在同一次审批中修改和新建多个文件，保留单文件 `path/old/new` 精确替换。审批显示文件列表、增删行数和 unified diff。过长的 diff 可通过输出引用回看。执行时重新校验快照，新建路径若已存在则拒绝覆盖。整批预检后再写入，普通写入异常会回滚已写文件，多文件修改不保证系统崩溃时的事务原子性。
 
+普通文件每次默认读取 200 行，可用 `limit` 指定最多 2000 行，仍受输出字节上限约束。按需用 `next_offset` 和 `snapshot_id` 续读。重启后，路径和文件内容仍与快照匹配时可以直接续读。
+
+多个关键词可以合并成一次 `read(path="app.py", query=["start", "stop"])`。任意一个关键词命中就返回该行，一行只出现一次。`query="start|stop"` 仍按字面文本匹配。搜索单个小文件时，若返回了 `snapshot_id`，可直接用它编辑。同一批中同一文件的每处修改都填入该文件的初始快照号。下一次编辑可直接使用上次结果 `data.change_set` 中对应文件的新快照号。若有其他程序修改了文件，旧快照仍会触发冲突。
+
 `auto-review` 自动通过已识别的常见检查和简单组合命令，例如 `ls; wc -l README.md`、`find . -type f -not -path '*/.git/*' | head -50`、`python3 -m unittest -q`。检查参数而非只看命令名：`sed -i`、`find -delete`、`rg --pre` 等仍需要人工确认。文件变更显示批量 diff，未知或复杂 Shell 保留审批。不再直接拒绝 `edit`。`default` 保留逐次审批，`full-access` 跳过工具审批。规划门禁和确定的工作区限制始终生效。
 
 Shell 在审批前与执行前使用相同预检，拒绝时给出具体路径和可行下一步。扫描忽略目录与受保护资源分开处理：排除模式和搜索文本不会被当作文件访问，`/dev/null` 可作输出目标，凭据和内部会话文件仍受保护。预检只理解有限命令语法。脚本、展开、heredoc 等不能据此证明安全，审批不是操作系统沙箱。

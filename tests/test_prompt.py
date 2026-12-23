@@ -1,6 +1,8 @@
 import json
 import os
+import platform
 
+import pytest
 from penhin.context import estimate_text_tokens
 
 from penhin_code.agent.session import CODING_TOOLS
@@ -26,6 +28,32 @@ def test_normal_prompt_keeps_tool_descriptions_in_the_native_catalog(make_runner
     assert "python -m pytest -q" in request.system
     assert "tail_lines" in request.system
     assert "exit code" in request.system
+
+
+@pytest.mark.parametrize("release,signal", [
+    ("6.6.87-microsoft-standard-WSL2", None),
+    ("4.4.0-19041-Microsoft", None),
+    ("6.8.0-generic", "WSL_DISTRO_NAME"),
+    ("6.8.0-generic", "WSL_INTEROP"),
+    ("6.8.0-generic", None),
+])
+def test_wsl_browser_guidance_uses_only_host_capabilities(make_runner, monkeypatch, release, signal):
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "release", lambda: release)
+    for name in ("WSL_DISTRO_NAME", "WSL_INTEROP"):
+        monkeypatch.delenv(name, raising=False)
+    if signal:
+        monkeypatch.setenv(signal, "private-host-detail")
+    session, provider = make_runner(text())
+    session.run("Open the page")
+    system = provider.requests[0].system
+    assert "private-host-detail" not in system
+    assert estimate_text_tokens(system) <= 800
+    if signal or "microsoft" in release.lower():
+        assert all(term in system for term in ("WSL", "Windows", "wslpath", "explorer.exe"))
+        assert "project root" in system
+    else:
+        assert "wslpath" not in system and "explorer.exe" not in system
 
 
 def test_tool_modules_supply_their_own_guidance(make_runner, monkeypatch):

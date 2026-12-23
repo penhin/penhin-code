@@ -26,6 +26,82 @@ def results(session):
     ]
 
 
+def test_offline_model_identifies_unexpected_requests_before_crossing_async_boundary(make_runner):
+    runner, provider = make_runner(text())
+    runner.run("just one request")
+    # Exercise the provider synchronously so a regression fails instead of hanging pytest.
+    with pytest.raises(AssertionError, match="No scripted model response for request 2"):
+        provider.create_message(provider.requests[0])
+
+
+def test_invalid_edit_gives_model_the_exact_fields_without_changing_history(make_runner):
+    runner, provider = make_runner(
+        call("edit", {"path": "note.txt", "old": "a", "new_string": "b"}), text(),
+    )
+    assert runner.run("change the note").status == "complete"
+    recorded, = results(runner)
+    projected = json.loads(provider.requests[-1].messages[-1]["content"][0]["content"])
+    assert recorded["error"] == projected["error"] == "invalid_arguments"
+    assert "new_string" in projected["value"]
+    assert "path, snapshot_id, old, new" in projected["value"]
+    assert "path, snapshot_id, old, new" not in recorded["value"]
+
+
+def test_rejected_command_distinguishes_user_decision_from_policy(make_runner):
+    runner, provider = make_runner(call("bash", {"command": "echo hello"}), text())
+    assert runner.run("greet").status == "waiting"
+    assert runner.resume(runner.input_request.id, "4").status == "complete"
+    projected = json.loads(provider.requests[-1].messages[-1]["content"][0]["content"])
+    assert projected["error"] == "permission_denied"
+    assert "user declined" in projected["value"] and "retry" in projected["value"]
+    assert "did not run" in projected["value"]
+    assert results(runner)[0]["value"] is None
+    assert runner.report.summary()["commands"] == []
+
+
+def test_timeout_guidance_preserves_output_and_does_not_replay_the_command(make_runner):
+    runner, provider = make_runner(
+        call("bash", {"command": f'"{sys.executable}" -c "import time; time.sleep(2)"', "timeout_seconds": 0.05}), text(),
+    )
+    assert runner.run("wait").status == "waiting"
+    assert runner.resume(runner.input_request.id, "1").status == "complete"
+    recorded, = results(runner)
+    projected = json.loads(provider.requests[-1].messages[-1]["content"][0]["content"])
+    assert projected["error"] == "timeout"
+    assert "verbose output" in projected["value"].pop("hint")
+    assert projected == recorded
+    assert len(runner.report.summary()["commands"]) == 1
+
+
+def test_search_edit_and_follow_up_reuse_current_snapshots_without_rereading(tmp_path, make_runner):
+    source = tmp_path / "app.py"
+    source.write_text("before\nunchanged\n")
+    snapshots = []
+
+    def request_edit(request):
+        value = json.loads(request.messages[-1]["content"][0]["content"])["value"]
+        if not snapshots:
+            assert "app.py:1:before" in value["message"]
+            snapshots.append(value["data"]["snapshot_id"])
+            old, new = "before", "after"
+        else:
+            changes = value["data"]["change_set"]
+            snapshots.append(changes[0]["snapshot_id"])
+            old, new = "unchanged", "second"
+        return call("edit", {"path": "app.py", "old": old, "new": new,
+                             "snapshot_id": snapshots[-1]}, f"edit-{len(snapshots)}")
+
+    runner, provider = make_runner(
+        call("read", {"path": "app.py", "query": ["before", "unchanged"]}),
+        request_edit, request_edit, text(),
+    )
+    assert runner.run("update").status == "waiting"
+    assert runner.resume(runner.input_request.id, "1").status == "waiting"
+    assert runner.resume(runner.input_request.id, "1").status == "complete"
+    assert len(set(snapshots)) == 2 and source.read_text() == "after\nsecond\n"
+    assert len(provider.requests) == 4 and not runner.report.summary()["failures"]
+
+
 def test_real_file_tools_and_approval_share_the_core_loop(tmp_path, make_runner):
     (tmp_path / "note.txt").write_text("before")
 

@@ -47,14 +47,14 @@ def test_read_output_is_bounded_and_can_continue_by_offset() -> None:
     path = Path(".large-output-budget-test.txt")
     try:
         path.write_text("\n".join(f"line-{index}" for index in range(2500)), encoding="utf-8")
-        first = run_read(str(path), line_numbers=False)
+        first = run_read(str(path), limit=2500, line_numbers=False)
 
         assert first.meta["truncated"] is True
         assert len(first.message.splitlines()) == 2000
         assert first.data["next_offset"] == 2001
         assert first.data["covered_range"] == {"start": 1, "end": 2000}
         assert first.data["omitted_ranges"] == [{"start": 2001, "end": 2500}]
-        second = run_read(str(path), line_numbers=False, offset=first.data["next_offset"], snapshot_id=first.data["snapshot_id"])
+        second = run_read(str(path), limit=500, line_numbers=False, offset=first.data["next_offset"], snapshot_id=first.data["snapshot_id"])
         assert second.message.startswith("line-2000")
         assert second.data["next_offset"] is None
     finally:
@@ -139,7 +139,9 @@ def test_edits_match_read_lines_and_keep_original_endings(tmp_path, newline, bat
             result = run_edit(edits=[dict(args, snapshot_id=snapshot)])
         else:
             result = run_edit(**args)
-    assert result.ok
+        assert result.ok
+        change = result.data["change_set"][0] if batch else result.data
+        assert change["snapshot_id"] == run_read("note.txt").data["snapshot_id"]
     assert path.read_bytes() == newline.join([b"unchanged", b"after", b"end", b""])
 
 
@@ -193,6 +195,25 @@ def test_edit_invalidates_read_cache() -> None:
     finally:
         current_workspace().cache.clear()
         path.unlink(missing_ok=True)
+
+
+def test_post_edit_snapshots_cover_creates_and_still_reject_external_changes(tmp_path):
+    from penhin_code.tools.files import run_edit_batch
+
+    with using_workspace(Workspace(tmp_path)):
+        (tmp_path / "a").write_text("one two")
+        old = run_read("a").data["snapshot_id"]
+        result = run_edit_batch([
+            dict(path="a", snapshot_id=old, old="one", new="1"),
+            dict(path="a", snapshot_id=old, old="two", new="2"),
+        ], creates=[dict(path="b", content="你好\n")])
+        a, b = result.data["change_set"]
+        assert a["replacements"] == 2 and a["snapshot_id"] != old
+        assert b["snapshot_id"] == run_read("b").data["snapshot_id"]
+        (tmp_path / "a").write_text("external 1 2")
+        assert run_read("a", snapshot_id=a["snapshot_id"], line_numbers=False).message == "1 2"
+        assert not run_edit_batch([dict(path="a", snapshot_id=a["snapshot_id"], old="1", new="3")]).ok
+        assert (tmp_path / "a").read_text() == "external 1 2"
 
 
 def test_large_cached_search_preserves_matches_and_result_metadata(tmp_path) -> None:

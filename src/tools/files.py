@@ -6,6 +6,7 @@ import concurrent.futures
 import difflib
 import hashlib
 import os
+from collections import Counter
 from pathlib import Path
 from typing import Annotated, Callable
 
@@ -14,7 +15,7 @@ from pydantic import Field
 
 from penhin_code.atomic_io import atomic_write_text
 from penhin_code.result import Result
-from penhin_code.tools.outputs import MAX_TOOL_OUTPUT_LINES, bound_text
+from penhin_code.tools.outputs import MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_LINES, bound_text
 from penhin_code.tools.workspace import (
     current_workspace,
     is_ignored_path,
@@ -23,9 +24,18 @@ from penhin_code.tools.workspace import (
 )
 
 
+DEFAULT_FILE_LINES = 200
+
+EDIT_GUIDANCE = (
+    "Use edit(path, snapshot_id, old, new). Group changes to a file in ONE edit call. "
+    "In edits repeat its initial snapshot_id on every hunk. Use creates=[{path, content}] "
+    "for new files. For later edits use the NEW "
+    "snapshot_id in value.data.change_set without rereading known text."
+)
 USAGE_INSTRUCTIONS = (
-    "Prefer read for discovery, search and file contents. Follow next_offset when needed.\n"
-    "Use edit with the current snapshot_id from read. Group related changes into one diff."
+    "Send independent read calls together in one response. Search with query=[\"symbol1\",\"symbol2\"] "
+    "before reading large files. Reuse results and follow next_offset only as needed.\n"
+    + EDIT_GUIDANCE
 )
 
 
@@ -48,10 +58,10 @@ def read(
     offset: Annotated[int, Field(ge=1)] = 1,
     snapshot_id: str | None = None,
     line_numbers: bool = True,
-    query: Annotated[str, Field(min_length=1)] | None = None,
+    query: Annotated[str, Field(min_length=1)] | list[Annotated[str, Field(min_length=1)]] | None = None,
     pattern: Annotated[str, Field(min_length=1)] | None = None,
 ) -> ToolResult:
-    """Discover files with read(path="."), filter with pattern="**/*.py", or search contents with query="literal text". Internal/ignored files are excluded automatically. Read files for snapshot_id before editing; follow next_offset for more. For output: references, offset/next_offset are 1-based UTF-8 byte positions and limit is bytes (default 16000); other filters are unavailable."""
+    """List files with read(path="."), filter with pattern="**/*.py", or search using query (one literal or a list matching any literal, no regex). Ignored files are excluded. File reads use 1-based line offsets and default to 200 lines (limit up to 2000). Use snapshot_id for edits or continuation. For output: references use 1-based UTF-8 byte offsets and byte limits (default 16000) without filters."""
     if path.startswith("output:"):
         if any(value is not None for value in (snapshot_id, query, pattern)):
             return Result.failure(
@@ -79,7 +89,7 @@ def edit(
     edits: Annotated[list[Edit], Field(min_length=1)] | None = None,
     creates: Annotated[list[Create], Field(min_length=1)] | None = None,
 ) -> ToolResult:
-    """Change files together in one reviewed diff. Use edits=[{path,snapshot_id,old,new}] for existing files and creates=[{path,content}] for NEW files; these can be combined. Creates never overwrite existing paths. Single path/snapshot_id/old/new also works; legacy path/old/new skips snapshot checking. All changes are validated before writing."""
+    """Change files together in one reviewed diff. Use edits=[{path,snapshot_id,old,new}] with a snapshot_id on each item and/or creates=[{path,content}] for new files. Single path/snapshot_id/old/new also works. Validates all changes before writing. Use the updated snapshot_id from change_set for the next call."""
     if edits is not None and any(
         value is not None for value in (path, old, new, snapshot_id)
     ):
@@ -155,25 +165,41 @@ def safe_path(path: str) -> Path:
     return resolved
 
 
-def _read_snapshot(file_path: Path, snapshot_id: str | None) -> tuple[str, list[str], int]:
-    if snapshot_id is not None:
-        with current_workspace().snapshot_lock:
-            snapshot = current_workspace().snapshots.get(snapshot_id)
-        if snapshot is None or snapshot[0] != file_path:
-            raise ValueError("Read snapshot is unavailable for this path")
-        return snapshot_id, snapshot[1], snapshot[2]
-    raw = file_path.read_bytes()
-    identifier = hashlib.sha256(str(file_path).encode("utf-8") + b"\0" + raw).hexdigest()[:24]
+def _snapshot_id(file_path: Path, raw: bytes) -> str:
+    return hashlib.sha256(str(file_path).encode() + b"\0" + raw).hexdigest()[:24]
+
+
+def _remember_snapshot(file_path: Path, raw: bytes, expected: str | None = None) -> tuple[str, list[str], int]:
+    identifier = _snapshot_id(file_path, raw)
+    if expected is not None and identifier != expected:
+        raise ValueError("Read snapshot is unavailable for this path. Read again without snapshot_id.")
     lines = raw.decode("utf-8").splitlines()
     with current_workspace().snapshot_lock:
         current_workspace().snapshots[identifier] = (file_path, lines, len(raw))
     return identifier, lines, len(raw)
 
 
+def _written_snapshot(file_path: Path, text: str) -> str:
+    # Match the UTF-8 text stream used by atomic_write_text. Never attribute a
+    # later external write to this edit by reopening the path after publication.
+    return _remember_snapshot(file_path, text.encode("utf-8"))[0]
+
+
+def _read_snapshot(file_path: Path, snapshot_id: str | None) -> tuple[str, list[str], int]:
+    if snapshot_id is not None:
+        with current_workspace().snapshot_lock:
+            snapshot = current_workspace().snapshots.get(snapshot_id)
+        if snapshot is not None and snapshot[0] == file_path:
+            return snapshot_id, snapshot[1], snapshot[2]
+    # A resumed session has no in-memory pages. Only rebuild the requested
+    # snapshot if the path and the file's current bytes still match its ID.
+    return _remember_snapshot(file_path, file_path.read_bytes(), snapshot_id)
+
+
 def run_read(
     path: str, limit: int | None = None, line_numbers: bool = True,
     offset: int = 1, snapshot_id: str | None = None, *,
-    query: str | None = None, pattern: str | None = None,
+    query: str | list[str] | None = None, pattern: str | None = None,
 ) -> Result:
     """Read a file snapshot, discover directory files, or search literal content."""
     try:
@@ -183,7 +209,8 @@ def run_read(
             return Result.failure("Error: limit cannot be negative", code="invalid_limit")
         file_path = safe_path(path)
         if query is not None:
-            if not query or pattern is not None or snapshot_id is not None or offset != 1:
+            empty = not query or isinstance(query, list) and not all(query)
+            if empty or pattern is not None or snapshot_id is not None or offset != 1:
                 return Result.failure("Content search requires a nonempty query; pattern, snapshot_id and offset are not supported.", code="invalid_tool_input")
             if not file_path.exists():
                 return Result.failure(f"Path does not exist: {path}", code="read_error")
@@ -202,7 +229,7 @@ def run_read(
         continuing_snapshot = snapshot_id is not None
         snapshot_id, snapshot_lines, original_bytes = _read_snapshot(file_path, snapshot_id)
         signature = file_signature(file_path) if not continuing_snapshot else None
-        requested_lines = MAX_TOOL_OUTPUT_LINES if limit is None else min(max(limit, 0), MAX_TOOL_OUTPUT_LINES)
+        requested_lines = DEFAULT_FILE_LINES if limit is None else min(limit, MAX_TOOL_OUTPUT_LINES)
         total_lines = len(snapshot_lines)
         lines = snapshot_lines[offset - 1:offset - 1 + requested_lines]
         if line_numbers:
@@ -284,6 +311,30 @@ def edit_approval_preview(arguments: dict, outputs) -> Result:
         )
 
 
+def _diff(before: str | None, after: str, relative: str):
+    return difflib.unified_diff(
+        (before or "").splitlines(keepends=True), after.splitlines(keepends=True),
+        fromfile=f"a/{relative}" if before is not None else "/dev/null", tofile=f"b/{relative}",
+    )
+
+
+def _line_counts(lines):
+    added = removed = 0
+    for index, line in enumerate(lines):
+        if index >= 2:  # Exclude the two file headers, even for lines starting with +++ or ---.
+            added += line.startswith("+")
+            removed += line.startswith("-")
+    return added, removed
+
+
+def _edit_stats(changes):
+    # Don't repeat an expensive full diff for large files solely for the transcript.
+    if sum(len(before or "") + len(after) for before, after in changes) > 512_000:
+        return {}
+    counts = [_line_counts(_diff(before, after, "")) for before, after in changes]
+    return {"lines_added": sum(a for a, _ in counts), "lines_removed": sum(r for _, r in counts)}
+
+
 def edit_preview(arguments: dict) -> str:
     """Preview against current bytes; execution independently revalidates snapshots."""
     single = any(arguments.get(key) is not None for key in ("path", "old", "new", "snapshot_id"))
@@ -296,16 +347,10 @@ def edit_preview(arguments: dict) -> str:
     chunks, added, removed = [], 0, 0
     for path, (before, after) in prepared.items():
         relative = str(path.relative_to(workspace_root()))
-        lines = list(
-            difflib.unified_diff(
-                (before or "").splitlines(keepends=True),
-                after.splitlines(keepends=True),
-                fromfile=f"a/{relative}" if before is not None else "/dev/null",
-                tofile=f"b/{relative}",
-            )
-        )
-        added += sum(line.startswith("+") for line in lines[2:])
-        removed += sum(line.startswith("-") for line in lines[2:])
+        lines = list(_diff(before, after, relative))
+        additions, deletions = _line_counts(lines)
+        added += additions
+        removed += deletions
         chunks.append(
             "".join(
                 line
@@ -351,7 +396,11 @@ def run_edit(path: str | None = None, old: str | None = None, new: str | None = 
             atomic_write_text(file_path, updated)
 
         current_workspace().cache.clear()
-        return Result.success(f"Edited {path}", data={"path": path, "replacements": 1})
+        return Result.success(
+            f"Edited {path}",
+            data={"path": path, "replacements": 1, "snapshot_id": _written_snapshot(file_path, updated)},
+            **_edit_stats([(text, updated)]),
+        )
     except Exception as error:
         return Result.failure(f"Error: {error}", code="edit_error")
 
@@ -360,17 +409,20 @@ def _prepare_changes(edits, creates, *, require_snapshots=True) -> dict[Path, tu
     if not edits and not creates:
         raise ValueError("Provide edits or creates")
     prepared = {}
+    identities = {}
     for item in edits:
         keys = ("path", "old", "new", "snapshot_id") if require_snapshots else ("path", "old", "new")
         if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in keys):
             raise ValueError(f"Each edit requires string {', '.join(keys)}")
         path = safe_path(item["path"])
-        raw = path.read_bytes()
-        identity = hashlib.sha256(str(path).encode() + b"\0" + raw).hexdigest()[:24]
-        if item.get("snapshot_id") is not None and identity != item["snapshot_id"]:
+        if path not in prepared:
+            raw = path.read_bytes()
+            identities[path] = _snapshot_id(path, raw)
+            text = raw.decode("utf-8")
+            prepared[path] = (text, text)
+        if item.get("snapshot_id") is not None and identities[path] != item["snapshot_id"]:
             raise ValueError(f"Stale read snapshot for {item['path']}")
-        text = raw.decode("utf-8")
-        original, current = prepared.get(path, (text, text))
+        original, current = prepared[path]
         old, new = _match_line_endings(original, item["old"], item["new"])
         if current.count(old) != 1:
             raise ValueError(f"Expected one matching hunk in {item['path']}")
@@ -393,6 +445,7 @@ def run_edit_batch(edits: list[dict[str, str]], *, creates: list[dict[str, str]]
     try:
         with current_workspace().writing():
             prepared = _prepare_changes(edits, creates)
+            replacements = Counter(safe_path(item["path"]) for item in edits)
             written: list[Path] = []
             try:
                 for file_path, (original, updated) in prepared.items():
@@ -411,8 +464,14 @@ def run_edit_batch(edits: list[dict[str, str]], *, creates: list[dict[str, str]]
             f"Applied {len(edits)} edits and {len(creates)} creates across {len(prepared)} files",
             data={
                 "base_snapshots": [{"path": item["path"], "snapshot_id": item["snapshot_id"]} for item in edits],
-                "change_set": [{"path": str(path.relative_to(workspace_root())), "operation": "created" if before is None else "modified", "replacements": sum(1 for item in edits if safe_path(item["path"]) == path)} for path, (before, _after) in prepared.items()],
+                "change_set": [{
+                    "path": str(path.relative_to(workspace_root())),
+                    "operation": "created" if before is None else "modified",
+                    "replacements": replacements[path],
+                    "snapshot_id": _written_snapshot(path, after),
+                } for path, (before, after) in prepared.items()],
             },
+            **_edit_stats(prepared.values()),
         )
     except Exception as error:
         return Result.failure(
@@ -420,37 +479,34 @@ def run_edit_batch(edits: list[dict[str, str]], *, creates: list[dict[str, str]]
         )
 
 
-def _search_file(query: str, file_path: Path, workdir: Path, limit: int) -> list[str]:
-    """Search a single file. Extracted for ThreadPoolExecutor."""
+def _matching_lines(terms: tuple[str, ...], lines, relative: Path, limit: int) -> list[str]:
     if limit <= 0:
         return []
-    try:
-        handle = file_path.open("r", encoding="utf-8")
-    except (UnicodeDecodeError, OSError):
-        return []
-
-    rel_path = file_path.relative_to(workdir)
     matches = []
-    try:
-        for line_number, line in enumerate(handle, start=1):
-            if query in line:
-                line_text = line.rstrip("\r\n")
-                matches.append(f"{rel_path}:{line_number}:{line_text}")
-                if len(matches) >= limit:
-                    break
-    except UnicodeDecodeError:
-        return []
-    finally:
-        handle.close()
+    for number, line in enumerate(lines, start=1):
+        if any(term in line for term in terms):
+            line_text = line.rstrip("\r\n")
+            matches.append(f"{relative}:{number}:{line_text}")
+            if len(matches) >= limit:
+                break
     return matches
 
 
-def _search(query: str, path: str = ".", limit: int | None = None, timeout: int = 30) -> Result:
+def _search_file(terms: tuple[str, ...], file_path: Path, workdir: Path, limit: int) -> list[str]:
+    try:
+        with file_path.open("r", encoding="utf-8") as handle:
+            return _matching_lines(terms, handle, file_path.relative_to(workdir), limit)
+    except (UnicodeDecodeError, OSError):
+        return []
+
+
+def _search(query: str | list[str], path: str = ".", limit: int | None = None, timeout: int = 30) -> Result:
     try:
         if limit is not None and limit < 0:
             return Result.failure("Error: limit cannot be negative", code="invalid_limit")
         file_path = safe_path(path)
-        key = ("search", str(file_path), query, limit, timeout)
+        terms = (query,) if isinstance(query, str) else tuple(query)
+        key = ("search", str(file_path), query if isinstance(query, str) else terms, limit, timeout)
         cached = current_workspace().cache.get(key)
         if cached is not None:
             return cached
@@ -467,18 +523,30 @@ def _search(query: str, path: str = ".", limit: int | None = None, timeout: int 
         signature = tree_signature(all_files, workspace_root())
         results: list[str] = []
         result_limit = min(limit, MAX_TOOL_OUTPUT_LINES) if limit is not None else MAX_TOOL_OUTPUT_LINES
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=min(os.cpu_count() or 1, 8)
-        ) as executor:
-            futures = {executor.submit(_search_file, query, f, workspace_root(), result_limit): f for f in all_files}
-            try:
-                for future in concurrent.futures.as_completed(futures, timeout=timeout):
-                    matches = future.result()
-                    results.extend(matches)
-                    if len(results) >= result_limit:
-                        break
-            except concurrent.futures.TimeoutError:
-                pass  # return partial results
+        data = {"query": query, "path": path, "limit": limit}
+        if file_path.is_file():
+            relative = file_path.relative_to(workspace_root())
+            # A targeted search can double as the read for an edit. Keep large
+            # files and directory searches streaming, without retaining a tree of snapshots.
+            if file_path.stat().st_size <= MAX_TOOL_OUTPUT_BYTES:
+                try:
+                    data["snapshot_id"], lines, _ = _read_snapshot(file_path, None)
+                except UnicodeDecodeError:
+                    pass  # Skip binary files just like streaming searches.
+                else:
+                    results = _matching_lines(terms, lines, relative, result_limit)
+            else:
+                results = _search_file(terms, file_path, workspace_root(), result_limit)
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(os.cpu_count() or 1, 8)) as executor:
+                futures = [executor.submit(_search_file, terms, f, workspace_root(), result_limit) for f in all_files]
+                try:
+                    for future in concurrent.futures.as_completed(futures, timeout=timeout):
+                        results.extend(future.result())
+                        if len(results) >= result_limit:
+                            break
+                except concurrent.futures.TimeoutError:
+                    pass  # return partial results
 
         results = results[:result_limit]
         bounded = bound_text("\n".join(results))
@@ -486,7 +554,7 @@ def _search(query: str, path: str = ".", limit: int | None = None, timeout: int 
         limit_reached = result_limit > 0 and len(results) >= result_limit
         result = Result.success(
             bounded.text,
-            data={"query": query, "path": path, "limit": limit, "narrow_query_to_continue": limit_reached},
+            data={**data, "narrow_query_to_continue": limit_reached},
             count=returned_count,
             collected_matches=len(results),
             truncated=bounded.truncated or limit_reached,

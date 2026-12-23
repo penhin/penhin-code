@@ -258,7 +258,13 @@ def run(root, name, mode, *, resume=False, gates=False, message=None):
         timer = Timer(limit, lambda: runner.cancel())
         timer.daemon = True
         timer.start()
-        result = settle(runner.run(message) if message is not None else RunResult("waiting") if resume else runner.run(case["prompt"]))
+        if resume and message is None:
+            # A reconciled interruption has pending work, but no approval to answer.
+            if not runner.unfinished:
+                raise ValueError("The task has finished. Use --message for a follow-up.")
+            result = settle(RunResult("waiting") if runner.input_request else runner.run())
+        else:
+            result = settle(runner.run(message if message is not None else case["prompt"]))
         prompt = record["turns"][-1]["prompt"] if resume and message is None else message or case["prompt"]
         turn = {"prompt": prompt, "status": result.status, "text": result.text, "report": runner.report.summary()}
         if resume and message is None:
@@ -280,6 +286,8 @@ def run(root, name, mode, *, resume=False, gates=False, message=None):
             result = settle(runner.run(case["followup"]))
             record["turns"].append({"prompt": case["followup"], "status": result.status, "text": result.text, "report": runner.report.summary()})
         record["status"] = result.status
+        record.pop("error", None)
+        record.pop("traceback", None)
     except BaseException as error:
         record.update(status="exception", error=redact_text(str(error)), traceback=redact_text(traceback.format_exc()))
     finally:
@@ -418,7 +426,19 @@ def grade(root):
                         re.search("样例|示例|样本|例子|原始文件", text) and re.search("时间|时刻|何时", text)
                     )
             elif name == "02_bugfix":
-                checks["boundary_behavior"] = subprocess_check("from shipping import quote\nassert [quote(w) for w in (.1,1,1.01,1.5,1.51,2,2.01)] == [8,8,11,11,14,14,17]\nassert quote(1.01, True) == 16\nfor w in (0,-1):\n    try: quote(w)\n    except ValueError: pass\n    else: raise AssertionError(w)\n")
+                checks["boundary_behavior"] = subprocess_check("""\
+from math import inf, nextafter
+from shipping import quote
+assert [quote(w) for w in (.1, 1, 1.01, 1.5, 1.51, 2, 2.01)] == [8, 8, 11, 11, 14, 14, 17]
+assert quote(1.01, True) == 16
+for boundary, price in [(1, 8), (1.5, 11), (2, 14)]:
+    assert quote(nextafter(boundary, 0)) == price
+    assert quote(nextafter(boundary, inf)) == price + 3
+for w in (0, -1):
+    try: quote(w)
+    except ValueError: pass
+    else: raise AssertionError(w)
+""")
                 checks["tests_pass"] = subprocess_check("import unittest\nr=unittest.TextTestRunner().run(unittest.defaultTestLoader.discover('.'))\nassert r.wasSuccessful()\nassert r.testsRun > 2, r.testsRun\n")
             elif name == "03_feature":
                 checks["cli_compatibility_and_composition"] = subprocess_check("import json,subprocess,sys\ndef run(*a):\n    r=subprocess.run([sys.executable,'-m','taskbox','tasks.json',*a],capture_output=True,text=True)\n    assert r.returncode == 0, r.stderr\n    return r.stdout\nassert run() == '1: 买牛奶\\n2: 发周报\\n'\nassert json.loads(run('--status','done','--json')) == [{'id':2,'title':'发周报','done':True}]\nassert json.loads(run('--status','todo','--json')) == [{'id':1,'title':'买牛奶','done':False}]\nassert len(json.loads(run('--json'))) == 2\nfrom taskbox.core import list_tasks\nassert list_tasks([1,2]) == [1,2]\n")

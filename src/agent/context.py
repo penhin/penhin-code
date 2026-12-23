@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import copy
-import uuid
 import hashlib
 import json
+import os
+import platform
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -13,6 +15,8 @@ from typing import TYPE_CHECKING, Any
 from penhin import Compactor, Context, ResourceBudget, ToolResult
 from penhin.context import estimate_text_tokens
 from penhin_code.skills import load_skill
+from penhin_code.tools.files import EDIT_GUIDANCE
+from penhin_code.tools.shell import TIMEOUT_GUIDANCE
 from penhin_code.tools.workspace import workspace_root
 
 if TYPE_CHECKING:
@@ -90,6 +94,15 @@ Investigate failures before retrying.
 Reply concisely in the user's language. Lead with the outcome, what you verified, and anything unresolved."""
 
 
+def _is_wsl() -> bool:
+    if platform.system() != "Linux":
+        return False
+    if os.environ.get("WSL_INTEROP") or os.environ.get("WSL_DISTRO_NAME"):
+        return True
+    release = platform.release().lower()
+    return "wsl" in release or release.endswith("-microsoft")
+
+
 def build_main_system(session: Session) -> str:
     sections = [
         xml_section(
@@ -105,6 +118,14 @@ def build_main_system(session: Session) -> str:
         ),
         xml_section("permissions", session.approval.instructions(session.permission_mode)),
     ]
+    if _is_wsl():
+        sections.append(xml_section(
+            "environment",
+            "Running in WSL. A missing Linux opener says nothing about Windows browsers. "
+            "For local files, check Windows interop, wslpath and explorer.exe. "
+            "Distinguish a launch request from verified display. "
+            "Never serve the project root for preview. If needed, serve only preview files on loopback.",
+        ))
     skills = load_skill.metadata()
     if skills:
         guidance = (
@@ -117,6 +138,23 @@ def build_main_system(session: Session) -> str:
     return "\n\n".join(sections)
 
 
+def _explain_tool_error(block: dict) -> None:
+    """Add recovery guidance only to the next request, preserving the core result."""
+    result = ToolResult.model_validate_json(block["content"])
+    if result.error == "permission_denied" and result.value is None:
+        hint = (
+            "The user declined this request before execution. This tool did not run or change anything. "
+            "Do not retry, rephrase the action or request approval again. Continue independent work."
+        )
+    elif result.error == "invalid_arguments" and block.get("tool_name") == "edit":
+        hint = f"{result.value}\nNo edit ran. {EDIT_GUIDANCE}"
+    elif result.error == "timeout" and block.get("tool_name") == "bash" and isinstance(result.value, dict):
+        hint = {**result.value, "hint": TIMEOUT_GUIDANCE}
+    else:
+        return
+    block["content"] = ToolResult(error=result.error, value=hint).model_dump_json()
+
+
 def prepare_context(session, model, tools, context: Context, reduce_result):
     """Build the model projection and its usage estimate without changing history."""
     messages = messages_for_api(context.messages)
@@ -125,10 +163,11 @@ def prepare_context(session, model, tools, context: Context, reduce_result):
     for message in messages:
         if isinstance(message.get("content"), list):
             for block in message["content"]:
-                if (
-                    block.get("type") == "tool_result"
-                    and len(block.get("content", "").encode("utf-8")) > 64 * 1024
-                ):
+                if block.get("type") != "tool_result":
+                    continue
+                if message is messages[-1] and block.get("is_error"):
+                    _explain_tool_error(block)
+                if len(block.get("content", "").encode("utf-8")) > 64 * 1024:
                     original = ToolResult.model_validate_json(block["content"])
                     block["content"] = reduce_result(original, None).model_dump_json()
     ensure_project_instructions_message(messages)
