@@ -58,14 +58,38 @@ def test_real_file_tools_and_approval_share_the_core_loop(tmp_path, make_runner)
     assert len(provider.requests) == 3
     assert events.count("tool_finished") == 2
     assert events[-1] == "run_summary"
-    assert {item["name"] for item in provider.requests[0].tools} == {
-        "read",
-        "edit",
-        "bash",
-        "task_output",
-        "task_stop",
-        "ask_user",
-    }
+    tools = {item["name"]: item for item in provider.requests[0].tools}
+    assert set(tools) == {"read", "edit", "bash", "ask_user"}
+    assert set(tools["bash"]["input_schema"]["properties"]) == {"command", "timeout_seconds"}
+
+
+def test_pending_background_command_cannot_be_approved_as_foreground(make_runner, tmp_path):
+    @tool(name="bash", version="3")
+    def previous_bash(command: str, run_in_background: bool = False):
+        """Prior command contract with a background option."""
+        raise AssertionError("the fixture only records a pending approval")
+
+    args = {"command": "echo unexpected > marker", "run_in_background": True}
+    previous, _ = make_runner(call("bash", args))
+    previous.agent.tools = (previous_bash,)
+    assert previous.run("start a job").status == "waiting"
+    request = previous.input_request
+    previous.close()
+
+    current, _ = make_runner(text(), session_id=previous.core.id)
+    assert current.resume(request.id, "2").status == "complete"
+    assert "tool_changed" in results(current)[0]["error"]
+    assert not current.approval.approved
+    assert not (tmp_path / "marker").exists()
+
+
+@pytest.mark.parametrize("name", ["bash", "task_output", "task_stop"])
+def test_retired_background_calls_never_execute(make_runner, tmp_path, name):
+    args = {"command": "echo unexpected > marker", "run_in_background": True} if name == "bash" else {"task_id": "expired"}
+    runner, _ = make_runner(call(name, args), text(), mode="full-access")
+    assert runner.run("use an obsolete tool").status == "complete"
+    assert ("invalid_arguments" if name == "bash" else "tool_changed") in results(runner)[0]["error"]
+    assert not (tmp_path / "marker").exists()
 
 
 @pytest.mark.parametrize("reply,expected", [("1", True), ("2", True), ("4", False)])

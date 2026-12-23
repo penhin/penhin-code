@@ -1,6 +1,7 @@
 """Regression cases from the real-agent UX probes, through actual host seams."""
 
 import json
+import os
 
 import pytest
 
@@ -16,6 +17,7 @@ from tests.test_runner import results
     "find . -type f -not -path '*/.git/*' -not -path '*/.venv/*' | head -50",
     "rg -n '/api/orders' . | head -20",
     ".venv/bin/python -m pytest -q && git diff --stat",
+    ".venv/Scripts/python.exe -m pytest -q",
     "cat orders.csv; echo ---; python3 --version",
     "cd src && ls -la",
 ])
@@ -56,7 +58,8 @@ def test_exclusion_patterns_code_and_null_device_are_not_paths(tmp_path, make_ru
     with using_workspace(runner.workspace):
         assert run_bash("find . -type f -not -path '*/.git/*' | head -5").ok
         assert run_bash("grep '/api/orders' note.txt > /dev/null").ok
-        assert run_bash("python3 - <<'PY'\n# cancelled / unknown\nprint(10 / 2)\nPY").ok
+        python = "python" if os.name == "nt" else "python3"
+        assert run_bash(f"{python} - <<'PY'\n# cancelled / unknown\nprint(10 / 2)\nPY").ok
         assert run_bash("grep '.env' note.txt").meta.get("code") != "ignored_path"
         assert run_bash("cat .env").meta["code"] == "ignored_path"
         assert run_bash("grep 'keyring.get_password' note.txt").meta.get("code") != "ignored_path"

@@ -63,9 +63,9 @@ def dirty_paths() -> list[str] | None:
     for entry in entries:
         if not entry:
             continue
-        paths.append(entry[3:])
+        paths.append(entry[3:].replace("/", os.sep))
         if "R" in entry[:2] or "C" in entry[:2]:
-            paths.append(next(entries, ""))
+            paths.append(next(entries, "").replace("/", os.sep))
     return paths
 
 
@@ -116,22 +116,6 @@ class CodingReport:
                 self.state.setdefault(field, []).append(safe_value(value))
                 self._save()
 
-    def record_command(self, value):
-        """Update a background command as it progresses, retaining one record."""
-        with self.lock:
-            if not self.state:
-                return
-            value = safe_value(value)
-            commands = self.state.setdefault("commands", [])
-            task_id = value.get("task_id")
-            for index, existing in enumerate(commands):
-                if task_id and existing.get("task_id") == task_id:
-                    commands[index] = value
-                    break
-            else:
-                commands.append(value)
-            self._save()
-
     def finish(self, status):
         with self.lock:
             if not self.state:
@@ -171,7 +155,6 @@ class CodingReport:
             commands = self.state.get("commands", [])
             return {
                 "commands": len(commands),
-                # Stopping a managed service can produce a signal return code.
                 "nonzero_exits": sum(
                     command.get("returncode") not in (None, 0) and not command.get("cancelled")
                     for command in commands

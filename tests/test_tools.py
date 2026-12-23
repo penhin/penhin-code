@@ -1,15 +1,15 @@
+import os
 import sys
 from pathlib import Path
 
 import pytest
-
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from penhin_code.agent.session import CODING_TOOLS
 from penhin_code.tools.workspace import Workspace, current_workspace, using_workspace
 from penhin_code.tools.files import run_edit, run_read
-from penhin_code.tools.shell import command_escapes_workspace, command_is_dangerous, command_references_ignored_path, run_bash
+from penhin_code.tools.shell import command_is_dangerous, command_preflight, command_references_ignored_path, run_bash
 
 from penhin_code.tools.workspace import workspace_info
 
@@ -143,9 +143,12 @@ def test_edits_match_read_lines_and_keep_original_endings(tmp_path, newline, bat
     assert path.read_bytes() == newline.join([b"unchanged", b"after", b"end", b""])
 
 
-def test_bash_preserves_tail_without_duplicating_output_in_data() -> None:
-    result = run_bash("python3 -c 'print(\"x\\n\" * 30000)'")
+def test_bash_preserves_tail_without_duplicating_output_in_data(tmp_path) -> None:
+    (tmp_path / "many.py").write_text('print("x\\n" * 30000)')
+    with using_workspace(Workspace(tmp_path)):
+        result = run_bash("python many.py" if os.name == "nt" else "python3 many.py")
 
+    assert result.ok
     assert result.meta["truncated"] is True
     assert result.meta["tail_preserved"] is True
     assert "stdout" not in result.data
@@ -217,14 +220,24 @@ def test_bash_blocks_dangerous_commands() -> None:
 
 
 def test_bash_blocks_paths_outside_assigned_worktree() -> None:
-    assert command_escapes_workspace("git status") is None
-    assert command_escapes_workspace("python3 -m unittest -q") is None
-    assert command_escapes_workspace("cd .. && printf unsafe") == "parent traversal"
-    assert command_escapes_workspace("git -C /tmp status") == "absolute path outside workspace"
+    assert command_preflight("git status") is None
+    assert command_preflight("python3 -m unittest -q") is None
+    assert command_preflight("cd .. && printf unsafe").meta["code"] == "workspace_escape"
+    assert command_preflight("git -C /tmp status").meta["code"] == "workspace_escape"
 
 
 def test_workspace_tool() -> None:
     data = workspace_info([tool.name for tool in CODING_TOOLS])
     assert data["cwd"] == str(Path.cwd())
     assert data["has_agents_md"] is (Path.cwd() / "AGENTS.md").exists()
-    assert data["tools"] == ["read", "edit", "bash", "task_output", "task_stop", "ask_user"]
+    assert data["tools"] == ["read", "edit", "bash", "ask_user"]
+
+
+def test_workspace_suggests_only_an_existing_local_interpreter(tmp_path):
+    (tmp_path / "pyproject.toml").touch()
+    with using_workspace(Workspace(tmp_path)):
+        assert workspace_info()["test_command_hint"] in {"python -m pytest -q", "python3 -m pytest -q"}
+        interpreter = ".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python"
+        (tmp_path / interpreter).parent.mkdir(parents=True)
+        (tmp_path / interpreter).touch()
+        assert workspace_info()["test_command_hint"] == f"{interpreter} -m pytest -q"

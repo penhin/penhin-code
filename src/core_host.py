@@ -125,7 +125,7 @@ def main(argv=None, *, connect=None) -> int:
                 result = None
             else:
                 result = session.run(args.query)
-            snapshot = session.finish_invocation(result)
+            snapshot = session.snapshot(result)
             print(json.dumps(snapshot, ensure_ascii=False))
         finally:
             session.close()

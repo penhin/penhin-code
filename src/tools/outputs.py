@@ -140,8 +140,6 @@ class OutputStream:
         cut = len(self.pending)
         if not final:
             # Hold only suffixes that might become a secret in the next chunk.
-            # A fixed longest-secret buffer hid short readiness/status messages
-            # indefinitely in otherwise idle background processes.
             for secret in self.secrets:
                 for length in range(min(len(secret) - 1, len(self.pending)), 0, -1):
                     if self.pending.endswith(secret[:length]):

@@ -75,9 +75,7 @@ class TerminalAgentAdapter:
                 ui.finish_tool_call(card, ok=False)
             self._cards.clear()
             summary = payload['summary']
-            # Keep persistence failures and unfinished background work in view.
-            running = any(cmd.get("state") == "running" for cmd in summary.get("commands", []))
-            fold = summary.get("status") == "complete" and not summary.get("save_error") and not running
+            fold = summary.get("status") == "complete" and not summary.get("save_error")
             ui.print_info(outputs.report_text(summary), kind="report" if fold else "system")
 
     def answer(self, request) -> str:
@@ -435,14 +433,7 @@ def main(argv=None) -> int | None:
         except BaseException as error:
             failures.append(error)
         finally:
-            running_background = any(
-                task["state"] == "running"
-                for task in context.background_tasks()
-            )
-            shutdown_failures = _close_runtime(context)
-            failures.extend(shutdown_failures)
-            if running_background and not shutdown_failures:
-                ui.print_info(tr("Background commands stopped on exit.", "退出前已停止后台命令。"))
+            failures.extend(_close_runtime(context))
         _raise_failures(failures)
         return
     workspace = context.control(workspace_info)

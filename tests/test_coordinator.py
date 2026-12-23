@@ -764,12 +764,8 @@ def test_shell_and_edit_take_turns_but_reads_are_parallel(tmp_path):
     )
 
     def invoke(operation, *args):
-        workspace = Workspace(tmp_path)
-        try:
-            with using_workspace(workspace):
-                return operation(*args)
-        finally:
-            workspace.close()
+        with using_workspace(Workspace(tmp_path)):
+            return operation(*args)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         writer = pool.submit(invoke, run_bash, f'"{sys.executable}" writer.py')

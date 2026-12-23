@@ -6,6 +6,21 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Changed
+
+- Keep four built-in coding tools. Shell commands run in the foreground and record their result once. Use a script for one-off service checks or an external manager for services that span calls.
+- Prefer Bash with a fallback to sh on Unix or cmd.exe on Windows. Set `shell_path` in `~/.penhin/config.json` to override discovery. The model sees the shell name, and pending approvals are bound to its path.
+
+### Removed
+
+- Remove `task_output`, `task_stop` and the `run_in_background` argument. Pending calls from older Bash contracts must be reissued for version 4. Saved output references remain readable.
+
+### Fixed
+
+- Preserve LF and CRLF when editing files across operating systems. Match multi-line edits to the line endings of the original file.
+- Preserve non-ASCII Git paths in change reports and default Python subprocess streams to UTF-8.
+- Load prompt history before the next keypress and serialize configuration file access on Windows.
+
 ## [0.1.2] - 2026-12-20
 
 ### Added

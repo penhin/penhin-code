@@ -25,15 +25,12 @@ def report_text(summary):
         lines.append(tr("… and {count} more files", "…另有 {count} 个文件", count=len(changes) - 5))
     commands = summary.get("commands", [])
     if commands:
-        passed = sum(item.get("returncode") == 0 and not item.get("timeout") and not item.get("cancelled") and item.get("state") != "running" for item in commands)
+        passed = sum(item.get("returncode") == 0 and not item.get("timeout") and not item.get("cancelled") for item in commands)
         lines.append(tr(
             "Commands: {count} recorded, {passed} exited with code 0",
             "命令：共 {count} 条记录，{passed} 条退出码为 0",
             count=len(commands), passed=passed,
         ))
-        running = [item for item in commands if item.get("state") == "running"]
-        if running:
-            lines.append(tr("Background [running]: {count}", "后台任务 [运行中]：{count}", count=len(running)))
     if summary.get("failures"):
         lines.append(tr("Earlier tool failures: {count}", "过程记录含 {count} 次工具失败", count=len(summary["failures"])))
     return terminal_text("\n".join(lines))

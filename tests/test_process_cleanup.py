@@ -5,7 +5,6 @@ import io
 import os
 import subprocess
 import sys
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -30,31 +29,20 @@ def test_pipe_reader_does_not_wait_for_data_and_recognizes_eof():
 def test_stopped_reader_drains_bytes_already_in_the_pipe():
     read_fd, write_fd = os.pipe()
     output = io.BytesIO()
-    command = SimpleNamespace(
-        stop_readers=threading.Event(), lock=threading.RLock(), errors=[],
-    )
-    command.stop_readers.set()
     os.write(write_fd, b"final diagnostic before termination")
     # Leave the writer open: a detached child must not keep this reader alive.
     try:
-        pipe = os.fdopen(read_fd, "rb", buffering=0)
-        processes.CommandProcess._drain(command, pipe, output)
+        with os.fdopen(read_fd, "rb", buffering=0) as pipe:
+            processes._drain_remaining(processes._pipe_reader(pipe), output)
         assert output.getvalue() == b"final diagnostic before termination"
-        assert pipe.closed and not command.errors
     finally:
         os.close(write_fd)
 
 
-def test_final_drain_is_bounded_even_if_a_detached_writer_keeps_writing(monkeypatch):
-    monkeypatch.setattr(processes, "_pipe_reader", lambda _: lambda size: b"x" * size)
-    pipe, output = io.BytesIO(), io.BytesIO()
-    command = SimpleNamespace(
-        stop_readers=threading.Event(), lock=threading.RLock(), errors=[],
-    )
-    command.stop_readers.set()
-    processes.CommandProcess._drain(command, pipe, output)
+def test_final_drain_is_bounded_even_if_a_detached_writer_keeps_writing():
+    output = io.BytesIO()
+    processes._drain_remaining(lambda size: b"x" * size, output)
     assert 0 < len(output.getvalue()) <= processes.FINAL_DRAIN_BYTES
-    assert pipe.closed and not command.errors
 
 
 @pytest.mark.parametrize("failure", ["timeout", "unavailable", "nonzero"])

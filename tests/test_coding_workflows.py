@@ -37,6 +37,8 @@ def test_report_tracks_external_edits_at_each_pause(tmp_path, use_git):
             (str(note.relative_to(tmp_path)), "modified"),
             (str((folder / "new.txt").relative_to(tmp_path)), "created"),
         ]
+        if use_git:
+            assert [item["preexisting_change"] for item in changes] == [True, False]
         note.write_text("before")
         (folder / "new.txt").unlink()
         assert report.finish("complete")["changes"] == []

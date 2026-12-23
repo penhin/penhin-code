@@ -1,15 +1,17 @@
-"""Shell tool contracts, command restrictions, and managed process access."""
+"""Foreground shell tool, command restrictions and review policy."""
 
 import re
 import json
 from dataclasses import dataclass
 import shlex
+import subprocess
 from pathlib import Path
 from typing import Annotated
 
 from penhin import CancellationToken, ToolContext, ToolResult, safe_value, tool
 from pydantic import Field
 from penhin_code.result import Result
+from penhin_code.tools.processes import SHELL_NAME, SHELL_PATH, run_command
 from penhin_code.tools.workspace import (
     current_workspace,
     workspace_root,
@@ -23,7 +25,9 @@ USAGE_INSTRUCTIONS = (
     "Bash returns stdout in value.message and stderr in value.error. If truncated, use read on "
     "value.data.stdout_output.output or value.data.stderr_output.output before rerunning. "
     "Only say you opened a saved log if you actually called read on it.\n"
-    "Verify background services with a real request and stop them when no longer needed."
+    "For a service check, start, probe and stop the service in one script with cleanup in finally. "
+    "Check optional tools when needed. For services across calls, look for tmux or PowerShell Start-Process. "
+    "Use unique names or saved process IDs. Probe readiness and clean up only your own jobs."
 )
 
 
@@ -136,20 +140,21 @@ def _command_paths(command: str) -> list[str]:
     return [path for tokens in operations or [] for path in _operation_paths(tokens)]
 
 
-@tool(version="3")
+# Bind saved approvals to the interpreter without publishing its full path to the model.
+@tool(version=f"4/{SHELL_PATH}", description=(
+    f"Run a foreground command with {SHELL_NAME} in the workspace and wait for exit "
+    "(default 300s, maximum 86400s). Read saved logs via output: references, up to 32 MiB per stream."
+))
 def bash(
     command: str,
     context: ToolContext,
     timeout_seconds: Annotated[float, Field(gt=0, le=86400)] = 300,
-    run_in_background: bool = False,
 ) -> ToolResult:
-    """Run a workspace command. Set run_in_background=true for a server or long job: returns task_id immediately, then use task_output/task_stop. Running does not mean ready; verify readiness. Timeout is total process lifetime (default 300s, max 86400s), including background work. Logs have output: references readable with read, up to 32 MiB per stream. Tasks stop on host exit, including --once/JSON."""
     return run_bash(
         command,
         timeout_seconds,
         cancellation=context.cancellation,
         call_id=context.invocation_id,
-        run_in_background=run_in_background,
     ).to_tool_result()
 
 
@@ -198,19 +203,14 @@ def command_is_dangerous(command: str) -> str | None:
     return None
 
 
-def command_escapes_workspace(command: str) -> str | None:
-    for candidate in _command_paths(command):
-        if candidate == "/dev/null":
-            continue
-        if ".." in Path(candidate).parts:
-            return "parent traversal"
-        if Path(candidate).is_absolute() and not Path(candidate).resolve().is_relative_to(workspace_root()):
-            return "absolute path outside workspace"
-    return None
-
-
 def command_preflight(command: str) -> Result | None:
     """The same deterministic restrictions run before approval and execution."""
+    if SHELL_PATH is None:
+        return Result.failure(
+            "No usable shell. Set shell_path in ~/.penhin/config.json to an absolute executable "
+            "path or remove the setting for automatic discovery, then restart.",
+            code="shell_unavailable",
+        )
     subject = command_is_dangerous(command)
     code, next_step = "blocked_command", "Use a workspace-scoped operation without privileged or destructive system commands."
     if not subject:
@@ -230,25 +230,7 @@ def command_preflight(command: str) -> Result | None:
     return None
 
 
-@tool
-def task_output(
-    context: ToolContext,
-    task_id: str | None = None,
-    timeout_seconds: Annotated[float, Field(ge=0, le=30)] = 0,
-) -> ToolResult:
-    """Inspect a background bash task, or list this host's tasks when task_id is omitted. Optionally wait up to 30s for completion; cancelling this wait leaves the task running. Returns current bounded output tails, status, exit code, and output: references for paged logs via read. Handles do not survive a host restart."""
-    return run_task_output(
-        task_id, timeout_seconds, cancellation=context.cancellation,
-    ).to_tool_result()
-
-
-@tool
-def task_stop(task_id: str) -> ToolResult:
-    """Stop and reap a background bash task and its ordinary descendants. Only accepts a task_id returned by this host; repeated stops are safe. Logs remain readable."""
-    return run_task_stop(task_id).to_tool_result()
-
-
-TOOLS = (bash, task_output, task_stop)
+TOOLS = (bash,)
 
 
 def run_bash(
@@ -257,7 +239,6 @@ def run_bash(
     *,
     cancellation: CancellationToken | None = None,
     call_id: str = "",
-    run_in_background: bool = False,
 ) -> Result:
     if not 0 < timeout_seconds <= 86400:
         return Result.failure(
@@ -273,58 +254,9 @@ def run_bash(
     cancellation.check()
     try:
         with workspace.writing(cancellation):
-            task = workspace.processes.start(
-                command, timeout_seconds, background=run_in_background,
-                call_id=call_id, on_output=workspace.on_output,
-                on_command=workspace.on_command,
-            )
-            try:
-                cancellation.check()
-                if not run_in_background:
-                    task.wait(cancellation=cancellation)
-                return task.result()
-            except BaseException:
-                task.stop()
-                raise
-            finally:
-                if not run_in_background:
-                    workspace.processes.release(task)
-    except (OSError, RuntimeError) as error:
-        return Result.failure(redact_text(str(error)), code="command_start_failed")
-
-
-def run_task_output(
-    task_id: str | None = None,
-    timeout_seconds: float = 0,
-    *,
-    cancellation: CancellationToken | None = None,
-) -> Result:
-    if not 0 <= timeout_seconds <= 30:
-        return Result.failure("timeout_seconds must be between 0 and 30", code="invalid_timeout")
-    cancellation = cancellation or CancellationToken()
-    cancellation.check()
-    processes = current_workspace().processes
-    if task_id is None:
-        return Result.success(data={"tasks": processes.tasks()})
-    task = processes.get(task_id)
-    if task is None:
-        return Result.failure(
-            "Task unavailable in this host. Handles expire on restart; no command was restarted.",
-            code="task_unavailable",
-        )
-    task.wait(timeout_seconds, cancellation)
-    return task.result()
-
-
-def run_task_stop(task_id: str) -> Result:
-    task = current_workspace().processes.get(task_id)
-    if task is None:
-        return Result.failure(
-            "Task unavailable in this host. Handles expire on restart; no command was restarted.",
-            code="task_unavailable",
-        )
-    task.stop()
-    return task.result()
+            return run_command(workspace, command, timeout_seconds, cancellation, call_id)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        return Result.failure(redact_text(str(error)), code="command_failed")
 
 
 SAFE_SINGLE_WORD_PREFIXES = {
@@ -418,7 +350,8 @@ def review_bash(command: object, runtime=None) -> ReviewDecision:
     return ReviewDecision(ALLOW if text == ALLOW else ASK_USER, "semantic" if text in {ALLOW, ASK_USER} else "reviewer_uncertain")
 
 
-READONLY_COMMANDS = {"cat", "cd", "echo", "find", "git", "grep", "head", "ls", "pwd", "pytest", "rg", "sed", "tail", "wc", "python", "python3", ".venv/bin/python"}
+PYTHON_COMMANDS = {"python", "python3", ".venv/bin/python", ".venv/Scripts/python.exe"}
+READONLY_COMMANDS = {"cat", "cd", "echo", "find", "git", "grep", "head", "ls", "pwd", "pytest", "rg", "sed", "tail", "wc"} | PYTHON_COMMANDS
 READONLY_GIT_SUBCOMMANDS = {"diff", "grep", "log", "show", "status"}
 
 
@@ -444,7 +377,7 @@ def _known_flags(args, short: str, long: set[str], values: set[str] = frozenset(
 
 def _routine_operation(tokens: list[str]) -> bool:
     name, args = tokens[0], tokens[1:]
-    if name in {"python", "python3", ".venv/bin/python"}:
+    if name in PYTHON_COMMANDS:
         return args in (["--version"], ["-V"]) or len(args) >= 2 and args[0] == "-m" and args[1] in {"pytest", "unittest"}
     if name == "echo":
         return True

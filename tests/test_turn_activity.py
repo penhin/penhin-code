@@ -134,11 +134,7 @@ def test_expanded_command_retains_bounded_output_beyond_live_preview():
     assert "result-0" in transcript.render() and "result-19" in transcript.render()
 
 
-@pytest.mark.parametrize("summary,notice", [
-    ({"save_error": "disk unavailable"}, "disk unavailable"),
-    ({"commands": [{"state": "running"}]}, "Background [running]"),
-])
-def test_important_notices_remain_visible_when_activity_is_folded(monkeypatch, summary, notice):
+def test_report_save_error_remains_visible_when_activity_is_folded(monkeypatch):
     terminal = ui.TerminalInterface(lambda _: None)
     monkeypatch.setattr(ui, "active_terminal", terminal)
     transcript = terminal.transcript
@@ -146,9 +142,11 @@ def test_important_notices_remain_visible_when_activity_is_folded(monkeypatch, s
     tool = transcript.add_tool_call("bash", {"command": "build-command"})
     transcript.finish_tool_call(tool, ok=True)
     transcript.add_message("agent", "Penhin", "Done")
-    main.TerminalAgentAdapter().emit("run_summary", summary={"status": "complete", **summary})
+    main.TerminalAgentAdapter().emit(
+        "run_summary", summary={"status": "complete", "save_error": "disk unavailable"}
+    )
     transcript.finish_turn(2)
-    assert notice in transcript.render() and "build-command" not in transcript.render()
+    assert "disk unavailable" in transcript.render() and "build-command" not in transcript.render()
 
 
 @pytest.mark.parametrize("width", [40, 80])

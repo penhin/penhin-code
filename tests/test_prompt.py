@@ -1,3 +1,6 @@
+import json
+import os
+
 from penhin.context import estimate_text_tokens
 
 from penhin_code.agent.session import CODING_TOOLS
@@ -35,6 +38,14 @@ def test_tool_modules_supply_their_own_guidance(make_runner, monkeypatch):
     assert system.count(shell.USAGE_INSTRUCTIONS) == 1
 
 
+def test_model_knows_the_selected_shell(make_runner):
+    session, provider = make_runner(text())
+    session.run("check the environment")
+    bash = next(tool for tool in provider.requests[0].tools if tool["name"] == "bash")
+    shells = ("Git Bash", "bash.exe", "cmd.exe") if os.name == "nt" else ("/bin/bash", "bash", "/bin/sh", "sh")
+    assert any(f"with {name} in" in bash["description"] for name in shells)
+
+
 def test_project_rules_are_the_first_user_message_only(tmp_path, make_runner):
     (tmp_path / "AGENTS.md").write_text("Always run smoke tests.")
     session, provider = make_runner(text())
@@ -61,7 +72,7 @@ def test_skills_add_only_metadata_while_available(tmp_path, make_runner):
     system = provider.requests[0].system
     assert "<available_skills>" in system
     assert "Review a patch" in system
-    assert str(skill) in system
+    assert json.dumps(str(skill), ensure_ascii=False) in system
     assert "Full skill instructions." not in system
     assert "<available_skills>" not in provider.requests[1].system
 

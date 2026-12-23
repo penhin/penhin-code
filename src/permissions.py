@@ -99,8 +99,7 @@ class ApprovalFlow:
             if blocked is not None:
                 return Permission("deny", blocked.to_tool_result().value)
         if (
-            tool.name in {"read", "ask_user", "task_output"}
-            or mode == "auto-review" and tool.name == "task_stop"
+            tool.name in {"read", "ask_user"}
             or mode == "full-access"
             or self.is_approved(tool, arguments)
         ):

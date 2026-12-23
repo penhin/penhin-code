@@ -1,23 +1,80 @@
-"""Host-owned command processes, bounded output, and deterministic cleanup."""
+"""Stream and reap a single foreground command before returning."""
 
 from __future__ import annotations
 
+import asyncio
 import os
+import shutil
 import signal
 import subprocess
-import threading
 import time
-from uuid import uuid4
+from pathlib import Path
 
-from penhin import CancellationToken
 from penhin.auth.secrets import redact_text, scrubbed_environment
+from penhin_code.config import load_config
 from penhin_code.result import Result
 from penhin_code.tools.outputs import MAX_TOOL_OUTPUT_BYTES, bound_text
 
 
-MAX_BACKGROUND_TASKS = 64
 FINAL_DRAIN_BYTES = 1024 * 1024
 FINAL_DRAIN_SECONDS = 0.1
+
+
+def _default_shells():
+    if os.name != "nt":
+        for name in ("bash", "sh"):
+            path = Path("/bin") / name
+            yield str(path), path
+            if found := shutil.which(name):
+                yield name, Path(found)
+        return
+
+    for key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        if folder := os.environ.get(key):
+            root = Path(folder) / "Programs" if key == "LOCALAPPDATA" else Path(folder)
+            yield "Git Bash", root / "Git" / "bin" / "bash.exe"
+    if git := shutil.which("git.exe"):
+        yield "Git Bash", Path(git).parent.parent / "bin" / "bash.exe"
+    windows = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    for entry in os.get_exec_path():
+        directory = Path(entry.strip('"'))
+        # WSL launchers may exist even without a distro and use a different filesystem.
+        if directory.is_relative_to(windows) or "windowsapps" in map(str.lower, directory.parts):
+            continue
+        yield "bash.exe", directory / "bash.exe"
+    yield "cmd.exe", windows / "System32" / "cmd.exe"
+
+
+def _select_shell() -> tuple[str, Path | None]:
+    configured = load_config().get("shell_path")
+    if configured in (None, ""):
+        candidates = _default_shells()
+    else:
+        path = Path(configured) if isinstance(configured, str) else Path()
+        candidates = [(path.name, path)]
+    for name, path in candidates:
+        if os.name == "nt" and path.suffix.lower() != ".exe":
+            continue
+        if path.is_absolute() and path.is_file() and os.access(path, os.X_OK):
+            return name, path
+    return "an unavailable shell", None
+
+
+# Keep the interpreter fixed for the lifetime of the tool contract.
+SHELL_NAME, SHELL_PATH = _select_shell()
+
+
+def _shell_command(command):
+    assert SHELL_PATH is not None  # Checked before approval and again before execution.
+    name = SHELL_PATH.name.lower()
+    if os.name == "nt" and name == "cmd.exe":
+        # cmd parses the text after /c itself, without C-style argv escaping.
+        return f'"{SHELL_PATH}" /d /s /c "{command}"'
+    if name in {"powershell.exe", "pwsh.exe", "pwsh"}:
+        return (str(SHELL_PATH), "-NoProfile", "-NonInteractive", "-Command", command)
+    if name in {"bash", "bash.exe"}:
+        return (str(SHELL_PATH), "--noprofile", "--norc", "-c", command)
+    return (str(SHELL_PATH), "-c", command)
 
 
 def _pipe_reader(pipe):
@@ -71,7 +128,7 @@ def _stop_process(process) -> None:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-    else:
+    elif process.poll() is None:
         errors = []
         try:
             result = subprocess.run(
@@ -100,282 +157,112 @@ def _stop_process(process) -> None:
     process.wait()
 
 
-class CommandProcess:
-    """One process with a lifetime independent of any model/tool wait."""
+def _copy_chunk(read, output, limit=65536):
+    try:
+        chunk = read(limit)
+    except BlockingIOError:
+        return 0
+    if chunk:
+        output.write(chunk)
+    return len(chunk)
 
-    def __init__(
-        self, root, outputs, command, timeout_seconds, *, background,
-        call_id, on_output, on_command,
-    ):
-        self.task_id = uuid4().hex
-        self.command = redact_text(command)
-        self.background = background
-        self.call_id = call_id
-        # Capture the originating task's callback, even if a new turn starts.
-        self.on_command = on_command
-        self.timeout_seconds = timeout_seconds
-        self.started = time.monotonic()
-        self.done = threading.Event()
-        self.stop_requested = threading.Event()
-        self.stop_readers = threading.Event()
-        self.lock = threading.RLock()
-        self.state = "running"
-        self.errors = []
-        self.cleanup_errors = []
-        self.streams = []
-        self.readers = []
-        self.process = None
-        try:
-            for channel in ("stdout", "stderr"):
-                callback = (
-                    (lambda text, channel=channel: on_output(
-                        call_id=call_id, channel=channel, text=text,
-                    )) if on_output and not background else None
-                )
-                self.streams.append(outputs.stream(callback))
-            self.process = subprocess.Popen(
-                command, shell=True, cwd=root, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                env=scrubbed_environment(), start_new_session=os.name == "posix",
-                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
-            )
-            for pipe, output in zip(
-                (self.process.stdout, self.process.stderr), self.streams,
-            ):
-                reader = threading.Thread(
-                    target=self._drain, args=(pipe, output), daemon=True,
-                )
-                reader.start()
-                self.readers.append(reader)
-            if background:
-                self._record()
-            self.worker = threading.Thread(target=self._supervise, daemon=True)
-            self.worker.start()
-        except BaseException as error:
-            self.errors.append(error)
-            self.stop_requested.set()
-            self._cleanup()
-            self.state = "failed"
-            if self.process is not None:
-                self._record()
-            self.on_command = None
-            self.done.set()
-            raise
 
-    def _drain(self, pipe, output):
-        try:
-            read = _pipe_reader(pipe)
-            drain_deadline = None
-            drained_bytes = 0
-            while True:
-                limit = 8192
-                if self.stop_readers.is_set():
-                    if drain_deadline is None:
-                        drain_deadline = time.monotonic() + FINAL_DRAIN_SECONDS
-                    remaining = FINAL_DRAIN_BYTES - drained_bytes
-                    if remaining <= 0 or time.monotonic() >= drain_deadline:
-                        break
-                    limit = min(limit, remaining)
-                try:
-                    chunk = read(limit)
-                except BlockingIOError:
-                    if self.stop_readers.is_set():
-                        break
-                    self.stop_readers.wait(0.02)
-                    continue
-                if not chunk:
-                    break
-                if drain_deadline is not None:
-                    drained_bytes += len(chunk)
-                with self.lock:
-                    output.write(chunk)
-        except Exception as error:
-            self.errors.append(error)
-        finally:
-            pipe.close()
+def _drain_remaining(read, output):
+    """Keep queued diagnostics without waiting on inherited pipes."""
+    remaining = FINAL_DRAIN_BYTES
+    deadline = time.monotonic() + FINAL_DRAIN_SECONDS
+    while remaining and time.monotonic() < deadline:
+        copied = _copy_chunk(read, output, min(65536, remaining))
+        if not copied:
+            break
+        remaining -= copied
 
-    def _cleanup(self):
-        if self.process is not None:
-            try:
-                _stop_process(self.process)
-            except Exception as error:
-                self.cleanup_errors.append(error)
-        self.stop_readers.set()
-        for reader in self.readers:
-            reader.join()
-        if self.process is not None:
-            for pipe in (self.process.stdout, self.process.stderr):
-                # Thread startup can fail before either pipe has an owner.
-                if pipe is not None:
-                    try:
-                        pipe.close()
-                    except Exception as error:
-                        self.cleanup_errors.append(error)
-        with self.lock:
-            for output in self.streams:
-                try:
-                    output.close()
-                except Exception as error:
-                    self.cleanup_errors.append(error)
 
-    def _supervise(self):
-        state = "failed"
-        try:
-            while self.process.poll() is None or any(r.is_alive() for r in self.readers):
-                if self.stop_requested.is_set():
-                    state = "stopped"
-                    break
-                if time.monotonic() - self.started >= self.timeout_seconds:
-                    state = "timed_out"
-                    break
-                if self.errors:
-                    break
-                self.stop_requested.wait(0.02)
-            else:
-                state = "completed" if self.process.returncode == 0 else "failed"
-        except Exception as error:
-            self.errors.append(error)
-        finally:
-            try:
-                self._cleanup()
-                with self.lock:
-                    self.state = "failed" if self.errors or self.cleanup_errors else state
-                self._record()
-            finally:
-                self.on_command = None
-                self.done.set()
-
-    def _record(self):
-        if self.on_command is None:
-            return
-        with self.lock:
-            record = {
-                "call_id": self.call_id,
-                "command": self.command,
-                "state": self.state,
-                "returncode": self.process.returncode,
-                "timeout": self.state == "timed_out",
-                "cancelled": self.stop_requested.is_set(),
-                "duration_seconds": round(time.monotonic() - self.started, 3),
-                "outputs": [output.details() for output in self.streams],
-            }
-            if self.background:
-                record["task_id"] = self.task_id
-        try:
-            self.on_command(record)
-        except Exception:
-            pass  # Evidence persistence cannot abandon a live command.
-
-    def wait(self, timeout_seconds=None, cancellation=None):
-        cancellation = cancellation or CancellationToken()
-        deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
-        while True:
+def _wait(process, stdout, stderr, deadline, cancellation):
+    """Poll both pipes fairly on the caller's thread, including on Windows."""
+    pipes = []
+    try:
+        for pipe, stream in ((process.stdout, stdout), (process.stderr, stderr)):
+            pipes.append((_pipe_reader(pipe), stream))
+        while process.poll() is None:
             cancellation.check()
-            if self.done.is_set():
-                return
-            remaining = None if deadline is None else deadline - time.monotonic()
-            if remaining is not None and remaining <= 0:
-                return
-            self.done.wait(0.02 if remaining is None else min(0.02, remaining))
-
-    def stop(self):
-        if not self.done.is_set():
-            self.stop_requested.set()
-            self.done.wait()
-        self.worker.join()
-
-    def result(self):
-        with self.lock:
-            stdout, stderr = self.streams
-            budget = (
-                MAX_TOOL_OUTPUT_BYTES // 2
-                if stdout.total_bytes and stderr.total_bytes else MAX_TOOL_OUTPUT_BYTES
-            )
-            out = bound_text(stdout.text, max_bytes=budget, keep="tail")
-            err = bound_text(stderr.text, max_bytes=budget, keep="tail")
-            data = {
-                "command": self.command,
-                "returncode": self.process.returncode if self.state != "running" else None,
-                "stdout_output": stdout.details(),
-                "stderr_output": stderr.details(),
-            }
-            if self.background:
-                data.update(task_id=self.task_id, state=self.state)
-            error = err.text
-            if self.state == "timed_out":
-                error = f"Timeout ({self.timeout_seconds:g}s)\n{error}".rstrip()
-            elif self.errors or self.cleanup_errors:
-                error = redact_text(str((self.errors + self.cleanup_errors)[0]))
-            return Result(
-                ok=self.state in {"running", "completed", "stopped"},
-                message=out.text, error=error, data=data,
-                meta={
-                    "code": "timeout" if self.state == "timed_out" else
-                    "command_failed" if self.state == "failed" else self.state
-                    if self.state in {"running", "stopped"} else "ok",
-                    "truncated": stdout.total_bytes > len(out.text.encode("utf-8"))
-                    or stderr.total_bytes > len(err.text.encode("utf-8")),
-                    "stdout_bytes": stdout.total_bytes,
-                    "stderr_bytes": stderr.total_bytes,
-                    "tail_preserved": True,
-                    "timeout_seconds": self.timeout_seconds,
-                },
-            )
+            if time.monotonic() >= deadline:
+                return "timed_out"
+            if not sum(_copy_chunk(read, stream) for read, stream in pipes):
+                cancellation.wait(0.01)
+        cancellation.check()
+        return "completed" if process.returncode == 0 else "failed"
+    finally:
+        try:
+            _stop_process(process)
+        finally:
+            for read, stream in pipes:
+                _drain_remaining(read, stream)
 
 
-class CommandManager:
-    """Process-local handles; disk logs survive, live processes do not resume."""
+def run_command(workspace, command, timeout_seconds, cancellation, call_id) -> Result:
+    """Finish cleanup and record the command before returning or propagating cancellation."""
+    def stream(channel):
+        callback = workspace.on_output
+        return workspace.outputs.stream(
+            (lambda text: callback(call_id=call_id, channel=channel, text=text))
+            if callback else None
+        )
 
-    def __init__(self, root, outputs):
-        self.root, self.outputs = root, outputs
-        self.lock = threading.RLock()
-        self.commands = {}
-        self.closed = False
+    args = _shell_command(command)
+    env = scrubbed_environment()
+    # OutputStream decodes UTF-8. Python otherwise uses the local code page for pipes.
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    started = time.monotonic()
+    state = "failed"
+    process = None
+    try:
+        with stream("stdout") as stdout, stream("stderr") as stderr:
+            cancellation.check()
+            with subprocess.Popen(
+                args, cwd=workspace.root, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=env, start_new_session=os.name == "posix",
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+            ) as process:
+                state = _wait(process, stdout, stderr, started + timeout_seconds, cancellation)
+    except asyncio.CancelledError:
+        state = "cancelled"
+        raise
+    finally:
+        if process is not None and workspace.on_command:
+            workspace.on_command({
+                "call_id": call_id,
+                "command": redact_text(command),
+                "state": state,
+                "returncode": process.returncode,
+                "timeout": state == "timed_out",
+                "cancelled": state == "cancelled",
+                "duration_seconds": round(time.monotonic() - started, 3),
+                "outputs": [stdout.details(), stderr.details()],
+            })
 
-    def start(self, command, timeout_seconds, **kwargs):
-        with self.lock:
-            if self.closed:
-                raise RuntimeError("Command manager is closed")
-            if kwargs["background"]:
-                tasks = [task for task in self.commands.values() if task.background]
-                if len(tasks) >= MAX_BACKGROUND_TASKS:
-                    expired = next((task for task in tasks if task.done.is_set()), None)
-                    if expired is None:
-                        raise RuntimeError("Too many running background commands; stop one first")
-                    del self.commands[expired.task_id]
-            task = CommandProcess(self.root, self.outputs, command, timeout_seconds, **kwargs)
-            self.commands[task.task_id] = task
-            return task
-
-    def release(self, task):
-        with self.lock:
-            self.commands.pop(task.task_id, None)
-
-    def get(self, task_id):
-        with self.lock:
-            task = self.commands.get(task_id)
-            return task if task is not None and task.background else None
-
-    def tasks(self):
-        with self.lock:
-            return [task.result().data for task in self.commands.values() if task.background]
-
-    def has_running_background(self) -> bool:
-        with self.lock:
-            return any(task.background and not task.done.is_set() for task in self.commands.values())
-
-    def close(self):
-        with self.lock:
-            if self.closed:
-                return
-            self.closed = True
-            tasks = list(self.commands.values())
-        for task in tasks:
-            if not task.done.is_set():
-                task.stop_requested.set()
-        errors = []
-        for task in tasks:
-            task.stop()
-            errors.extend(task.cleanup_errors)
-        if errors:
-            raise ExceptionGroup("Command cleanup failed", errors)
+    budget = MAX_TOOL_OUTPUT_BYTES // 2 if stdout.total_bytes and stderr.total_bytes else MAX_TOOL_OUTPUT_BYTES
+    out = bound_text(stdout.text, max_bytes=budget, keep="tail").text
+    err = bound_text(stderr.text, max_bytes=budget, keep="tail").text
+    timed_out = state == "timed_out"
+    return Result(
+        ok=state == "completed",
+        message=out,
+        error=f"Timeout ({timeout_seconds:g}s)\n{err}".rstrip() if timed_out else err,
+        data={
+            "command": redact_text(command),
+            "returncode": process.returncode,
+            "stdout_output": stdout.details(),
+            "stderr_output": stderr.details(),
+        },
+        meta={
+            "code": "timeout" if timed_out else "ok" if state == "completed" else "command_failed",
+            "truncated": stdout.total_bytes > len(out.encode("utf-8"))
+            or stderr.total_bytes > len(err.encode("utf-8")),
+            "stdout_bytes": stdout.total_bytes,
+            "stderr_bytes": stderr.total_bytes,
+            "tail_preserved": True,
+            "timeout_seconds": timeout_seconds,
+        },
+    )

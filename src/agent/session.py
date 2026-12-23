@@ -14,7 +14,6 @@ from pathlib import Path
 from threading import Event, RLock
 from typing import Annotated, Literal, TYPE_CHECKING, TypedDict
 from uuid import uuid4
-from weakref import WeakValueDictionary
 
 from penhin import (
     Agent, AuthenticationRequired, AutoCompaction, CancellationToken, Context,
@@ -220,10 +219,10 @@ class Session:
         self._streamed = False
         self.cancellation = CancellationToken()
         self._report_id = None
-        self._reports = WeakValueDictionary()
         self._sync_report()
         self.context_usage = {}
         self._reduced_results = {}
+        self.workspace.on_command = lambda value: self.report.record("commands", value)
         self.workspace.on_output = lambda **data: self._notify("tool_output", **data)
         self.agent = Agent(
             model,
@@ -445,16 +444,6 @@ class Session:
                 raise ValueError("reply does not match a pending host question")
             return self.resume(request.id, answer)
         return self.control(reply)
-
-    def finish_invocation(self, result: RunResult | None = None) -> dict:
-        """Settle invocation-owned commands before constructing a final JSON response."""
-        def finish():
-            self.workspace.close()
-            return self.snapshot(result)
-        return self.control(finish)
-
-    def background_tasks(self) -> list[dict]:
-        return self.workspace.processes.tasks()
 
     def save_planning(self, state: PlanningState) -> None:
         values = {"planning": asdict(state)}
@@ -918,18 +907,8 @@ class Session:
             self.core.state.metadata.get("coding_report", "latest"),
         )
         if self._report_id != report_id:
-            # A restored revision may revisit a report still owned by a running
-            # command. Reuse it so two snapshots cannot overwrite the same file.
-            report = self._reports.get(report_id)
-            self.report = (
-                report if report is not None
-                else CodingReport(self.workspace.root, *report_id)
-            )
-            self._reports[report_id] = self.report
+            self.report = CodingReport(self.workspace.root, *report_id)
             self._report_id = report_id
-        # A command captures this bound method at launch, so background results
-        # remain attached to their original task when the current report changes.
-        self.workspace.on_command = self.report.record_command
 
     def _drive(self, operation, *, query=None):
         metadata = self.core.state.metadata
@@ -963,8 +942,6 @@ class Session:
                 self.update_metadata(coding_report=report_id)
             self.report = report
             self._report_id = (self.core.id, report_id)
-            self._reports[self._report_id] = report
-            self.workspace.on_command = report.record_command
         try:
             result = self._loop.run(operation())
         except BaseException:
@@ -1157,7 +1134,6 @@ class Session:
             for close in (
                 self.project.close if self.project else lambda: None,
                 lambda: self._loop.run(self.plugins.close()),
-                self.workspace.close,
                 self._loop.close,
                 self._runtime.close if self._runtime is not None else lambda: None,
             ):

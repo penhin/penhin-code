@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -16,7 +17,6 @@ from penhin.cancellation import current_cancellation
 
 from penhin_code.result import Result
 from penhin_code.tools.outputs import OutputStore
-from penhin_code.tools.processes import CommandManager
 
 
 CacheKey = tuple
@@ -66,30 +66,7 @@ class ToolResultCache:
         self.entries.clear()
 
 
-class _Writers:
-    """Keep edits and shells from different sessions out of each other's writes."""
-
-    def __init__(self):
-        self.lock = RLock()
-        self.owner: CommandManager | None = None
-
-    @contextmanager
-    def acquire(self, commands, cancellation):
-        while not self.lock.acquire(timeout=0.05):
-            if cancellation:
-                cancellation.check()
-        try:
-            if cancellation:
-                cancellation.check()
-            if self.owner and self.owner is not commands and self.owner.has_running_background():
-                raise RuntimeError("Another session has a running background command. Stop it before writing.")
-            self.owner = commands
-            yield
-        finally:
-            self.lock.release()
-
-
-_writers: WeakValueDictionary[Path, _Writers] = WeakValueDictionary()
+_writers: WeakValueDictionary[Path, RLock] = WeakValueDictionary()
 _writers_lock = RLock()
 
 
@@ -105,15 +82,22 @@ class Workspace:
     def __post_init__(self) -> None:
         self.root = self.root.resolve()
         self.outputs = OutputStore(self.root / ".penhin" / "outputs")
-        self.processes = CommandManager(self.root, self.outputs)
         with _writers_lock:
-            self._writes = _writers.setdefault(self.root, _Writers())
+            self._writes = _writers.setdefault(self.root, RLock())
 
+    @contextmanager
     def writing(self, cancellation=None):
-        return self._writes.acquire(self.processes, cancellation or current_cancellation())
-
-    def close(self) -> None:
-        self.processes.close()
+        """Serialize edits and foreground commands per workspace without blocking reads."""
+        cancellation = cancellation or current_cancellation()
+        while not self._writes.acquire(timeout=0.05):
+            if cancellation:
+                cancellation.check()
+        try:
+            if cancellation:
+                cancellation.check()
+            yield
+        finally:
+            self._writes.release()
 
 
 _current: ContextVar[Workspace | None] = ContextVar("penhin_workspace", default=None)
@@ -192,12 +176,12 @@ def run_git(args: list[str]) -> subprocess.CompletedProcess[str] | None:
             ["git", *args],
             cwd=workspace_root(),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=5,
             env=scrubbed_environment(),
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
         return None
 
     if result.returncode != 0:
@@ -223,9 +207,14 @@ def git_dirty_files_count() -> int | None:
 
 
 def test_command_hint() -> str:
-    if (workspace_root() / "pytest.ini").exists() or (workspace_root() / "pyproject.toml").exists():
-        return ".venv/bin/python -m pytest -q"
-    return "-"
+    root = workspace_root()
+    if not any((root / name).is_file() for name in ("pytest.ini", "pyproject.toml")):
+        return "-"
+    local = ".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python"
+    interpreter = local if (root / local).is_file() else next(
+        (name for name in ("python", "python3") if shutil.which(name)), None
+    )
+    return f"{interpreter} -m pytest -q" if interpreter else "-"
 
 
 def workspace_info(tool_names: list[str] | None = None) -> dict[str, object]:

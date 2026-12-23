@@ -9,7 +9,7 @@ PACKAGE = ROOT / "src"
 
 
 def imports(path, package_root=PACKAGE):
-    tree = ast.parse(path.read_text())
+    tree = ast.parse(path.read_bytes())
     package = ".".join(("penhin_code", *path.relative_to(package_root).parent.parts))
     found = set()
     for node in ast.walk(tree):
@@ -104,7 +104,7 @@ def test_host_imports_core_and_does_not_import_terminal_into_business_tools():
 def test_presenters_use_session_operations_instead_of_execution_internals():
     paths = [*(PACKAGE / "cli").rglob("*.py"), PACKAGE / "core_host.py"]
     for path in paths:
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_bytes())
         forbidden = {"core", "agent", "runner", "runtime_manager"}
         leaked = {
             node.attr for node in ast.walk(tree)
