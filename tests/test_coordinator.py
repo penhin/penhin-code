@@ -60,6 +60,27 @@ def test_mode_switch_returns_to_each_conversation_and_remembers_workspace(open_p
     assert reopened.status().session_id == solo
 
 
+def test_mode_system_cards_show_only_successful_transitions(open_project, monkeypatch):
+    session = open_project()
+    router = CommandRouter()
+    transcript = ui.Transcript()
+    monkeypatch.setattr(ui, "active_terminal", transcript)
+    monkeypatch.setattr(ui, "prompt_select", lambda *args, **kwargs: "solo")
+
+    router.dispatch("/mode coordinator", session)
+    router.dispatch("/mode", session)
+    router.dispatch("/mode solo", session)
+    router.dispatch("/mode invalid", session)
+
+    assert [(card.kind, card.content) for card in transcript.cards[:-1]] == [
+        ("system", "Solo -> Coordinator"),
+        ("system", "Coordinator -> Solo"),
+        ("system", "Solo"),
+    ]
+    assert transcript.cards[-1].kind == "error"
+    assert session.mode == "solo"
+
+
 def test_coordinator_delegates_in_parallel_and_remains_responsive(open_project, monkeypatch):
     started = Barrier(3)
     finish = Event()

@@ -81,14 +81,16 @@ def handle_mode_command(args, context=None):
              ("coordinator", tr("Coordinator  Delegate and track tasks", "Coordinator  分派任务并汇总结果"))),
             initial_value=context.mode, group_by_prefix=False,
         )
+        previous = context.mode
         context.switch_mode(mode, args[1] if len(args) == 2 else None)
     except (EOFError, KeyboardInterrupt):
         return
     except (ValueError, KeyError) as error:
         ui.print_error(str(error))
         return
-    ui.print_info(context.mode.title())
-    if context.mode == "coordinator":
+    current = context.mode
+    ui.print_info(f"{previous.title()} -> {current.title()}" if previous != current else current.title())
+    if current == "coordinator":
         show_overview(context.project)
 
 
