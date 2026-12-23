@@ -14,10 +14,10 @@ from time import monotonic
 
 from penhin_code.cli.commands import (
     CommandRouter, LocalCommandCompleter, PluginInvocation,
-    is_local_command, normalize_command_input,
+    is_local_command,
 )
 from penhin_code.config import get_permission_mode, get_version
-from penhin_code.agent.coordinator import Coordinator, ThreadInfo
+from penhin_code.agent.coordinator import Coordinator, ThreadInfo, thread_name
 from penhin_code.agent.session import Session, load_session, open_session, session_store
 from penhin_code.permissions import PERMISSION_CYCLE, normalize_permission_mode
 from penhin import AuthenticationRequired, Command, InterruptedTool, PluginRuntime
@@ -25,15 +25,11 @@ from penhin.auth import provider_auth_ids, provider_display_name
 from penhin.capabilities import AudioInput, DraftEditor
 from penhin_code.models import ModelManager
 from penhin_code.modules import discover_enhancements
-from penhin_code.agent.session import CODING_TOOLS
-from penhin_code.tools.workspace import Workspace, workspace_info
+from penhin_code.tools.workspace import Workspace
 from penhin_code.cli import outputs, threads, ui
 from penhin_code.cli.audio import audio_available
 from penhin_code.cli.tool_preview import terminal_text
 from penhin_code.cli.ui import print_error, print_user_message, print_welcome, tr
-
-
-logger = logging.getLogger("penhin_code.main")
 
 
 class TerminalAgentAdapter:
@@ -234,36 +230,16 @@ def _raise_failures(failures) -> None:
         raise BaseExceptionGroup("Terminal execution or shutdown failed", failures)
 
 
-class TerminalLogFilter(logging.Filter):
-    def filter(self, record: logging.LogRecord) -> bool:
-        from penhin_code.cli import ui
-
-        return ui.active_terminal is None
-
-
-class ColorFormatter(logging.Formatter):
-    COLORS = {
-        logging.DEBUG: "\033[36m",
-        logging.INFO: "\033[32m",
-        logging.WARNING: "\033[33m",
-        logging.ERROR: "\033[31m",
-        logging.CRITICAL: "\033[35m",
-    }
-    RESET = "\033[0m"
-
+class RedactingFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         from penhin import redact_text
-
-        color = self.COLORS.get(record.levelno, "")
-        message = redact_text(super().format(record))
-        return f"{color}{message}{self.RESET}"
+        return redact_text(super().format(record))
 
 
 def setup_logging() -> None:
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(ColorFormatter("%(message)s"))
-    handler.addFilter(TerminalLogFilter())
-
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(RedactingFormatter())
+    handler.addFilter(lambda _: ui.active_terminal is None)
     app_logger = logging.getLogger("penhin_code")
     app_logger.setLevel(logging.INFO)
     app_logger.handlers.clear()
@@ -277,20 +253,6 @@ def non_negative_int(value: str) -> int:
     return number
 
 
-def workspace_summary_line(info: dict[str, object] | None = None) -> str:
-    info = workspace_info([item.name for item in CODING_TOOLS]) if info is None else info
-    dirty = info.get("dirty_files_count")
-    if dirty is None:
-        dirty = "unknown"
-    agents = str(bool(info.get("has_agents_md"))).lower()
-    return (
-        f"[workspace] branch={info.get('git_branch', '-')} "
-        f"dirty={dirty} "
-        f"test={info.get('test_command_hint', '-')} "
-        f"agents={agents}"
-    )
-
-
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = sys.argv[1:] if argv is None else argv
     if args == ["help"]:
@@ -299,8 +261,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=tr("Penhin Code command line interface.", "Penhin Code 命令行界面。"),
         epilog=tr(
-            "Optional enhancements: run 'penhin module' or enter 'module' in chat. Language: /language en|zh.",
-            "增强模块：运行 penhin module，或在会话中输入 module。界面语言：/language en|zh。",
+            "Use /help in a conversation to see commands.",
+            "进入会话后，用 /help 查看命令。",
         ),
     )
 
@@ -402,7 +364,6 @@ def main(argv=None) -> int | None:
         return
 
     setup_logging()
-    logger.info(workspace_summary_line())
 
     adapter = TerminalAgentAdapter()
     router = CommandRouter()
@@ -425,10 +386,10 @@ def main(argv=None) -> int | None:
         try:
             activate_plugins()
             prompt = " ".join(args.once)
-            print_user_message(prompt)
             if is_local_command(prompt):
                 context.control(lambda: router.dispatch(prompt, context))
             else:
+                print_user_message(prompt)
                 context.control(lambda: drive_session(context, prompt, adapter=adapter))
         except BaseException as error:
             failures.append(error)
@@ -436,12 +397,6 @@ def main(argv=None) -> int | None:
             failures.extend(_close_runtime(context))
         _raise_failures(failures)
         return
-    workspace = context.control(workspace_info)
-    provider = context.status().provider
-    api_label = (
-        provider_display_name(provider) if provider in provider_auth_ids()
-        else provider or tr("Not configured", "未配置")
-    )
     pending = _PromptQueue()
     worker_failures = []
 
@@ -526,22 +481,17 @@ def main(argv=None) -> int | None:
             if terminal is not None:
                 terminal.app.exit()
             return
-        parts = normalize_command_input(user_input).split()
-        if parts and parts[0] == "/module" and (
-            context.busy or pending.size
-        ):
+        name = user_input.split(maxsplit=1)[0] if user_input.strip() else ""
+        if router.requires_idle(name) and (context.busy or pending.size):
             print_error(tr(
-                "An operation is running; cancel and wait for cleanup before managing modules.",
-                "操作仍在运行；请取消并等待清理完成后再管理模块。",
+                "An operation is running. Wait for it to finish before using {name}.",
+                "请等当前操作结束后再使用 {name}。", name=name,
             ))
             return
         try:
             invocation = router.capture_plugin(user_input)
-            if (
-                invocation is None and parts and ":" in parts[0]
-                and parts[0].startswith("/") and not parts[0].startswith("/skill:")
-            ):
-                raise ValueError(tr("Unknown command: {name}", "未知命令：{name}", name=parts[0]))
+            if invocation is None and ":" in name and is_local_command(name):
+                raise ValueError(tr("Unknown command: {name}", "未知命令：{name}", name=name))
             queued = (
                 _QueuedPluginCommand(invocation, terminal.capture_draft(context))
                 if invocation is not None else user_input
@@ -561,7 +511,7 @@ def main(argv=None) -> int | None:
             if current in PERMISSION_CYCLE
             else PERMISSION_CYCLE[0]
         )
-        pending.submit(f"/permission {next_mode}")
+        pending.submit(f"/settings permission {next_mode}")
 
     terminal = ui.TerminalInterface(
         submit_input, completer=command_completer, cycle_permission=cycle_permission,
@@ -586,11 +536,12 @@ def main(argv=None) -> int | None:
         except BaseException as close_error:
             failures.append(close_error)
         _raise_failures([*failures, *_close_runtime(context)])
+    status = context.status()
     print_welcome(
         version=get_version(),
-        api=api_label,
-        model=context.status().model,
-        workspace=str(workspace.get("cwd", ".")),
+        api=provider_display_name(status.provider) if status.provider in provider_auth_ids() else status.provider,
+        model=status.model,
+        workspace=str(workspace_path),
     )
     worker = Thread(target=run_pending_prompts, name="penhin-agent", daemon=True)
     failures = []
@@ -628,26 +579,17 @@ def run_cli() -> int:
 def print_session_list(workspace=None, state_dir=None) -> None:
     workspace = workspace or Path.cwd()
     store = session_store(workspace, state_dir)
-    ids = store.list()
-    if not ids:
-        print(tr("No core sessions found. Legacy JSONL files are not imported.", "没有找到会话。旧版 JSONL 文件不会自动导入。"))
-        return
-    print(tr("id | revision | name | request", "ID | 检查点 | 名称 | 请求"))
-    for identifier in ids:
+    root = str(workspace.resolve())
+    found = False
+    for identifier in store.list():
         state = store.load(identifier)
-        if state.metadata.get("workspace") != str(workspace.resolve()):
+        if state.metadata.get("workspace") != root:
             continue
-        first = next(
-            (
-                message["content"]
-                for message in state.messages
-                if message["role"] == "user" and isinstance(message["content"], str)
-            ),
-            "-",
-        )
-        print(
-            f"{identifier} | {state.revision} | {state.metadata.get('name', '-')} | {first[:100]}"
-        )
+        name = thread_name(state, fallback=tr("Untitled", "未命名会话"))
+        print(f"{identifier}  {terminal_text(name, multiline=False)}")
+        found = True
+    if not found:
+        print(tr("No conversations in this workspace.", "当前工作区暂无会话。"))
 
 
 def print_session_inspect(

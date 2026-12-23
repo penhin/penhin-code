@@ -11,10 +11,14 @@ from penhin_code.cli.commands import CommandRouter, LocalCommandCompleter
 from tests.test_cli_plugin_lifecycle import run_terminal, until
 
 
-RETIRED = {"/force-snip", "/thinking", "/context", "/recover", "/continue", "/output", "/cancel", "/changes", "/report", "/threads"}
+RETIRED = {
+    "/force-snip", "/thinking", "/context", "/recover", "/continue", "/output",
+    "/cancel", "/changes", "/report", "/threads", "/tree", "/fork", "/rename",
+    "/compact", "/language", "/permission",
+}
 RETAINED = {
-    "/help", "/login", "/logout", "/model", "/permission", "/status", "/plan",
-    "/compact", "/tree", "/fork", "/rename", "/language", "/module", "/mode", "/memory",
+    "/help", "/login", "/model", "/status", "/plan", "/chat", "/settings",
+    "/module", "/mode", "/memory", "/logout",
 }
 
 
@@ -29,11 +33,53 @@ def test_retired_commands_leave_help_completion_and_dispatch(language, monkeypat
     assert set(router.command_names) == RETAINED
     router.dispatch("/help")
     assert {line.split()[0] for line in lines} == RETAINED
-    completions = LocalCommandCompleter(router).get_completions(Document("/"), None)
-    assert {item.text for item in completions} == RETAINED
+    assert ("/plan 启用规划模式" if language == "zh" else "/plan Enable planning mode") in lines
+    completer = LocalCommandCompleter(router)
+    for name in RETAINED:
+        completion = next(completer.get_completions(Document(name), None))
+        assert completion.text == name
+        assert f"{name} {completion.display_meta_text}" in lines
     for name in RETIRED:
         router.dispatch(name)
         assert errors[-1] == ("未知命令：" if language == "zh" else "Unknown command: ") + name
+
+
+def test_slash_suggests_relevant_commands_and_search_finds_the_rest(make_runner, tmp_path, monkeypatch):
+    from penhin_code.skills import SkillLoader
+
+    skill = tmp_path / "review" / "SKILL.md"
+    skill.parent.mkdir()
+    skill.write_text("---\nname: review\ndescription: Check changes\n---\nReview.")
+    monkeypatch.setattr("penhin_code.cli.commands.load_skill", SkillLoader(tmp_path))
+    router = CommandRouter()
+    signed_out, _ = make_runner(with_model=False)
+    signed_in, _ = make_runner()
+
+    def matches(context, prefix="/"):
+        return [item.text for item in LocalCommandCompleter(router, context).get_completions(Document(prefix), None)]
+
+    assert matches(signed_out) == ["/login", "/plan", "/mode", "/settings", "/help"]
+    assert matches(signed_in) == ["/model", "/plan", "/mode", "/settings", "/help"]
+    assert matches(signed_in, "/cha")[0] == "/chat"
+    assert matches(signed_in, "/log")[0] == "/login"
+    assert matches(signed_in, "/skill:") == ["/skill:review"]
+
+
+def test_enter_runs_a_fully_typed_command_once_but_only_completes_a_prefix(tmp_path, monkeypatch):
+    async def scenario(terminal, pipe):
+        buffer = terminal.composer.buffer
+        # /mode is an exact match and a prefix of /model.
+        pipe.send_text("/mode")
+        await until(lambda: buffer.complete_state is not None)
+        pipe.send_text("\r")
+        await until(lambda: "Switch modes in the interactive terminal." in terminal.transcript.render())
+        pipe.send_text("/set")
+        await until(lambda: buffer.complete_state is not None)
+        pipe.send_text("\r")
+        await until(lambda: buffer.text == "/settings" and buffer.complete_state is None)
+        assert terminal._selection is None
+
+    run_terminal(tmp_path, monkeypatch, Plugin("fixture", "1"), scenario)
 
 
 def test_unsent_prompt_restores_beside_new_input_and_does_not_replace_dialogs(tmp_path, monkeypatch):

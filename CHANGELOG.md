@@ -8,6 +8,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Changed
 
+- Show five common actions on `/`. Type a name to find more commands and skills, or use `/help` for the command list. Use `/module` in chat. Plain `module` is now a message.
+- Move language and tool permissions to `/settings` alongside terminal color preferences. Keep `/logout` separate. Manage conversation names, branches, history and compaction from `/chat`.
+- Shorten `/status` and `--sessions` output. Fit the status line to the terminal width and keep tool permissions visible when model names are long.
 - Keep four built-in coding tools. Shell commands run in the foreground and record their result once. Use a script for one-off service checks or an external manager for services that span calls.
 - Prefer Bash with a fallback to sh on Unix or cmd.exe on Windows. Set `shell_path` in `~/.penhin/config.json` to override discovery. The model sees the shell name, and pending approvals are bound to its path.
 

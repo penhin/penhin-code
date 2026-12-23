@@ -13,6 +13,7 @@ from penhin_code.atomic_io import atomic_write_text
 CONFIG_DIR = Path.home() / ".penhin"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 ENV_FILE = CONFIG_DIR / ".env"
+LANGUAGES = {"en": "English", "zh": "简体中文"}
 DEFAULT_CONFIG = {"permission_mode": "default", "language": "en"}
 PACKAGE_NAME = "penhin-code"
 # Windows cannot replace an open file while the terminal reads preferences.
@@ -61,13 +62,13 @@ def set_permission_mode(mode: str) -> None:
 
 
 def get_language() -> str:
-    language = load_config().get("language", "en")
-    return language if language in ("en", "zh") else "en"
+    language = load_config().get("language")
+    return language if isinstance(language, str) and language in LANGUAGES else DEFAULT_CONFIG["language"]
 
 
 def set_language(language: str) -> None:
-    if language not in ("en", "zh"):
-        raise ValueError("Supported languages: en, zh")
+    if language not in LANGUAGES:
+        raise ValueError(f"Supported languages: {', '.join(LANGUAGES)}")
     config = load_config()
     config["language"] = language
     save_config(config)

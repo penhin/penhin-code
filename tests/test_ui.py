@@ -36,27 +36,19 @@ def test_auth_surface_cleanup_handles_concurrent_close_without_hiding_other_fail
         terminal.close()
 
 
-@pytest.mark.parametrize("window,limit", [(200_000, "200k"), (1_048_576, "1M"), (1_000_000, "1M")])
-def test_footer_uses_the_active_runtime_context_window(monkeypatch, window, limit) -> None:
+@pytest.mark.parametrize("window", [200_000, 1_048_576, 1_000_000])
+def test_footer_summarizes_live_context_once_on_one_line(monkeypatch, window) -> None:
     from tests.helpers import display_session
 
-    monkeypatch.setattr(ui, "status_context", display_session(window=window))
-    primary, secondary = to_plain_text(ui._composer_status(80)).splitlines()
-    assert secondary.rstrip().endswith(f"Context 0.0%  0.0k / {limit}")
-    assert "Context" not in primary
-
-
-def test_footer_keeps_runtime_identity_rightmost_and_within_the_toolbar(monkeypatch) -> None:
-    from tests.helpers import display_session
-
-    monkeypatch.setattr(ui, "status_context", display_session())
-    monkeypatch.setattr("penhin_code.config.get_permission_mode", lambda: "default")
-    primary, secondary = to_plain_text(ui._composer_status(100)).splitlines()
-
-    assert "Default permissions" in secondary
-    assert "Sandbox off" in secondary
-    assert primary.endswith("deepseek/v4-flash  ")
-    assert ui._terminal_width(primary) == ui._terminal_width(secondary) == 100
+    session = display_session(window=window)
+    monkeypatch.setattr(ui, "status_context", session)
+    session.context_usage["estimated_input_tokens"] = window // 4
+    footer = to_plain_text(ui._composer_status(80))
+    assert "\n" not in footer and ui._terminal_width(footer) == 80
+    assert "Default" in footer and "Solo" in footer
+    assert "deepseek/v4-flash" in footer
+    assert "Context 25%" in footer and "tokens" not in footer
+    assert "PID" not in footer and "Sandbox off" not in footer
 
 
 def test_status_line_allows_starting_before_runtime_authentication(monkeypatch) -> None:
@@ -69,7 +61,13 @@ def test_status_line_allows_starting_before_runtime_authentication(monkeypatch) 
         assert session.model is None
         assert session.status().context_window is None
         footer = to_plain_text(ui._composer_status(80))
-        assert "Context window unknown" in footer and "128k" not in footer
+        assert "/login" in footer and "unknown" not in footer and "128k" not in footer
+        for width in range(15, 40):
+            small = to_plain_text(ui._composer_status(width))
+            assert ui._terminal_width(small) == width
+            assert "…" not in small
+            if width >= 21:
+                assert "/login" in small
     finally:
         session.close()
 
@@ -88,6 +86,21 @@ def test_welcome_gives_the_workspace_priority_over_the_mark(monkeypatch) -> None
         assert "Penhin Code v1.0" in title
         assert "DeepSeek" in model and "v4-flash" in model
         assert path.endswith(workspace)
+
+
+def test_welcome_keeps_three_rows_with_a_long_model_and_workspace(monkeypatch):
+    from pathlib import Path
+
+    terminal = ui.TerminalInterface(lambda _: None)
+    monkeypatch.setattr(ui, "active_terminal", terminal)
+    workspace = Path.home() / ("很长的父目录" * 9) / "penhin-code"
+    ui.print_welcome(version="1.0", api="DeepSeek", model="中文模型" * 14, workspace=str(workspace))
+    for width in (16, 24, 40):
+        lines = to_plain_text(terminal.transcript.formatted(width)).strip().splitlines()
+        assert len(lines) == 3 and lines[-1].endswith("penhin-code")
+        assert lines[1].startswith("DeepSeek") and lines[1].endswith("…")
+        assert all(ui._terminal_width(line) <= width for line in lines)
+    assert str(workspace) in to_plain_text(terminal.transcript.formatted(220))
 
 
 def test_help_and_status_each_render_as_one_card(monkeypatch) -> None:
@@ -122,15 +135,15 @@ def test_full_screen_transcript_keeps_structured_message_cards() -> None:
         ("system", "System", "Target changed"),
     ]
     assert terminal.cards[1].tokens == 42
-    assert terminal.cards[1].color == "#3b82f6"
 
 
-def test_full_screen_transcript_uses_provider_identity_colours() -> None:
-    terminal = ui.Transcript()
-
-    assert terminal.message_color("ChatGPT") == "#f8fafc"
-    assert terminal.message_color("Claude Code") == "#f97316"
-    assert terminal.message_color("Custom Agent") == terminal.message_color("Custom Agent")
+def test_assistant_titles_share_the_theme_accent() -> None:
+    transcript = ui.Transcript()
+    for name in ("ChatGPT", "Claude Code", "Custom Agent"):
+        transcript.add_message("agent", name, "done")
+    assert [text.strip() for style, text in transcript.formatted() if style == "class:prompt"] == [
+        "ChatGPT", "Claude Code", "Custom Agent",
+    ]
 
 
 def test_tool_call_card_uses_compact_tool_language() -> None:
@@ -215,19 +228,19 @@ def test_card_renderer_wraps_long_reply_without_dropping_text() -> None:
     assert "".join(body_lines) == reply
 
 
-def test_transcript_and_composer_use_the_terminal_default_background() -> None:
+@pytest.mark.parametrize("theme", ui.THEMES)
+def test_theme_keeps_terminal_background_and_distinguishes_errors(theme) -> None:
     from prompt_toolkit.styles import merge_styles
     from prompt_toolkit.styles.defaults import default_ui_style
 
-    assert ui.TERMINAL_STYLE.get_attrs_for_style_str("class:composer").bgcolor == ""
-    assert ui.TERMINAL_STYLE.get_attrs_for_style_str("class:card-content").bgcolor == ""
-    style = merge_styles([default_ui_style(), ui.TERMINAL_STYLE])
-    user = style.get_attrs_for_style_str("class:user-message")
-    label = style.get_attrs_for_style_str("class:user-message.label")
-    assert user.bgcolor == label.bgcolor == "1b2c42" and label.bold
-    footer = style.get_attrs_for_style_str("class:bottom-toolbar")
-    assert footer.bgcolor == "adc6df" and not footer.reverse
-    assert style.get_attrs_for_style_str("class:bottom-toolbar.primary").color == "102b46"
+    style = merge_styles([default_ui_style(), ui.THEMES[theme][1]])
+    attrs = style.get_attrs_for_style_str
+    for role in ("composer", "card-content", "bottom-toolbar", "completion-menu"):
+        assert attrs("class:" + role).bgcolor in ("", "default")
+    assert not attrs("class:bottom-toolbar").reverse
+    assert attrs("class:user-message.label").bold
+    assert attrs("class:prompt").color == attrs("class:completion-menu.completion.current").color
+    assert len({attrs("class:" + role).color for role in ("success", "warning", "error")}) == 3
 
 
 def test_empty_info_does_not_create_a_system_card(monkeypatch) -> None:
@@ -246,10 +259,9 @@ def test_error_and_warning_use_distinct_diagnostic_cards(monkeypatch) -> None:
     ui.print_error("request failed")
     ui.print_warning("using cached result")
 
-    assert [(card.kind, card.name, card.color) for card in terminal.cards] == [
-        ("error", "Error", "#f87171"),
-        ("warning", "Warning", "#fbbf24"),
-    ]
+    assert [(card.kind, card.name) for card in terminal.cards] == [("error", "Error"), ("warning", "Warning")]
+    headers = [(style, text) for style, text in terminal.transcript.formatted() if text.startswith("╭")]
+    assert [style for style, _ in headers] == ["class:error", "class:warning"]
 
 
 def test_terminal_structured_output_uses_indented_labels_without_json_braces(monkeypatch) -> None:
@@ -388,7 +400,8 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: review\ndescription: Review code changes\n---\nReview the diff.\n")
     monkeypatch.setattr("penhin_code.cli.commands.load_skill", SkillLoader(tmp_path / "skills"))
-    monkeypatch.setattr(ui, "_process_status_line", lambda: "STATUS")
+    from tests.helpers import display_session
+    monkeypatch.setattr(ui, "status_context", display_session())
 
     async def until(predicate):
         async def poll():
@@ -425,14 +438,15 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
             lines = screen_text().splitlines()
             composer_row = next(i for i, line in enumerate(lines) if "❯" in line)
             menu_row = next(i for i, line in enumerate(lines) if labels[0] in line)
-            status_row = next(i for i, line in enumerate(lines) if "STATUS" in line)
+            status_row = next(i for i, line in enumerate(lines) if line.startswith("  Solo"))
             assert composer_row < menu_row < status_row
             assert menu_row - (composer_row + 1) - 1 == status_row - (menu_row + 4) - 1 == 1
             assert lines[menu_row].startswith("  › " + labels[0])
             assert buffer.text == "/"
             assert candidates[0] not in lines[menu_row]
             description = buffer.complete_state.completions[0].display_meta_text
-            assert description[:5] in lines[menu_row].split(labels[0], 1)[1]
+            for index, item in enumerate(buffer.complete_state.completions):
+                assert lines[menu_row + index].rstrip().endswith(item.display_meta_text)
             assert not any(f"/{len(candidates)})" in line for line in lines)
             if columns == 100:
                 assert lines[menu_row].rstrip().endswith(description)
@@ -441,7 +455,7 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
                 assert lines[menu_row + 1].index(buffer.complete_state.completions[1].display_meta_text) == start
             from prompt_toolkit.styles import merge_styles
             from prompt_toolkit.styles.defaults import default_ui_style
-            effective_style = merge_styles([default_ui_style(), ui.TERMINAL_STYLE])
+            effective_style = merge_styles([default_ui_style(), terminal.app.style])
             for style in ("completion-menu", "completion-menu.completion.current", "completion-menu.meta.completion"):
                 attrs = effective_style.get_attrs_for_style_str(f"class:{style}")
                 assert attrs.bgcolor == "default"

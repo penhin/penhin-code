@@ -31,7 +31,7 @@ def local_commands_only(monkeypatch):
 @pytest.mark.parametrize(
     ("command", "feedback"),
     [
-        ("/module install --help", "usage: penhin modules install"),
+        ("/module install --help", "usage: /module install"),
         ("/module --help", "Usage: /module"),
     ],
 )
@@ -42,9 +42,7 @@ def test_module_parser_feedback_keeps_the_command_worker_alive(
         pipe.send_text(f"{command} \r")
         await until(lambda: feedback in terminal.transcript.render())
         pipe.send_text("/help \r")
-        await until(
-            lambda: "/help Show local commands" in terminal.transcript.render()
-        )
+        await until(lambda: any(card.kind == "system" and "/help " in card.content for card in terminal.cards))
 
     run_terminal(tmp_path, monkeypatch, Plugin("fixture", "1"), scenario)
 
@@ -75,14 +73,12 @@ def test_module_install_keeps_a_quoted_wheel_path_through_the_worker(
         assert "package manager output" in terminal.transcript.render()
         assert installed == [(["voice-input"], [wheel])]
         pipe.send_text("/help \r")
-        await until(
-            lambda: "/help Show local commands" in terminal.transcript.render()
-        )
+        await until(lambda: any(card.kind == "system" and "/help " in card.content for card in terminal.cards))
 
     run_terminal(tmp_path, monkeypatch, Plugin("fixture", "1"), scenario)
 
 
-def test_once_bare_module_lists_locally_without_a_model_or_history(
+def test_once_module_lists_locally_without_startup_or_command_echo(
     tmp_path, monkeypatch, capsys, local_commands_only
 ):
     session = Session(CoreSession())
@@ -94,9 +90,11 @@ def test_once_bare_module_lists_locally_without_a_model_or_history(
     monkeypatch.setattr(modules.sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(ui, "prompt_select", forbid_agent_or_installation)
 
-    main.main(["--once", "module"])
+    main.main(["--once", "/module list"])
 
-    assert "voice-input" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "voice-input" in output and "/module list" not in output
+    assert "[workspace]" not in output
     assert session.messages == []
 
 
@@ -119,7 +117,7 @@ def test_escape_from_module_details_returns_to_module_list(
         pipe.send_text("\x1b")
         await until(lambda: terminal._selection is None)
         pipe.send_text("/help \r")
-        await until(lambda: "/help Show local commands" in terminal.transcript.render())
+        await until(lambda: any(card.kind == "system" and "/help " in card.content for card in terminal.cards))
 
     run_terminal(tmp_path, monkeypatch, Plugin("fixture", "1"), scenario)
 

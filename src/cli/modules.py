@@ -33,10 +33,10 @@ class _ModuleArgumentParser(argparse.ArgumentParser):
 
 def _module_label(entry: dict) -> str:
     description = entry["description"]
-    if entry["id"] == "voice-input":
-        description = tr(description, "将语音转写到草稿")
-    elif entry["release"] == "installed":
+    if entry["release"] == "installed":
         description = tr(description, "当前环境中已安装的扩展")
+    else:
+        description = tr(description, module_named(entry["id"]).description_zh or description)
     return f"{entry['id']}  {description}"
 
 
@@ -106,14 +106,7 @@ def _install(names, wheels, *, confirmed=False) -> int:
     )
     for module in modules:
         if module.setup_hint:
-            hint = module.setup_hint
-            if module.id == "voice-input":
-                hint = tr(
-                    hint,
-                    "按语音模块文档准备模型并设置 PENHIN_ASR_MODEL_DIR；"
-                    "录音还需要系统 PortAudio 和可用输入设备。",
-                )
-            ui.print_info(hint)
+            ui.print_info(tr(module.setup_hint, module.setup_hint_zh or module.setup_hint))
     if not confirmed:
         if ui.active_terminal is None and not sys.stdin.isatty():
             raise ValueError(
@@ -164,7 +157,7 @@ def _choose_and_install(name: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = _ModuleArgumentParser(
-        prog="penhin modules",
+        prog="/module" if ui.active_terminal is not None else "penhin module",
         description=tr(
             "Install optional modules; enable them explicitly after installation.",
             "安装可选增强模块；安装后仍须显式启用。",
@@ -310,7 +303,11 @@ def handle_module_command(args, context=None):
             else:
                 show_catalog(module_status(context))
         elif action == "active" and len(args) == 1:
-            ui.print_json({"enabled": [entry["id"] for entry in module_status(context) if entry["enabled"]]})
+            names = [entry["id"] for entry in module_status(context) if entry["enabled"]]
+            ui.print_info(
+                tr("Enabled modules: {names}", "已启用模块：{names}", names=", ".join(names))
+                if names else tr("No modules enabled.", "尚未启用任何模块。")
+            )
         elif action in {"enable", "disable"} and len(args) == 2:
             if session is None:
                 raise ValueError(tr("No active session", "当前没有活动会话"))

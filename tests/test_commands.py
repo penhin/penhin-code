@@ -20,106 +20,48 @@ def empty_context() -> Session:
 
 
 def test_handle_local_command_ignores_normal_input() -> None:
-    assert router.CommandRouter().dispatch("hello") is False
+    commands = router.CommandRouter()
+    assert commands.dispatch("hello") is False
+    assert commands.dispatch("module") is False
+    assert not router.is_local_command("module")
 
 
 def test_handle_local_command_shows_help() -> None:
     with patch("penhin_code.cli.providers.ui.print_info") as mocked_print_info:
         assert router.CommandRouter().dispatch("/help") is True
 
-    mocked_print_info.assert_any_call("/permission Show or set permission mode")
-    mocked_print_info.assert_any_call("/help Show local commands")
-    mocked_print_info.assert_any_call("/status Show session, runtime and context status")
-    mocked_print_info.assert_any_call("/model Select model and thinking level")
-    assert all("/provider" not in call.args[0] for call in mocked_print_info.call_args_list)
-    mocked_print_info.assert_any_call("/module Browse, install and enable optional enhancements")
-    mocked_print_info.assert_any_call("/compact Compact with Penhin, optionally with a hint")
-    mocked_print_info.assert_any_call("/tree List checkpoints or restore a revision")
-    mocked_print_info.assert_any_call("/fork Fork the core session at a revision")
-
-
-def test_handle_local_command_shows_status() -> None:
-    from tests.helpers import display_session
-    context = display_session(provider="anthropic", model="claude-test")
-
-    with (
-        patch.dict(
-            "penhin_code.cli.providers.os.environ",
-            {
-                "PENHIN_VERSION": "2.6.11",
-                "LLM_PROVIDER": "anthropic",
-                "ANTHROPIC_BASE_URL": "https://api.example.com/v1",
-                "HTTPS_PROXY": "http://127.0.0.1:15715",
-            },
-            clear=True,
-        ),
-        patch("penhin_code.cli.providers.workspace_info", return_value={"cwd": "/tmp/project"}),
-        patch("penhin_code.cli.providers.get_permission_mode", return_value="default"),
-        patch("penhin_code.cli.providers.auth_resolver", return_value=SimpleNamespace(status=lambda _provider: {"configured": False, "type": None, "source": "not set", "backend": None})),
-        patch("penhin_code.cli.providers.setting_sources", return_value="User config, Project env"),
-        patch("penhin_code.cli.providers.ui.print_info") as mocked_print_info,
-    ):
-        assert router.CommandRouter().dispatch("/status", context) is True
-
     lines = [call.args[0] for call in mocked_print_info.call_args_list]
-    assert lines[:17] == [
-        "Version: 2.6.11",
-        "Session name: /rename to add a name",
-        f"Session ID: {context.core.id}",
-        "cwd: /tmp/project",
-        "API provider: Anthropic",
-        "Authentication: not configured (-; not set)",
-        "Anthropic base URL: https://api.example.com/v1",
-        "Proxy: http://127.0.0.1:15715",
-        "",
-        "Model: claude-test",
-        "Thinking: -",
-        "Model compatibility: compatible",
-        "Permission mode: default",
-        "Setting sources: User config, Project env",
-        f"Session status: {context.core.inspect().status}",
-        f"Checkpoint: {context.revision}",
-        "Authenticated providers: none",
-    ]
-    assert lines[17].startswith("Context: ~")
-    context.close()
+    assert "/settings Edit preferences" in lines
+    assert "/chat Manage conversation" in lines
+    assert "/module Manage modules" in lines
+    assert all("/provider" not in line for line in lines)
 
 
-def test_status_uses_live_selection_and_permissions_instead_of_saved_defaults(make_runner, monkeypatch):
+def test_status_focuses_on_live_session_without_reading_other_accounts(make_runner, monkeypatch):
     from penhin_code import config
     from penhin import ModelClient
     from tests.helpers import Provider
 
     config.set_model_selection("anthropic", "saved-model", "low")
     config.set_permission_mode("default")
+    monkeypatch.setenv("HTTPS_PROXY", "https://private.example")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://internal.example")
+    monkeypatch.setattr(providers, "auth_resolver", lambda: pytest.fail("status must not scan stored credentials"))
     context, _ = make_runner(mode="full-access")
-    context.agent.model = ModelClient(Provider(), "custom-model", provider_id="custom", thinking_level="high")
-    monkeypatch.setattr(providers, "auth_resolver", lambda: SimpleNamespace(status=lambda _: {"configured": False}))
+    context.rename("Login tests")
+    context.agent.model = ModelClient(Provider(), "custom-model", provider_id="openai", thinking_level="high")
+    lines = []
+    monkeypatch.setattr(providers.ui, "print_info", lines.append)
 
-    lines = providers.build_status_lines(context)
-
-    assert "API provider: custom" in lines
-    assert "Model: custom-model" in lines
-    assert "Thinking: high" in lines
-    assert "Permission mode: full-access" in lines
-
-
-def test_status_uses_openai_compatible_base_url() -> None:
-    with patch.dict(
-        "penhin_code.cli.providers.os.environ",
-        {
-            "LLM_PROVIDER": "openai",
-            "OPENAI_BASE_URL": "https://api.deepseek.com/v1",
-        },
-        clear=True,
-    ), patch("penhin_code.cli.providers.auth_resolver", return_value=SimpleNamespace(status=lambda _provider: {"configured": False, "type": None, "source": "not set", "backend": None})):
-        assert providers.build_status_lines()[4:7] == [
-            "API provider: OpenAI",
-        "Authentication: not configured (-; not set)",
-            "OpenAI base URL: https://api.deepseek.com/v1",
-        ]
-
-
+    assert router.CommandRouter().dispatch("/status", context)
+    output = "\n".join(lines)
+    assert len(lines) <= 6
+    assert "Login tests" in output and context.status().session_id in output
+    assert "OpenAI" in output and "custom-model" in output and "high" in output
+    assert "Full access" in output and "Solo" in output
+    assert "Context:" in output and "tokens" in output
+    assert "saved-model" not in output and ".example" not in output
+    assert "Proxy" not in output and "compatibility" not in output
 
 
 def test_handle_local_command_reports_unknown_command() -> None:
@@ -146,10 +88,10 @@ def test_handle_permission_command_shows_current_mode() -> None:
         patch("penhin_code.cli.commands.ui.prompt_select", return_value="auto-review") as prompt_select,
         patch("penhin_code.cli.commands.ui.print_info") as mocked_print_info,
     ):
-        assert router.CommandRouter().dispatch("/permission") is True
+        assert router.CommandRouter().dispatch("/settings permission") is True
 
     assert prompt_select.call_args.args[0] == "Choose permission mode"
-    mocked_print_info.assert_called_once_with("permission: auto-review")
+    mocked_print_info.assert_called_once_with("Tool permissions: Auto-review")
 
 
 def test_handle_permission_command_updates_config_and_context() -> None:
@@ -159,10 +101,10 @@ def test_handle_permission_command_updates_config_and_context() -> None:
         patch("penhin_code.config.set_permission_mode") as mocked_set_permission_mode,
         patch("penhin_code.cli.commands.ui.print_info") as mocked_print_info,
     ):
-        assert router.CommandRouter().dispatch("/permission full-access", context) is True
+        assert router.CommandRouter().dispatch("/settings permission full-access", context) is True
 
     mocked_set_permission_mode.assert_called_once_with("full-access")
-    mocked_print_info.assert_called_once_with("permission: full-access")
+    mocked_print_info.assert_called_once_with("Tool permissions: Full access")
     assert context.permission_mode == "full-access"
     assert not context.approval.approved
 
@@ -172,7 +114,7 @@ def test_handle_permission_command_rejects_unknown_mode() -> None:
         patch("penhin_code.cli.commands.ui.print_error") as mocked_print_error,
         patch("penhin_code.cli.commands.ui.print_info") as mocked_print_info,
     ):
-        assert router.CommandRouter().dispatch("/permission unsafe") is True
+        assert router.CommandRouter().dispatch("/settings permission unsafe") is True
 
     mocked_print_error.assert_called_once_with("Unknown permission mode: unsafe")
     mocked_print_info.assert_called_once()
@@ -181,7 +123,7 @@ def test_handle_permission_command_rejects_unknown_mode() -> None:
 
 def test_handle_compact_command_requires_context() -> None:
     with patch("penhin_code.cli.commands.ui.print_error") as mocked_print_error:
-        assert router.CommandRouter().dispatch("/compact keep decisions") is True
+        assert router.CommandRouter().dispatch("/chat compact keep decisions") is True
 
     mocked_print_error.assert_called_once_with("No active session to compact.")
 
@@ -192,26 +134,24 @@ def test_handle_model_command_updates_config_and_runtime() -> None:
     context = empty_context()
     with (
         patch.object(context, "switch_model") as switch,
-        patch("penhin_code.cli.providers.configured_provider", return_value="anthropic"),
         patch("penhin_code.cli.providers.ui.print_info") as mocked_print_info,
     ):
         assert router.CommandRouter().dispatch("/model claude-test", context) is True
 
     switch.assert_called_once_with("anthropic", "claude-test", thinking_level=None)
-    mocked_print_info.assert_called_once_with("model: anthropic/claude-test")
+    mocked_print_info.assert_called_once_with("Model: Anthropic · claude-test")
 
 
 def test_handle_model_command_switches_provider_with_pi_style_reference() -> None:
     context = empty_context()
     with (
-        patch("penhin_code.cli.providers.configured_provider", return_value="anthropic"),
         patch("penhin_code.cli.providers._apply_provider_selection") as apply_selection,
         patch("penhin_code.cli.providers.ui.print_info") as print_info,
     ):
         assert router.CommandRouter().dispatch("/model deepseek/deepseek-v4-pro:max", context) is True
 
     apply_selection.assert_called_once_with("deepseek", "deepseek-v4-pro", "max", context=context)
-    print_info.assert_called_once_with("model: deepseek/deepseek-v4-pro  (thinking max)")
+    print_info.assert_called_once_with("Model: DeepSeek · deepseek-v4-pro · Reasoning max")
 
 
 def test_login_refuses_to_collect_credentials_without_storage_consent() -> None:
@@ -381,7 +321,6 @@ def test_provider_is_not_a_user_facing_command() -> None:
 def test_model_command_without_argument_opens_unified_model_selector() -> None:
     context = empty_context()
     with (
-        patch("penhin_code.cli.providers.configured_provider", return_value="anthropic"),
         patch("penhin_code.cli.providers._select_authenticated_model", return_value=("anthropic", "claude-sonnet-5")) as select_model,
         patch.object(context, "switch_model"),
         patch("penhin_code.cli.providers.ui.prompt_select", return_value="high"),
@@ -395,7 +334,6 @@ def test_model_command_without_argument_opens_unified_model_selector() -> None:
 def test_unified_model_selector_only_includes_authenticated_providers() -> None:
     statuses = {"anthropic": True, "openai": False, "openai-codex": True, "gemini": False, "deepseek": False}
     with (
-        patch("penhin_code.cli.providers.configured_provider", return_value="anthropic"),
         patch("penhin_code.cli.providers.auth_resolver", return_value=SimpleNamespace(status=lambda provider: {"configured": statuses[provider]})),
         patch("penhin_code.cli.providers.ui.prompt_select", return_value="openai-codex/gpt-5.6-sol") as select,
     ):
@@ -482,15 +420,6 @@ def test_retired_commands_are_not_executable_or_completable():
     assert [call.args[0] for call in error.call_args_list] == [f"Unknown command: {name}" for name in sorted(retired)]
 
 
-def test_status_includes_other_authenticated_providers():
-    with (
-        patch("penhin_code.cli.providers.configured_provider", return_value="anthropic"),
-        patch("penhin_code.cli.providers.provider_auth_ids", return_value=("anthropic", "gemini")),
-        patch("penhin_code.cli.providers.auth_resolver", return_value=SimpleNamespace(status=lambda provider: {"configured": provider == "gemini", "type": None, "source": "not set"})),
-    ):
-        assert "Authenticated providers: Google Gemini" in providers.build_status_lines()
-
-
 @pytest.fixture
 def command_runtime(tmp_path, make_runner, monkeypatch):
     from penhin import AuthService, AuthenticationRequired, ModelClient
@@ -560,14 +489,18 @@ def test_login_dispatch_saves_credentials_and_attaches_runtime_to_existing_runne
     command_runtime, monkeypatch,
 ):
     runtime = command_runtime
+    messages = []
+    monkeypatch.setattr(providers.ui, "print_info", messages.append)
     commands = router.CommandRouter()
     assert commands.dispatch("/logout openai", runtime.runner)
+    assert messages[0] == "Removed the saved OpenAI credential."
     assert runtime.runner.model is None
     monkeypatch.setattr(providers.ui, "prompt_secret", lambda *_: "new-offline-key")
     monkeypatch.setattr(providers, "_select_provider_model", lambda _: "login-model")
 
     assert commands.dispatch("/login openai", runtime.runner)
 
+    assert messages[-1] == "Signed in to OpenAI · login-model"
     assert runtime.errors == []
     assert runtime.store.read("openai") == ApiKeyCredential(key="new-offline-key")
     current = runtime.manager.current()
@@ -640,7 +573,7 @@ def test_login_escape_walks_back_through_custom_model_secret_and_provider(
         pipe.send_text("\x1b")
         await until(lambda: terminal._selection is None and terminal._input_request is None)
         pipe.send_text("/help \r")
-        await until(lambda: "/help Show local commands" in terminal.transcript.render())
+        await until(lambda: any(card.kind == "system" and "/help " in card.content for card in terminal.cards))
 
     run_terminal(tmp_path, monkeypatch, Plugin("fixture", "1"), scenario)
     assert not store.list()

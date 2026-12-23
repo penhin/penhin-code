@@ -376,11 +376,30 @@ class Session:
             self._configure_project()
         self.control(change)
 
-    def history(self) -> dict:
-        return self.control(lambda: {
-            "session": self.core.id, "revision": self.revision,
-            "history": self.core.store.history(self.core.id),
-        })
+    def previous_turns(self, *, before: int | None = None, limit: int = 32):
+        """Page through completed turns, skipping metadata and tool checkpoints."""
+        from .context import visible_requests
+
+        def collect():
+            current = self.core.state
+            store = self.core.store
+            revisions = [r for r in store.history(current.id) if r < (current.revision if before is None else before)]
+            page = revisions[-limit:]
+            turns = []
+            previous = None
+            for revision in page:
+                state = store.load(current.id, revision)
+                if state.pending or state.needs_response or state.waiting or state.metadata.get("planning_submission"):
+                    continue
+                if not state.messages or state.messages == previous or state.messages == current.messages:
+                    continue
+                previous = state.messages
+                request = next(reversed(list(visible_requests(state))), "")
+                if request and not state.metadata.get("worker_report"):
+                    turns.append((revision, redact_text(" ".join(request.split()))))
+            return turns[::-1], page[0] if len(revisions) > limit else None
+
+        return self.control(collect)
 
     def rename(self, name: str) -> None:
         self.control(lambda: self.update_metadata(name=name))

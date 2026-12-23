@@ -185,7 +185,7 @@ def test_thinking_command_is_removed_from_dispatch_and_completion(selection):
     assert selection.connections == []
 
 
-@pytest.mark.parametrize("language, context_label, window_label", [("en", "Context:", "window: unknown"), ("zh", "上下文：", "窗口：未知")])
+@pytest.mark.parametrize("language, context_label, window_label", [("en", "Context:", "tokens"), ("zh", "上下文：", "token")])
 def test_status_before_login_estimates_context_without_model_calls(selection, make_runner, language, context_label, window_label):
     config.set_language(language)
     runner, provider = make_runner(with_model=False)
@@ -194,7 +194,8 @@ def test_status_before_login_estimates_context_without_model_calls(selection, ma
     assert CommandRouter().dispatch("/status", runner)
 
     context_line = next(line for line in selection.messages if line.startswith(context_label))
-    assert window_label in context_line
+    assert window_label in context_line and "128,000" not in context_line
+    assert any("/login" in line and "/model" in line for line in selection.messages)
     assert runner.context_usage["estimated_input_tokens"] > 0
     assert runner.context_usage["reserve_output_tokens"] == 0
     assert provider.requests == []
@@ -217,9 +218,9 @@ def test_status_refreshes_context_and_includes_latest_usage_and_compaction(selec
     router.dispatch("/status", runner)
 
     usage = runner.context_usage
-    assert any(f"{usage['reserve_output_tokens']:,} reserved for output" in line for line in selection.messages)
+    assert any(f"{usage['estimated_input_tokens']:,}" in line and f"{usage['context_window']:,}" in line for line in selection.messages)
     assert any(line.startswith("Last model usage:") for line in selection.messages)
     assert any(line.startswith("Last compaction:") for line in selection.messages)
-    assert any("Use /compact" in line for line in selection.messages)
+    assert all("/compact" not in line for line in selection.messages)
     assert len(provider.requests) == requests_before
     assert selection.connections == []

@@ -72,10 +72,8 @@ def show_thread(project, info: ThreadInfo, *, expanded=None):
     if len(preview) > 180:
         preview = preview[:179] + "…"
     content = "\n".join(part for part in (info.name, preview) if part)
-    color = {"waiting": "#fbbf24", "failed": "#f87171", "complete": "#22c55e", "blocked": "#94a3b8",
-             "interrupted": "#f87171", "paused": "#94a3b8"}.get(info.status, "#22d3ee")
     terminal.transcript.update_thread(
-        info.id, header, content, color, details=details, expanded=expanded,
+        info.id, header, content, info.status, details=details, expanded=expanded,
     )
 
 

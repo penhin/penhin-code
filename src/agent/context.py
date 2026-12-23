@@ -458,6 +458,13 @@ def project_snips(messages, metadata):
     return messages
 
 
+def visible_requests(state):
+    for message in project_snips(state.messages, state.metadata):
+        if (message["role"] == "user" and isinstance(message["content"], str)
+                and not is_snipped(message) and not message.get("_meta", {}).get("compaction_summary")):
+            yield message["content"]
+
+
 def select_snipped_turns(messages, metadata, selectors):
     """Return updated hidden-turn markers and the number of selected messages."""
     selected = selected_turn_numbers(selectors)

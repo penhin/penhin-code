@@ -23,6 +23,37 @@ def test_legacy_files_are_untouched_and_not_imported(tmp_path):
     assert legacy.read_text() == "old data\n"
 
 
+def test_chat_menu_restores_a_completed_turn_by_request_after_confirmation(make_runner, monkeypatch):
+    runner, provider = make_runner(
+        call("read", {"path": "."}), text("first answer"), text("second answer")
+    )
+    runner.run("Review the setup")
+    first = runner.status().revision
+    runner.run("Check the tests")
+    latest = runner.status().revision
+    router = commands.CommandRouter()
+    prompts = []
+
+    def choose(title, options, **kwargs):
+        prompts.append(title)
+        if "restore" in dict(options):
+            return "restore"
+        assert len(options) == 1
+        assert "Review the setup" in options[0][1]
+        assert options[0][0] == str(first)
+        return options[0][0]
+
+    monkeypatch.setattr(commands.ui, "prompt_select", choose)
+    confirmations = iter((False, True))
+    monkeypatch.setattr(commands.ui, "prompt_confirm", lambda message, default: next(confirmations))
+    assert router.dispatch("/chat", runner)
+    assert len(prompts) == 2
+    assert runner.status().revision == latest
+    assert router.dispatch("/chat restore", runner)
+    assert runner.messages[-1]["content"] == text("first answer")
+    assert len(provider.requests) == 3
+
+
 def test_fork_restore_rename_and_snip_use_core_checkpoints(make_runner):
     runner, provider = make_runner(
         text("first answer"), text("second answer"), text("third answer")
@@ -39,7 +70,7 @@ def test_fork_restore_rename_and_snip_use_core_checkpoints(make_runner):
     runner.run("third")
     runner.force_snip_turns([1])
     assert runner.messages[0]["_meta"]["snipped"]
-    commands.handle_tree_command(["0"], runner)
+    commands.handle_restore_command(["0"], runner)
     assert len(runner.messages) == 2
     assert (
         runner.core.store.load(parent_id).messages[-1]["content"][0]["text"]
@@ -48,8 +79,8 @@ def test_fork_restore_rename_and_snip_use_core_checkpoints(make_runner):
 
 
 @pytest.mark.parametrize(
-    "switch_history", [commands.handle_tree_command, commands.handle_fork_command],
-    ids=["tree", "fork"],
+    "switch_history", [commands.handle_restore_command, commands.handle_fork_command],
+    ids=["restore", "fork"],
 )
 def test_history_switch_rereads_content_missing_from_selected_checkpoint(
     tmp_path, make_runner, switch_history,
@@ -86,8 +117,8 @@ def test_history_switch_rereads_content_missing_from_selected_checkpoint(
 
 
 @pytest.mark.parametrize(
-    "switch_history", [commands.handle_tree_command, commands.handle_fork_command],
-    ids=["tree", "fork"],
+    "switch_history", [commands.handle_restore_command, commands.handle_fork_command],
+    ids=["restore", "fork"],
 )
 def test_history_switch_immediately_selects_matching_report_and_context(
     make_runner, switch_history,
@@ -115,8 +146,8 @@ def test_history_switch_immediately_selects_matching_report_and_context(
 
 
 @pytest.mark.parametrize(
-    "switch_history", [commands.handle_tree_command, commands.handle_fork_command],
-    ids=["tree", "fork"],
+    "switch_history", [commands.handle_restore_command, commands.handle_fork_command],
+    ids=["restore", "fork"],
 )
 def test_invalid_history_switch_preserves_active_state(
     make_runner, monkeypatch, switch_history,

@@ -12,7 +12,7 @@ uvx --from penhin-code penhin
 
 也可以在虚拟环境中运行 `python -m pip install penhin-code`，以后用 `penhin` 启动。
 
-首次使用时，输入 `/login` 登录或填写 API 密钥，再用 `/model` 选择模型。你可以从这个问题开始。
+首次使用时，输入 `/login` 登录或填写 API 密钥，按提示选择模型。你可以从这个问题开始。
 
 > 帮我找出这个项目的测试入口，告诉我改动登录功能后应该跑哪些测试。
 
@@ -20,9 +20,11 @@ uvx --from penhin-code penhin
 
 | 想做什么 | 输入 |
 | --- | --- |
-| 切换到中文界面 | `/language zh` |
-| 先讨论计划，确认后再动手 | `/plan` |
+| 切换到中文界面 | `/settings language zh` |
+| 更换模型 | `/model` |
+| 启用规划模式 | `/plan` |
 | 同时安排多项任务 | `/mode coordinator` |
+| 调整界面配色和工具权限 | `/settings` |
 | 查看全部命令 | `/help` |
 
 默认情况下，修改文件和执行命令前会请你确认。按 Esc 可以中断任务，已经写入的改动会保留。

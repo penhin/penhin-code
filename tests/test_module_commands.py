@@ -156,7 +156,7 @@ def test_real_terminal_opens_picker_and_keeps_worker_after_cancel_and_invalid_ar
     monkeypatch.setattr(setup, "install_modules", forbid)
 
     async def scenario(terminal, pipe):
-        pipe.send_text("module\r")
+        pipe.send_text("/module\r")
         await until(lambda: terminal._selection is not None)
         selection = terminal._selection
         assert "voice-input" in {name for name, _ in selection.options}
@@ -173,6 +173,6 @@ def test_real_terminal_opens_picker_and_keeps_worker_after_cancel_and_invalid_ar
         pipe.send_text("/module install\r")
         await until(lambda: "required: MODULE" in terminal.transcript.render())
         pipe.send_text("/module active\r")
-        await until(lambda: "enabled" in terminal.transcript.render())
+        await until(lambda: "No modules enabled." in terminal.transcript.render())
 
     run_terminal(tmp_path, monkeypatch, Plugin("test", "1"), scenario)

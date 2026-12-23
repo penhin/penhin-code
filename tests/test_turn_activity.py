@@ -87,7 +87,7 @@ def test_stopped_run_is_not_folded_into_a_later_turn():
     step = transcript.add_tool_call("read", {"path": "private-path"})
     transcript.finish_tool_call(step, ok=True)
     transcript.add_message("user", "You", "queued question")
-    transcript.update_thread("other", "Running", "other work", "#ffffff")
+    transcript.update_thread("other", "Running", "other work", "running")
     transcript.add_message("warning", "Warning", "save error")
     transcript.add_message("agent", "Penhin", "final reply")
     transcript.finish_turn(3)
@@ -152,8 +152,8 @@ def test_report_save_error_remains_visible_when_activity_is_folded(monkeypatch):
 @pytest.mark.parametrize("width", [40, 80])
 def test_task_status_columns_align_and_keep_detail_text(width):
     transcript = ui.Transcript()
-    transcript.update_thread("a", "◇ Waiting for an answer", "Review", "#ffffff")
-    transcript.update_thread("b", "◉ Running", "Tests\nReading logs", "#ffffff",
+    transcript.update_thread("a", "◇ Waiting for an answer", "Review", "waiting")
+    transcript.update_thread("b", "◉ Running", "Tests\nReading logs", "running",
                              expanded=True, details="Long output " * 8)
     rendered = to_plain_text(transcript.formatted(width))
     lines = rendered.splitlines()

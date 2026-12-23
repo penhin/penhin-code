@@ -99,6 +99,8 @@ def test_run_cli_exits_silently_for_terminal_exit_signals(monkeypatch, signal):
 
 def test_list_and_inspect_do_not_initialize_a_model(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
+    main_module.main(["--sessions"])
+    assert capsys.readouterr().out.strip() == "No conversations in this workspace."
     core = open_session(tmp_path)
     monkeypatch.setattr(
         main_module.ModelManager,
@@ -106,6 +108,6 @@ def test_list_and_inspect_do_not_initialize_a_model(tmp_path, monkeypatch, capsy
         lambda _self, **_: pytest.fail("must not initialize a model"),
     )
     main_module.main(["--sessions"])
-    assert core.id in capsys.readouterr().out
+    assert capsys.readouterr().out.strip() == f"{core.id}  Untitled"
     main_module.main(["--inspect-session", core.id])
     assert core.id in capsys.readouterr().out

@@ -32,6 +32,8 @@ class EnhancementModule:
     requirement: str | None = None
     host_extra: str | None = None
     setup_hint: str = ""
+    description_zh: str = ""
+    setup_hint_zh: str = ""
 
 
 MODULES = (
@@ -39,11 +41,16 @@ MODULES = (
         id="voice-input",
         title="Voice input",
         description="Transcribe speech into your draft",
+        description_zh="将语音转写到草稿",
         distribution="penhin-asr",
         host_extra="audio",
         setup_hint=(
             "Prepare the model following the voice module documentation and set "
             "PENHIN_ASR_MODEL_DIR. Recording also requires PortAudio and an input device."
+        ),
+        setup_hint_zh=(
+            "按语音模块文档准备模型并设置 PENHIN_ASR_MODEL_DIR。"
+            "录音还需要系统 PortAudio 和可用输入设备。"
         ),
     ),
 )

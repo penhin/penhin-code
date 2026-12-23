@@ -138,7 +138,8 @@ def test_local_help_and_completion_present_capabilities_without_loading_them(
         item.text
         for item in LocalCommandCompleter(router).get_completions(Document("/"), None)
     }
-    assert "/module" in completions and "/plugin" not in completions
+    assert "/module" not in completions and "/plugin" not in completions
+    assert next(LocalCommandCompleter(router).get_completions(Document("/modu"), None)).text == "/module"
     assert router.dispatch("/module list --json")
     assert next(item for item in outputs[-1]["modules"] if item["id"] == "voice")["enabled"] is False
     assert point.loads == 0
@@ -170,8 +171,8 @@ def test_capability_commands_enable_and_revoke_the_real_registration(
 
     assert router.dispatch("/module enable voice", session)
     assert router.dispatch("/module active", session)
-    assert outputs[-1] == {"enabled": ["voice"]}
-    assert feedback[-1] == "Module enabled: voice"
+    assert not outputs
+    assert feedback[-2:] == ["Module enabled: voice", "Enabled modules: voice"]
     invocation = router.capture_plugin('/implementation:say "local words"')
     assert invocation is not None
     assert router.invoke_plugin(invocation, session) == "local words"

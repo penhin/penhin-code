@@ -99,7 +99,7 @@ def test_draft_revisions_edits_session_identity_and_invocation_lifetime():
 
 @pytest.mark.parametrize(
     "command",
-    [session_commands.handle_tree_command, session_commands.handle_fork_command],
+    [session_commands.handle_restore_command, session_commands.handle_fork_command],
     ids=["restore", "fork"],
 )
 def test_only_successful_history_changes_invalidate_draft_capabilities(make_runner, command):
@@ -124,7 +124,7 @@ def test_only_successful_history_changes_invalidate_draft_capabilities(make_runn
             current_revision = runner.revision
 
             await asyncio.wait_for(asyncio.to_thread(
-                session_commands.handle_tree_command, [], runner,
+                runner.previous_turns,
             ), 5)
             assert await editor.read() == snapshot
 

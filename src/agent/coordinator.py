@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from penhin import ModelClient, redact_text, safe_value, tool
 from penhin import Session as CoreSession
-from penhin_code.agent.context import is_snipped, project_snips
+from penhin_code.agent.context import is_snipped, project_snips, visible_requests
 from penhin_code.agent.project import ProjectSettings, ProjectState
 from penhin_code.agent.session import Session, load_session, session_store
 from penhin_code.agent.tasks import (
@@ -67,15 +67,8 @@ class ThreadInfo:
         return (self,) if self.status in {"complete", "failed", "waiting", "interrupted"} else ()
 
 
-def visible_requests(state):
-    for message in project_snips(state.messages, state.metadata):
-        if (message["role"] == "user" and isinstance(message["content"], str)
-                and not is_snipped(message) and not message.get("_meta", {}).get("compaction_summary")):
-            yield message["content"]
-
-
-def thread_name(state):
-    name = state.metadata.get("name") or next(visible_requests(state), "-")
+def thread_name(state, *, fallback="-"):
+    name = state.metadata.get("name") or next(visible_requests(state), fallback)
     return redact_text(" ".join(name.split()))[:MAX_TITLE_CHARS]
 
 

@@ -34,34 +34,29 @@ def runtime_status(monkeypatch):
 ])
 def test_footer_pairs_mode_and_permissions_with_right_aligned_model_and_usage(runtime_status, width, mode, label):
     runtime_status[0].set_permission_mode(mode, persist=False)
-    primary, secondary = to_plain_text(ui._composer_status(width)).splitlines()
-    assert primary.startswith("  Solo")
-    assert primary.endswith("    deepseek/v4-flash  ")
-    assert secondary.startswith("  " + label)
-    assert secondary.endswith("0.0%  0.0k / 200k  ")
-    assert ui._terminal_width(primary) == ui._terminal_width(secondary) == width
-    assert "Sandbox on" not in secondary
+    line = to_plain_text(ui._composer_status(width))
+    assert line.startswith("  Solo") and label in line
+    assert line.endswith("v4-flash  ")
+    assert ui._terminal_width(line) == width and "\n" not in line
 
 
 @pytest.mark.parametrize("width", [1, 12, 24, 32, 40])
 def test_extremely_small_status_prioritizes_permissions(runtime_status, width):
     runtime_status[0].set_permission_mode("full-access", persist=False)
-    primary, secondary = to_plain_text(ui._composer_status(width)).splitlines()
-    assert ui._terminal_width(primary) == ui._terminal_width(secondary) == width
+    line = to_plain_text(ui._composer_status(width))
+    assert ui._terminal_width(line) == width
     if width >= len("Full access"):
-        assert "Full access" in secondary
+        assert "Full access" in line
 
 
 def test_status_uses_live_session_settings(runtime_status):
     runtime_status[0].set_permission_mode("auto-review", persist=False)
-    primary, secondary = to_plain_text(ui._composer_status(100)).splitlines()
-    assert "Auto-review" in secondary
-    assert primary.endswith("deepseek/v4-flash  ")
-    assert "Sandbox off" in secondary
+    line = to_plain_text(ui._composer_status(100))
+    assert "Auto-review" in line and "deepseek/v4-flash" in line
 
 
 @pytest.mark.parametrize("mode,label", [
-    ("default", "Default permissions"), ("auto-review", "Auto-review"), ("full-access", "Full access"),
+    ("default", "Default"), ("auto-review", "Auto-review"), ("full-access", "Full access"),
 ])
 def test_status_reports_effective_session_permission_mode(runtime_status, mode, label):
     context, _runtime = runtime_status
@@ -73,10 +68,9 @@ def test_unicode_runtime_identity_uses_display_columns(runtime_status):
     _context, runtime = runtime_status
     runtime.provider_id = "模型"
     runtime.model = "模型/中文e\u0301" * 30
-    primary, secondary = to_plain_text(ui._composer_status(56)).splitlines()
-    assert ui._terminal_width(primary) == ui._terminal_width(secondary) == 56
-    assert "Default" in secondary
-    assert primary.endswith("…  ")
+    line = to_plain_text(ui._composer_status(56))
+    assert ui._terminal_width(line) == 56
+    assert "Default" in line and line.endswith("…  ")
 
 
 @pytest.mark.parametrize("width", [12, 24, 39, 60, 100])

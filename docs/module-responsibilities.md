@@ -4,7 +4,7 @@
 
 2026-12-06 重构删除了 `AgentRunner` 与业务 `Session` 的双对象结构及反向引用。`agent/session.py` 现在直接接收 Penhin 的持久化 Session 和模型资源，没有代理类或旧路径转发层。文件长度不作为拆分依据；能否只在一个所有者中理解和修改同一行为，才是边界的验收标准。
 
-随后把只服务一个所有者的辅助逻辑并回该所有者：终端事件适配归入口，界面语言及进程状态归 UI，小命令的声明、注册和处理归命令模块，可选模块的安装与启停归模块管理。源码从 **39 个 Python 文件减为 32 个**（均含 `__init__.py`），没有增加旧路径转发文件。设备采集、复杂登录对话和工具执行仍保留各自边界，避免混入不相干的依赖和状态。
+随后把只服务一个所有者的辅助逻辑并回该所有者：终端事件适配归入口，界面语言、配色和状态栏归 UI，小命令的声明、注册和处理归命令模块，可选模块的安装与启停归模块管理。源码从 **39 个 Python 文件减为 32 个**（均含 `__init__.py`），没有增加旧路径转发文件。设备采集、复杂登录对话和工具执行仍保留各自边界，避免混入不相干的依赖和状态。
 
 目录收尾进一步删除了 `runtime/`、`infrastructure/` 两层分类外壳，将模型、配置和原子写入直接放到根层。`RuntimeManager`、`RuntimeStatus`、`RuntimeCleanupError` 分别改为 `ModelManager`、`ModelStatus`、`ModelCleanupError`，对应实际管理的模型连接。
 
@@ -56,7 +56,7 @@ src/
 | 终端入口 | `cli/main.py` | 组装每次启动的会话、输入队列、worker、执行事件展示、请求应答、交互续跑和退出流程 |
 | 终端命令 | `cli/commands.py` | 命令声明、注册、补全、插件命令的注册与撤销，以及偏好设置和会话操作的小处理器 |
 | 登录与模型选择 | `cli/providers.py` | 登录导航、认证对话和模型选择；通过会话操作完成切换 |
-| 终端状态 | `cli/ui.py` | 展示、界面语言、进程状态、草稿版本、交互身份检查、线程调度、录音浮层及取消 |
+| 终端状态 | `cli/ui.py` | 展示、界面语言、配色、状态栏、草稿版本、交互身份检查、线程调度、录音浮层及取消 |
 | 可选模块管理 | `modules.py` | 模块目录、安装包检查、安装、元数据发现、启停和激活实例关联；安装不会自动启用 |
 | 模块管理对话 | `cli/modules.py` | 模块选择、安装参数和终端反馈；调用模块管理与会话操作 |
 | 麦克风采集 | `cli/audio.py` | 可选设备依赖、PCM16 采集、设备限制及关闭，不操作终端草稿 |
@@ -145,7 +145,7 @@ flowchart TD
 | `infrastructure/atomic_io.py` | `atomic_io.py` |
 | `cli/agent_adapter.py` | `cli/main.py`，包含 `TerminalAgentAdapter` 和 `drive_session()` |
 | `cli/i18n.py` | `cli/ui.py` 的 `tr()` |
-| `infrastructure/observability.py` | `cli/ui.py` 的私有进程状态辅助函数 |
+| `infrastructure/observability.py` | 终端不再显示进程资源用量，已移除相关辅助函数 |
 | `cli/commands/__init__.py`、`router.py`、`settings.py`、`session.py` | `cli/commands.py`，包含 `CommandSpec`、`CommandRouter`、补全器和小处理器 |
 | `cli/commands/providers.py` | `cli/providers.py`；命令声明归 `cli/commands.py` |
 | `infrastructure/modules.py`、`runtime/enhancements.py` | `modules.py` |

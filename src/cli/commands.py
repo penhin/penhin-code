@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from penhin.commands import RegisteredCommand
-from prompt_toolkit.completion import Completer, FuzzyCompleter, WordCompleter
+from prompt_toolkit.completion import Completer, Completion, FuzzyCompleter, WordCompleter
 
 from penhin_code.agent.session import Session
 from penhin_code.cli import providers, ui
@@ -15,7 +15,7 @@ from penhin_code.cli.modules import handle_module_command
 from penhin_code.cli.threads import show_overview
 from penhin_code.cli.ui import tr
 from penhin_code.config import (
-    get_language, get_permission_mode, set_language, set_permission_mode,
+    LANGUAGES, get_language, get_permission_mode, set_language, set_permission_mode,
 )
 from penhin_code.permissions import PERMISSION_CYCLE, PERMISSION_MODES
 from penhin_code.result import Result
@@ -31,6 +31,40 @@ class CommandSpec:
     description: str
     handler: CommandHandler
     description_zh: str = ""
+    suggest: Callable[[Session | None], bool] | None = lambda _: True
+    split: Callable[[str], list[str]] = str.split
+    requires_idle: bool = False
+
+    @property
+    def label(self) -> str:
+        return tr(self.description, self.description_zh or self.description)
+
+
+def _menu(title: tuple[str, str], *items: CommandSpec) -> CommandHandler:
+    """Use the same actions for keyboard selection and direct input."""
+    actions = {item.name: item for item in items}
+
+    def select(args, context):
+        try:
+            while True:
+                name = args[0] if args else ui.prompt_select(
+                    tr(*title), tuple((key, item.label) for key, item in actions.items()),
+                    group_by_prefix=False,
+                )
+                action = actions.get(name)
+                if action is None:
+                    ui.print_error(tr("Choose one of {choices}", "可选操作为 {choices}", choices=", ".join(actions)))
+                    return
+                try:
+                    action.handler(args[1:], context)
+                    return
+                except ui.PromptBack:
+                    if args:
+                        return
+        except (EOFError, KeyboardInterrupt):
+            return
+
+    return select
 
 
 def handle_mode_command(args, context=None):
@@ -42,9 +76,9 @@ def handle_mode_command(args, context=None):
         return
     try:
         mode = args[0].lower() if args else ui.prompt_select(
-            tr("Choose how to work", "选择工作模式"),
-            (("solo", tr("Solo         Work in one session", "Solo         直接与一个 Agent 协作")),
-             ("coordinator", tr("Coordinator  Delegate and track work for me", "Coordinator  自动分派任务并汇总结果"))),
+            tr("Select work mode", "选择工作模式"),
+            (("solo", tr("Solo         Run tasks directly", "Solo         直接执行任务")),
+             ("coordinator", tr("Coordinator  Delegate and track tasks", "Coordinator  分派任务并汇总结果"))),
             initial_value=context.mode, group_by_prefix=False,
         )
         context.switch_mode(mode, args[1] if len(args) == 2 else None)
@@ -85,17 +119,23 @@ def handle_memory_command(args, context=None):
 
 
 def handle_permission_command(args: list[str], context: Session | None = None):
-    if not args:
-        current = context.status().permission_mode if context is not None else get_permission_mode()
-        try:
-            mode = ui.prompt_select(
-                tr("Choose permission mode", "选择权限模式"),
-                tuple((value, value + (tr(" (current)", "（当前）") if value == current else "")) for value in PERMISSION_CYCLE),
-            )
-        except KeyboardInterrupt:
-            return
-    else:
+    if len(args) > 1:
+        ui.print_error(tr("Choose one permission mode.", "请选择一种权限模式。"))
+        return
+    if args:
         mode = args[0]
+    else:
+        current = context.status().permission_mode if context is not None else get_permission_mode()
+        descriptions = {
+            "default": tr("Ask before edits and commands", "修改文件和运行命令前先询问"),
+            "auto-review": tr("Allow routine checks automatically", "自动放行常规检查"),
+            "full-access": tr("Run tools without approval", "直接运行工具，跳过审批"),
+        }
+        mode = ui.prompt_select(
+            tr("Choose permission mode", "选择权限模式"),
+            tuple((value, f"{ui.permission_label(value)}  {descriptions[value]}") for value in PERMISSION_CYCLE),
+            initial_value=current, group_by_prefix=False,
+        )
     if mode not in PERMISSION_MODES:
         ui.print_error(tr("Unknown permission mode: {mode}", "未知权限模式：{mode}", mode=mode))
         ui.print_info(tr("Available modes: {modes}", "可用模式：{modes}", modes=", ".join(sorted(PERMISSION_MODES))))
@@ -105,41 +145,53 @@ def handle_permission_command(args: list[str], context: Session | None = None):
         context.set_permission_mode(mode)
     else:
         set_permission_mode(mode)
-    ui.print_info(tr("permission: {mode}", "权限：{mode}", mode=mode))
+    ui.print_info(tr("Tool permissions: {mode}", "工具权限：{mode}", mode=ui.permission_label(mode)))
 
 
 def handle_language_command(args, context=None):
-    if len(args) > 1 or args and args[0] not in {"en", "zh"}:
-        ui.print_error(tr("Usage: /language [en|zh]", "用法：/language [en|zh]"))
+    if len(args) > 1 or args and args[0] not in LANGUAGES:
+        ui.print_error(tr("Available languages: {choices}", "可选语言：{choices}", choices=", ".join(LANGUAGES)))
         return
     try:
         language = args[0] if args else ui.prompt_select(
-            tr("Choose a language", "选择界面语言"),
-            (("en", "English"), ("zh", "简体中文")),
-            initial_value=get_language(),
-            group_by_prefix=False,
+            tr("Choose a language", "选择界面语言"), tuple(LANGUAGES.items()),
+            initial_value=get_language(), group_by_prefix=False,
         )
         set_language(language)
-    except (EOFError, KeyboardInterrupt):
-        return
     except (OSError, ValueError) as error:
         ui.print_error(str(error))
         return
-    ui.print_info(tr("Language: English", "界面语言：简体中文"))
+    ui.print_info(tr("Language: {name}", "界面语言：{name}", name=LANGUAGES[language]))
     if ui.active_terminal is not None:
         ui.active_terminal.app.invalidate()
 
 
+def handle_theme_command(args, context=None):
+    if len(args) > 1 or args and args[0] not in ui.THEMES:
+        ui.print_error(tr("Available themes: {choices}", "可选配色：{choices}", choices=", ".join(ui.THEMES)))
+        return
+    options = {key: tr(*labels) for key, (labels, _) in ui.THEMES.items()}
+    name = args[0] if args else ui.prompt_select(
+        tr("Color theme", "界面配色"), tuple(options.items()),
+        initial_value=ui.current_theme(), group_by_prefix=False,
+    )
+    ui.set_theme(name)
+    ui.print_info(tr("Theme: {name}", "界面配色：{name}", name=options[name]))
+
+
 def handle_plan_command(args, context=None):
     if args or context is None:
-        ui.print_error(tr("Usage: /plan — then describe your request", "用法：/plan，然后输入你的需求"))
+        ui.print_error(tr("Usage: /plan", "用法：/plan"))
         return
     try:
         context.start_planning()
     except ValueError:
         ui.print_error(tr("Finish the pending interaction before entering planning mode", "请先完成待处理的交互，再进入规划模式"))
         return
-    ui.print_info(tr("Planning mode enabled. Describe your request; changes will wait for your final approval.", "规划模式已开启，请输入你的需求。最终批准前不会实施修改。"))
+    ui.print_info(tr(
+        "Planning mode enabled. Describe the task. Execution requires plan approval.",
+        "已启用规划模式。请描述任务，确认计划后开始执行。",
+    ))
 
 
 def handle_compact_command(args, context=None):
@@ -155,49 +207,77 @@ def handle_compact_command(args, context=None):
         ui.print_error(str(error))
 
 
-def handle_tree_command(args, context=None):
-    if context is None or len(args) > 1:
-        ui.print_error(tr("Usage: /tree [revision]", "用法：/tree [修订号]"))
+def _choose_checkpoint(context, *, fork=False):
+    before = None
+    while True:
+        turns, before = context.previous_turns(before=before)
+        options = [(str(revision), f"{revision}  {request}") for revision, request in turns]
+        if fork:
+            options.insert(0, ("current", tr("Current conversation", "当前会话")))
+        if before is not None:
+            options.append(("older", tr("Earlier turns…", "更早的对话…")))
+        if not options:
+            ui.print_info(tr("No earlier turns to restore.", "暂无可恢复的历史对话。"))
+            return None
+        selected = ui.prompt_select(
+            tr("Branch from", "选择分支起点") if fork else tr("Restore after", "恢复到以下请求结束时"),
+            tuple(options), group_by_prefix=False,
+        )
+        if selected != "older":
+            return context.revision if selected == "current" else int(selected)
+
+
+def handle_restore_command(args, context=None):
+    if context is None or (args and (len(args) != 1 or not args[0].isdecimal())):
+        ui.print_error(tr("Usage: /chat restore [revision]", "用法：/chat restore [检查点编号]"))
         return
     try:
-        if args:
-            context.restore_session(int(args[0]))
-            ui.print_info(
-                tr("Restored revision {revision}; external file changes are not undone", "已恢复修订 {revision}；外部文件的修改不会撤销", revision=args[0])
-            )
-        else:
-            ui.print_json(context.history())
-    except (KeyError, ValueError) as error:
+        revision = int(args[0]) if args else _choose_checkpoint(context)
+        if revision is None:
+            return
+        if not args and not ui.prompt_confirm(tr(
+            "Restore the conversation to #{n}? Files will stay as they are.",
+            "将会话恢复到 #{n}？已修改的文件会保持现状。", n=revision,
+        ), default=False):
+            return
+        context.restore_session(revision)
+        ui.print_info(tr("Conversation restored to #{n}. Files unchanged.", "会话已恢复到 #{n}，文件保持原样。", n=revision))
+    except KeyError:
+        ui.print_error(tr("Checkpoint not found.", "找不到该检查点。"))
+    except ValueError as error:
         ui.print_error(str(error))
 
 
 def handle_fork_command(args, context=None):
-    if context is None or len(args) > 1:
-        ui.print_error(tr("Usage: /fork [revision]", "用法：/fork [修订号]"))
+    if context is None or (args and (len(args) != 1 or not args[0].isdecimal())):
+        ui.print_error(tr("Usage: /chat fork [revision]", "用法：/chat fork [检查点编号]"))
+        return
+    if context.mode == "coordinator":
+        ui.print_error(tr("Switch to Solo before starting a branch.", "请先切换到 Solo 再创建会话分支。"))
         return
     try:
-        context.fork_session(int(args[0]) if args else None)
-        ui.print_info(tr("fork: {id}", "会话分支：{id}", id=context.status().session_id))
-    except (KeyError, ValueError) as error:
+        revision = int(args[0]) if args else None
+        if not args and ui.active_terminal is not None:
+            revision = _choose_checkpoint(context, fork=True)
+        identifier = context.fork_session(revision)
+        ui.print_info(tr("Switched to new branch {id}", "已切换到新分支 {id}", id=identifier))
+    except KeyError:
+        ui.print_error(tr("Checkpoint not found.", "找不到该检查点。"))
+    except ValueError as error:
         ui.print_error(str(error))
 
 
 def handle_rename_command(args, context=None):
-    name = " ".join(args).strip()
-    if context is None or not name:
-        ui.print_error(tr("Usage: /rename <name>", "用法：/rename <名称>"))
+    if context is None:
+        ui.print_error(tr("No active conversation.", "没有活动会话。"))
         return
-    context.rename(name)
-    ui.print_info(tr("session name: {name}", "会话名称：{name}", name=name))
-
-
-def normalize_command_input(text: str) -> str:
-    """Accept the module picker shortcut without capturing ordinary prose."""
-    return "/module" if text.strip() == "module" else text
+    name = " ".join(args).strip() or ui.prompt_text(tr("Conversation name", "会话名称"))
+    if name:
+        context.rename(name)
+        ui.print_info(tr("Renamed to {name}", "已重命名为 {name}", name=name))
 
 
 def is_local_command(text: str) -> bool:
-    text = normalize_command_input(text)
     return text.startswith("/") and not text.startswith("/skill:")
 
 
@@ -245,31 +325,35 @@ class CommandRouter:
         commands: tuple[CommandSpec, ...] | None = None,
     ):
         registered = commands if commands is not None else (
-            CommandSpec("/mode", "Switch between Solo and Coordinator", handle_mode_command, "切换 Solo 和 Coordinator 模式"),
-            CommandSpec("/memory", "Project notes and decisions (--set, --forget, --clear)", handle_memory_command, "项目约定与决策（--set、--forget、--clear）"),
-            CommandSpec("/permission", "Show or set permission mode", handle_permission_command, "查看或设置权限模式"),
-            CommandSpec("/help", "Show local commands", self._help, "查看本地命令"),
-            CommandSpec("/status", "Show session, runtime and context status", providers.handle_status_command, description_zh="查看会话、运行和上下文状态"),
-            CommandSpec("/model", "Select model and thinking level", providers.handle_model_command, description_zh="选择模型和推理级别"),
-            CommandSpec("/login", "Configure provider authentication", providers.handle_login_command, description_zh="配置服务商登录凭据"),
-            CommandSpec("/logout", "Remove a stored provider credential", providers.handle_logout_command, description_zh="移除已保存的服务商凭据"),
-            CommandSpec(
-                "/plan", "Enter planning mode for the next request", handle_plan_command,
-                description_zh="为下一项需求进入规划模式",
-            ),
-            CommandSpec("/tree", "List checkpoints or restore a revision", handle_tree_command, description_zh="列出检查点或恢复修订"),
-            CommandSpec("/fork", "Fork the core session at a revision", handle_fork_command, description_zh="从指定修订创建会话分支"),
-            CommandSpec("/rename", "Set the current session name", handle_rename_command, description_zh="设置当前会话名称"),
-            CommandSpec(
-                "/compact", "Compact with Penhin, optionally with a hint", handle_compact_command,
-                description_zh="压缩上下文，可附加提示",
-            ),
-            CommandSpec("/language", "Select interface language", handle_language_command, "选择界面语言"),
+            CommandSpec("/login", "Log in or add an API key", providers.handle_login_command, "登录或添加 API 密钥",
+                        suggest=lambda session: session is None or session.model is None),
+            CommandSpec("/model", "Set model and reasoning", providers.handle_model_command, "设置模型与推理强度",
+                        suggest=lambda session: session is not None and session.model is not None),
+            CommandSpec("/plan", "Enable planning mode", handle_plan_command, "启用规划模式"),
+            CommandSpec("/mode", "Switch work mode", handle_mode_command, "切换工作模式"),
+            CommandSpec("/settings", "Edit preferences", _menu(
+                ("Settings", "设置"),
+                CommandSpec("language", "Interface language", handle_language_command, "界面语言"),
+                CommandSpec("theme", "Color theme", handle_theme_command, "界面配色"),
+                CommandSpec("permission", "Tool permissions", handle_permission_command, "工具权限"),
+            ), "修改偏好设置"),
+            CommandSpec("/help", "List commands", self._help, "查看命令列表"),
+            CommandSpec("/chat", "Manage conversation", _menu(
+                ("Current conversation", "当前会话"),
+                CommandSpec("rename", "Rename conversation", handle_rename_command, "重命名会话"),
+                CommandSpec("fork", "Create a branch", handle_fork_command, "创建会话分支"),
+                CommandSpec("restore", "Restore a checkpoint", handle_restore_command, "恢复至检查点"),
+                CommandSpec("compact", "Compact context", handle_compact_command, "压缩上下文"),
+            ), "管理当前会话", suggest=None),
+            CommandSpec("/status", "View session status", providers.handle_status_command, "查看会话状态", suggest=None),
+            CommandSpec("/logout", "Log out", providers.handle_logout_command, "退出登录", suggest=None),
+            CommandSpec("/memory", "Manage project memory", handle_memory_command, "管理项目记忆", suggest=None),
             CommandSpec(
                 "/module",
-                "Browse, install and enable optional enhancements",
+                "Manage modules",
                 handle_module_command,
-                "浏览、安装和启用增强模块",
+                "管理增强模块",
+                suggest=None, split=shlex.split, requires_idle=True,
             ),
         )
         self._commands = {command.name: command for command in registered}
@@ -287,16 +371,26 @@ class CommandRouter:
         self._reserved.update({name: registration for name in names})
         return registration
 
+    def suggestions(self, context: Session | None) -> dict[str, str]:
+        return {
+            name: item.label for name, item in self._commands.items()
+            if item.suggest and item.suggest(context)
+        }
+
     def command_descriptions(self) -> dict[str, str]:
         """Read one published snapshot for help and completion across threads."""
         snapshot = self._plugin_commands
         return {
             **{
-                name: tr(command.description, command.description_zh or command.description)
+                name: command.label
                 for name, command in self._commands.items()
             },
             **{name: command.title for name, command in snapshot.items()},
         }
+
+    def requires_idle(self, name: str) -> bool:
+        command = self._commands.get(name)
+        return command is not None and command.requires_idle
 
     def capture_plugin(self, text: str) -> PluginInvocation | None:
         name = text.split(maxsplit=1)[0] if text.strip() else ""
@@ -338,24 +432,22 @@ class CommandRouter:
         )
 
     def dispatch(self, text: str, context: Session | None = None) -> bool:
-        text = normalize_command_input(text)
-        if not text.startswith("/"):
+        if not is_local_command(text):
             return False
         invocation = self.capture_plugin(text)
         if invocation is not None:
             self.invoke_plugin(invocation, context)
             return True
-        command_name, *args = text.split()
+        command_name = text.split(maxsplit=1)[0]
         command = self._commands.get(command_name)
         if command is None:
             ui.print_error(tr("Unknown command: {name}", "未知命令：{name}", name=command_name))
             return True
-        if command_name == "/module":
-            try:
-                args = shlex.split(text)[1:]
-            except ValueError as error:
-                ui.print_error(f"module: {error}")
-                return True
+        try:
+            args = command.split(text)[1:]
+        except ValueError as error:
+            ui.print_error(f"{command_name}: {error}")
+            return True
         command.handler(args, context)
         return True
 
@@ -372,6 +464,10 @@ class LocalCommandCompleter(Completer):
         text = document.text_before_cursor
         if not text.startswith("/") or any(character.isspace() for character in text):
             return
+        if text == "/":
+            for name, label in self._router.suggestions(self._context).items():
+                yield Completion(name, start_position=-1, display_meta=label)
+            return
         descriptions = self._router.command_descriptions()
         descriptions.update(
             {
@@ -381,7 +477,7 @@ class LocalCommandCompleter(Completer):
                 ).items()
             }
         )
-        names = sorted(descriptions, key=len) if text != "/" else list(descriptions)
+        names = sorted(descriptions, key=len)
         fuzzy = FuzzyCompleter(
             WordCompleter(names, sentence=True, meta_dict=descriptions),
             pattern=r"^[^\s/]+",

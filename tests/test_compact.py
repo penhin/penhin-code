@@ -234,7 +234,7 @@ def test_status_refreshes_current_context_and_compact_updates_it(make_runner, mo
     info = []
     monkeypatch.setattr(ui, "print_info", info.append)
     handle_status_command([], runner)
-    assert any("No conversation history" in value for value in info)
+    assert any("Context:" in value for value in info)
     initial_tokens = runner.context_usage["estimated_input_tokens"]
     runner.run("Investigate this task")
 
@@ -259,8 +259,8 @@ def test_status_context_works_before_model_login(make_runner, monkeypatch):
     info = []
     monkeypatch.setattr(ui, "print_info", info.append)
     handle_status_command([], runner)
-    assert any("window: unknown" in value for value in info)
-    assert any("No conversation history" in value for value in info)
+    assert any("Context:" in value and "tokens" in value for value in info)
+    assert any("/login" in value for value in info)
     assert provider.requests == []
 
 

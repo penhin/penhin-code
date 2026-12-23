@@ -123,6 +123,21 @@ def test_json_catalog_keeps_canonical_metadata_in_chinese_interface(
     assert {"distribution", "installed_version", "release"} <= entry.keys()
 
 
+def test_module_labels_and_install_hints_follow_catalog_metadata(terminal, monkeypatch):
+    config.set_language("zh")
+    entry = modules.EnhancementModule(
+        "review", "Review", "Check changes", "example-review", requirement="example-review",
+        description_zh="检查改动", setup_hint="Select a workspace", setup_hint_zh="选择工作区",
+    )
+    monkeypatch.setattr(modules, "MODULES", (entry,))
+    monkeypatch.setattr(setup.ui, "prompt_confirm", lambda *_, **kwargs: False)
+    monkeypatch.setattr(setup, "install_modules", forbid)
+    assert setup.main(["list"]) == 0
+    assert terminal == ["review  检查改动"]
+    assert setup.main(["install", "review"]) == 0
+    assert "选择工作区" in terminal
+
+
 def test_noninteractive_default_lists_without_prompting_or_installing(
     terminal, monkeypatch
 ):

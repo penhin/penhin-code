@@ -238,9 +238,9 @@ def test_progress_does_not_scroll_away_from_what_the_user_is_reading():
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         terminal = ui.TerminalInterface(lambda _: None)
         try:
-            terminal.transcript.update_thread("worker", "Running", "Tests", "#ffffff")
+            terminal.transcript.update_thread("worker", "Running", "Tests", "running")
             terminal.output.vertical_scroll = 7
-            terminal.transcript.update_thread("worker", "Running", "More tests", "#ffffff")
+            terminal.transcript.update_thread("worker", "Running", "More tests", "running")
             assert "More tests" in terminal.transcript.render()
             assert terminal.output.vertical_scroll == 7
         finally:

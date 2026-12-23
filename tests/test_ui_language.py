@@ -35,13 +35,13 @@ def runtime_status(monkeypatch):
 
 
 @pytest.mark.parametrize("width", [40, 56, 100])
-def test_chinese_status_and_inline_choices_fit_display_columns(width, language, runtime_status):
+def test_english_footer_and_chinese_inline_choices_fit_display_columns(width, language, runtime_status):
     language[0] = "zh"
-    primary, secondary = to_plain_text(ui._composer_status(width)).splitlines()
-    assert "默认权限" in secondary
-    assert "0.0%  0.0k / 200k" in secondary
-    assert "上下文" in secondary
-    assert ui._terminal_width(primary) == ui._terminal_width(secondary) == width
+    line = to_plain_text(ui._composer_status(width))
+    assert "Default" in line
+    assert ui.permission_label("default") == "默认权限"
+    assert "0.0%" not in line
+    assert ui._terminal_width(line) == width and "\n" not in line
 
     terminal = ui.TerminalInterface(lambda _message: None)
     terminal._selection = ui.SelectionSurface(
@@ -54,7 +54,40 @@ def test_chinese_status_and_inline_choices_fit_display_columns(width, language, 
     assert all(ui._terminal_width(line) <= width for line in rows)
 
 
-def test_localized_card_names_keep_identity_colors(language, monkeypatch):
+def test_coordinator_preserves_a_short_model_name_at_40_columns(language, runtime_status, monkeypatch):
+    language[0] = "zh"
+    runtime_status.permission_mode = "auto-review"
+    runtime_status.model.provider_id = "openai"
+    runtime_status.model.model = "gpt-5.5"
+    monkeypatch.setattr(ui, "status_context", SimpleNamespace(
+        status=runtime_status.status, project=SimpleNamespace(active_count=3),
+        mode="coordinator", model=runtime_status.model,
+    ))
+    line = to_plain_text(ui._composer_status(40))
+    assert line.split() == ["Coordinator", "(3)", "Auto-review", "gpt-5.5"]
+    assert ui._terminal_width(line) == 40
+
+
+def test_login_recording_and_unavailable_hints_stay_english(language, monkeypatch):
+    language[0] = "zh"
+    status = SimpleNamespace(permission_mode="auto-review")
+    context = SimpleNamespace(mode="solo", project=None, model=None, status=lambda: status)
+    monkeypatch.setattr(ui, "status_context", context)
+    terminal = ui.TerminalInterface(lambda _: None)
+    try:
+        assert to_plain_text(terminal._bottom_toolbar()).rstrip().endswith("/login to start")
+        terminal._recording_stop = ui.Event()
+        terminal._recording_seconds = 30
+        lines = to_plain_text(terminal._bottom_toolbar()).splitlines()
+        assert [line.strip() for line in lines] == ["Recording (30s limit)", "Enter finish   Esc cancel"]
+        terminal._recording_stop = None
+        monkeypatch.setattr(ui, "status_context", object())
+        assert to_plain_text(terminal._bottom_toolbar()).strip() == "Runtime status unavailable"
+    finally:
+        terminal.close()
+
+
+def test_localized_card_names_keep_role_styles(language, monkeypatch):
     language[0] = "zh"
     terminal = ui.TerminalInterface(lambda _message: None)
     monkeypatch.setattr(ui, "active_terminal", terminal)
@@ -63,9 +96,10 @@ def test_localized_card_names_keep_identity_colors(language, monkeypatch):
     ui.print_error("错误内容")
     ui.print_warning("警告内容")
 
-    assert [(card.name, card.color) for card in terminal.cards] == [
-        ("你", "#67e8f9"), ("系统", "#94a3b8"), ("错误", "#f87171"), ("警告", "#fbbf24"),
-    ]
+    assert [card.name for card in terminal.cards] == ["你", "系统", "错误", "警告"]
+    assert {"class:user-message", "class:error", "class:warning"} <= {
+        style for style, _ in terminal.transcript.formatted()
+    }
     assert terminal.transcript.render().startswith("  你  请求")
     language[0] = "en"
     rendered = terminal.transcript.render()
@@ -106,12 +140,13 @@ def test_existing_terminal_renders_language_changes_and_chinese_borders(columns,
         task = asyncio.create_task(terminal.app.run_async(set_exception_handler=False))
         try:
             await until(lambda: any("ask or /command" in line for line in screen_lines(terminal)))
+            english_footer = screen_lines(terminal)[-1]
             language[0] = "zh"
             ui.print_info("中文消息和 e\u0301 组合字符 " * 8)
             terminal.app.invalidate()
             await until(lambda: any("提问或输入 /命令" in line for line in screen_lines(terminal)))
             lines = screen_lines(terminal)
-            assert "默认权限" in lines[-1]
+            assert lines[-1] == english_footer
             assert any("╴ 系统 ╶" in line for line in lines)
             assert all(ui._terminal_width(line) <= columns for line in lines)
             transcript = lines[:terminal.output.render_info.window_height]
@@ -169,13 +204,20 @@ def screen_lines(terminal):
 
 
 @pytest.mark.parametrize("locale", ["en", "zh"])
-def test_busy_coordinator_keeps_two_status_rows_below_the_input_after_resize(locale, language, runtime_status, monkeypatch):
+@pytest.mark.parametrize("long_labels", [False, True])
+def test_busy_coordinator_keeps_one_status_row_below_the_input_after_resize(
+    locale, long_labels, language, runtime_status, monkeypatch,
+):
     language[0] = locale
     runtime_status.permission_mode = "auto-review"
     runtime_status.context_usage["estimated_input_tokens"] = 15_420
-    project = SimpleNamespace(active_count=3)
+    project = SimpleNamespace(active_count=128 if long_labels else 3)
+    if long_labels:
+        runtime_status.model.provider_id = "很长的服务商名称" * 10
+        runtime_status.model.model = "中文模型e\u0301🚀" * 24 + "\nother"
+        runtime_status.permission_mode = "full-access"
     monkeypatch.setattr(ui, "status_context", SimpleNamespace(
-        status=runtime_status.status, project=project, mode="coordinator",
+        status=runtime_status.status, project=project, mode="coordinator", model=runtime_status.model,
     ))
     size = [Size(rows=16, columns=80)]
 
@@ -185,23 +227,27 @@ def test_busy_coordinator_keeps_two_status_rows_below_the_input_after_resize(loc
         try:
             await until(lambda: terminal.app.is_running)
             pipe.send_text("未发送")
-            for width in (80, 40, 56, 100):
+            for width in (80, 40, 24, 39, 56, 100, 40, 80):
                 size[0] = Size(rows=16, columns=width)
                 terminal.app.invalidate()
                 await until(lambda: terminal.output.render_info.window_width == width - 1
-                            and "未发送" in screen_lines(terminal)[-4])
-                assert terminal.output.render_info.window_height == 11
-                top, draft, bottom, primary, secondary = screen_lines(terminal)[-5:]
+                            and "未发送" in screen_lines(terminal)[-3])
+                assert terminal.output.render_info.window_height == 12
+                top, draft, bottom, footer = screen_lines(terminal)[-4:]
                 assert top == "╭" + "─" * (width - 2) + "╮"
                 assert draft.startswith("│ ❯ 未发送") and bottom == "╰" + "─" * (width - 2) + "╯"
-                tasks = "3 active" if locale == "en" else "3 个任务"
-                assert primary.startswith("  Coordinator (3)" if width == 40 else f"  Coordinator   {tasks}")
-                assert primary.endswith("    deepseek/v4-flash  ")
-                assert secondary.startswith("  Auto-review" if locale == "en" else "  自动审核")
-                assert secondary.endswith("7.7%  15.4k / 200k  ")
-                if width >= 80:
-                    assert ("Sandbox off" if locale == "en" else "沙箱关闭") in secondary
-                assert all(ui._terminal_width(line) == width for line in (top, draft, bottom, primary, secondary))
+                assert f"({project.active_count})" in footer
+                if width >= 40:
+                    assert "Coordinator" in footer
+                if long_labels:
+                    assert "Full access" in footer
+                    if width >= 56:
+                        assert "中文模型" in footer and "…" in footer
+                else:
+                    assert "Auto-review" in footer
+                    if width >= 80:
+                        assert "deepseek/v4-flash" in footer and "Context 8%" in footer
+                assert all(ui._terminal_width(line) == width for line in (top, draft, bottom, footer))
         finally:
             terminal.app.exit()
             await asyncio.wait_for(task, 5)
@@ -241,7 +287,7 @@ def test_chinese_selection_renders_one_row_per_option_after_resize(language, run
                 info = terminal.output.render_info
                 assert all(info.get_height_for_line(line) == 1 for line in range(info.content_height))
                 assert any("筛选:" in line for line in screen_lines(terminal))
-                assert any("Esc 返回" in line for line in screen_lines(terminal))
+                assert "Enter confirm   Esc back" in screen_lines(terminal)[-1]
                 assert all(ui._terminal_width(line) <= width for line in screen_lines(terminal))
             language[0] = "en"
             terminal.app.invalidate()
