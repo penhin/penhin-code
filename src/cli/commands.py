@@ -74,23 +74,22 @@ def handle_mode_command(args, context=None):
     if context is None or context.project is None:
         ui.print_error(tr("Switch modes in the interactive terminal.", "请在交互终端中切换模式。"))
         return
+    previous = context.mode
     try:
         mode = args[0].lower() if args else ui.prompt_select(
             tr("Select work mode", "选择工作模式"),
             (("solo", tr("Solo         Run tasks directly", "Solo         直接执行任务")),
              ("coordinator", tr("Coordinator  Delegate and track tasks", "Coordinator  分派任务并汇总结果"))),
-            initial_value=context.mode, group_by_prefix=False,
+            initial_value=previous, group_by_prefix=False,
         )
-        previous = context.mode
         context.switch_mode(mode, args[1] if len(args) == 2 else None)
     except (EOFError, KeyboardInterrupt):
         return
     except (ValueError, KeyError) as error:
         ui.print_error(str(error))
         return
-    current = context.mode
-    ui.print_info(f"{previous.title()} -> {current.title()}" if previous != current else current.title())
-    if current == "coordinator":
+    ui.print_setting_change("mode", previous.title(), context.mode.title())
+    if context.mode == "coordinator":
         show_overview(context.project)
 
 
@@ -124,10 +123,10 @@ def handle_permission_command(args: list[str], context: Session | None = None):
     if len(args) > 1:
         ui.print_error(tr("Choose one permission mode.", "请选择一种权限模式。"))
         return
+    current = context.status().permission_mode if context is not None else get_permission_mode()
     if args:
         mode = args[0]
     else:
-        current = context.status().permission_mode if context is not None else get_permission_mode()
         descriptions = {
             "default": tr("Ask before edits and commands", "修改文件和运行命令前先询问"),
             "auto-review": tr("Allow routine checks automatically", "自动放行常规检查"),
@@ -147,7 +146,9 @@ def handle_permission_command(args: list[str], context: Session | None = None):
         context.set_permission_mode(mode)
     else:
         set_permission_mode(mode)
-    ui.print_info(tr("Tool permissions: {mode}", "工具权限：{mode}", mode=ui.permission_label(mode)))
+    ui.print_setting_change(
+        "permissions", ui.permission_label(current, localized=False), ui.permission_label(mode, localized=False),
+    )
 
 
 def handle_language_command(args, context=None):
@@ -207,6 +208,28 @@ def handle_compact_command(args, context=None):
         ui.print_info(tr("Context compacted: ~{before:,} → ~{after:,} input tokens", "上下文已压缩：输入 token 约 {before:,} → {after:,}", before=before, after=after))
     except (ValueError, RuntimeError) as error:
         ui.print_error(str(error))
+
+
+def handle_history_command(args, context=None):
+    if context is None or (args and args != ["all"]):
+        ui.print_error(tr("Usage: /chat history [all]", "用法：/chat history [all]"))
+        return
+    summary = context.history()
+    revisions = summary["history"]
+    lines = [
+        tr("Session {session} · Current revision {revision}", "会话 {session} · 当前修订 {revision}", **summary),
+        tr("Current context · User prompts {prompts} · Worker report batches {report_batches}",
+           "当前上下文 · 用户输入 {prompts} 次 · 子任务汇报 {report_batches} 批", **summary),
+        tr("Checkpoints {count} · Includes tool progress and session updates",
+           "共 {count} 个检查点，包含工具执行进度和会话状态更新", count=len(revisions)),
+    ]
+    if args:
+        lines.append("  ".join(map(str, revisions)))
+    else:
+        lines.append(tr("/chat history all lists all revision numbers", "/chat history all 查看全部修订号"))
+    lines.append(tr("/chat restore <revision> restores the conversation only",
+                    "/chat restore <修订号> 仅恢复对话，不回滚文件"))
+    ui.print_info("\n".join(lines))
 
 
 def _choose_checkpoint(context, *, fork=False):
@@ -344,6 +367,7 @@ class CommandRouter:
                 ("Current conversation", "当前会话"),
                 CommandSpec("rename", "Rename conversation", handle_rename_command, "重命名会话"),
                 CommandSpec("fork", "Create a branch", handle_fork_command, "创建会话分支"),
+                CommandSpec("history", "View checkpoints", handle_history_command, "查看检查点"),
                 CommandSpec("restore", "Restore a checkpoint", handle_restore_command, "恢复至检查点"),
                 CommandSpec("compact", "Compact context", handle_compact_command, "压缩上下文"),
             ), "管理当前会话", suggest=None),

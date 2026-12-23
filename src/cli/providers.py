@@ -160,19 +160,33 @@ def handle_status_command(args: list[str], context: Session | None = None):
         return
     ui.print_info_lines(build_status_lines(context))
 
+
+def _model_setting(selection):
+    if not selection:
+        return tr("Foreground model", "跟随主对话")
+    provider, model, level = selection
+    if model == "not configured":
+        return tr("Not configured", "未配置")
+    label = ui.runtime_identity(provider, model)
+    return f"{label} ({level})" if level else label
+
+
 def handle_model_command(args: list[str], context: Session | None = None):
     if context is None:
         ui.print_error(tr("No active coding session.", "没有活动的编码会话。"))
         return
-    current_provider = context.status().provider
+    status = context.status()
+    current_provider = status.provider
+    previous = (current_provider, status.model, status.thinking_level)
     worker = bool(context.project and args and args[0] == "worker")
     if worker:
+        previous = context.project.settings.worker_model
         args = args[1:]
-        if args == ["default"]:
-            context.project.set_worker_model(None)
-            ui.print_info(tr("Workers will use the foreground model.", "子 Agent 将跟随主对话的模型。"))
-            return
     try:
+        if worker and args == ["default"]:
+            context.project.set_worker_model(None)
+            ui.print_setting_change("worker_model", _model_setting(previous), _model_setting(None))
+            return
         if args:
             reference = " ".join(args).strip()
             try:
@@ -199,8 +213,8 @@ def handle_model_command(args: list[str], context: Session | None = None):
                     continue
                 break
         thinking_level = _effective_thinking_level(provider, model, requested_level)
-    except (ValueError, EOFError, KeyboardInterrupt) as error:
-        if isinstance(error, ValueError):
+    except (ValueError, RuntimeError, OSError, EOFError, KeyboardInterrupt) as error:
+        if isinstance(error, (ValueError, RuntimeError, OSError)):
             ui.print_error(str(error))
         return
 
@@ -212,9 +226,10 @@ def handle_model_command(args: list[str], context: Session | None = None):
     except (ValueError, RuntimeError, OSError) as error:
         ui.print_error(str(error))
         return
-    description = _model_description(provider, model, thinking_level)
-    ui.print_info(tr("Worker model: {model}", "子 Agent 模型：{model}", model=description)
-                  if worker else tr("Model: {model}", "模型：{model}", model=description))
+    ui.print_setting_change(
+        "worker_model" if worker else "model", _model_setting(previous),
+        _model_setting((provider, model, thinking_level)),
+    )
 
 def _apply_provider_selection(
     provider: str, model: str, thinking_level: str | None = None,

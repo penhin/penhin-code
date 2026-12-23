@@ -1,4 +1,3 @@
-from penhin_code.cli.tool_preview import MAX_TOOL_CARD_CHARS
 """Exercise terminal frames, input handling, and concurrent Tool Invocation cards."""
 
 import asyncio
@@ -15,6 +14,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output.vt100 import Vt100_Output
 
 from penhin_code.cli import ui
+from penhin_code.cli.tool_preview import MAX_TOOL_CARD_CHARS
 
 
 @pytest.fixture
@@ -28,18 +28,30 @@ def runtime_status(monkeypatch):
 
 
 
-@pytest.mark.parametrize("width", [40, 48, 56, 80, 100])
-@pytest.mark.parametrize("mode,label", [
-    ("default", "Default"), ("auto-review", "Auto-review"), ("full-access", "Full access"),
+@pytest.mark.parametrize("width", [40, 51, 52, 63, 64, 80, 100])
+@pytest.mark.parametrize("mode,label,color", [
+    ("default", "Approval", "005c28"),
+    ("auto-review", "Auto-review", "806700"),
+    ("full-access", "Full access", "9c171b"),
 ])
-def test_footer_pairs_mode_and_permissions_with_right_aligned_model_and_usage(runtime_status, width, mode, label):
+def test_footer_pairs_mode_and_permissions_with_right_aligned_model_and_usage(runtime_status, width, mode, label, color):
     runtime_status[0].set_permission_mode(mode, persist=False)
-    line, hints = to_plain_text(ui._composer_status(width)).splitlines()
-    assert line.startswith("  Solo") and label in line
-    assert line.endswith("v4-flash  ")
-    assert ui._terminal_width(line) == ui._terminal_width(hints) == width
-    assert f"{label} (Shift+Tab)" in line or "Permissions (Shift+Tab)" in hints
-    assert (line + hints).count("Shift+Tab") == 1 and "0.0k / 200k" in hints
+    footer = ui._composer_status(width)
+    primary, secondary = to_plain_text(footer).splitlines()
+    assert primary.startswith("  Mode: Solo" if width >= 52 else "  Solo")
+    assert primary.endswith("    deepseek/v4-flash  ")
+    assert secondary.startswith(("  Permissions: " if width >= 52 else "  ") + label)
+    assert ("Solo (Ctrl+T)" in primary) == (width >= 64)
+    assert (f"{label} (Shift+Tab)" in secondary) == (width >= 64)
+    assert secondary.endswith("0.0k/200k (0.0%)  ")
+    assert ui._terminal_width(primary) == ui._terminal_width(secondary) == width
+    assert "Sandbox" not in secondary
+    style = next(style for style, text in footer if text.strip() == label)
+    for _, theme in ui.THEMES.values():
+        attrs = theme.get_attrs_for_style_str(style)
+        toolbar = theme.get_attrs_for_style_str("class:bottom-toolbar")
+        assert attrs.bgcolor == toolbar.bgcolor and not attrs.reverse
+        assert attrs.color == color
 
 
 @pytest.mark.parametrize("width", [1, 12, 24, 32, 40])
@@ -48,31 +60,36 @@ def test_extremely_small_status_prioritizes_permissions(runtime_status, width):
     line, details = to_plain_text(ui._composer_status(width)).splitlines()
     assert ui._terminal_width(line) == ui._terminal_width(details) == width
     if width >= len("Full access"):
-        assert "Full access" in line
+        assert "Full access" in details
 
 
 def test_status_uses_live_session_settings(runtime_status):
+    assert "Approval" in to_plain_text(ui._composer_status(100))
     runtime_status[0].set_permission_mode("auto-review", persist=False)
-    line = to_plain_text(ui._composer_status(100))
-    assert "Auto-review (Shift+Tab)" in line and "deepseek/v4-flash" in line
+    primary, secondary = to_plain_text(ui._composer_status(100)).splitlines()
+    assert "Auto-review" in secondary
+    assert primary.endswith("deepseek/v4-flash  ")
 
 
-@pytest.mark.parametrize("mode,label", [
-    ("default", "Default"), ("auto-review", "Auto-review"), ("full-access", "Full access"),
-])
-def test_status_reports_effective_session_permission_mode(runtime_status, mode, label):
+@pytest.mark.parametrize("mode", ["default", "auto-review", "full-access"])
+@pytest.mark.parametrize("width", [40, 52, 64])
+def test_permission_padding_preserves_full_context_usage(runtime_status, mode, width):
     context, _runtime = runtime_status
     context.permission_mode = mode
-    assert label in to_plain_text(ui._composer_status(100))
+    context.context_usage["estimated_input_tokens"] = 200_000
+    secondary = to_plain_text(ui._composer_status(width)).splitlines()[-1]
+    assert secondary.endswith("200.0k/200k (100.0%)  ")
+    assert ui._terminal_width(secondary) == width
 
 
 def test_unicode_runtime_identity_uses_display_columns(runtime_status):
     _context, runtime = runtime_status
     runtime.provider_id = "模型"
     runtime.model = "模型/中文e\u0301" * 30
-    line, details = to_plain_text(ui._composer_status(56)).splitlines()
-    assert ui._terminal_width(line) == ui._terminal_width(details) == 56
-    assert "Default" in line and line.endswith("…  ")
+    primary, secondary = to_plain_text(ui._composer_status(56)).splitlines()
+    assert ui._terminal_width(primary) == ui._terminal_width(secondary) == 56
+    assert "Approval" in secondary
+    assert primary.endswith("…  ")
 
 
 @pytest.mark.parametrize("width", [12, 24, 39, 60, 100])

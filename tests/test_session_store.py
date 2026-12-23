@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from penhin_code.agent.session import open_session
+from penhin_code.agent.session import WORKER_REPORT_PREFIX, open_session
 from penhin_code.cli import commands as commands
 from tests.helpers import call, text
 
@@ -12,6 +12,40 @@ def test_default_start_and_explicit_resume(tmp_path):
     assert open_session(tmp_path, first.id[:12]).id == first.id
     with pytest.raises(ValueError, match="missing or ambiguous"):
         open_session(tmp_path, "missing")
+
+
+def test_chat_history_separates_prompts_from_checkpoints_and_keeps_revision_lookup_read_only(
+    make_runner, monkeypatch, tmp_path,
+):
+    (tmp_path / "one.txt").write_text("data")
+    runner, _ = make_runner(call("read", {"path": "one.txt"}), text(), text())
+    runner.run("inspect one")
+    runner.run("second")
+    runner.rename("a name")
+    revision = runner.revision
+    recorded = runner.core.store.history(runner.core.id)
+    assert len(recorded) > 2
+    shown = []
+    monkeypatch.setattr(commands.ui, "print_info", shown.append)
+    router = commands.CommandRouter()
+    assert router.dispatch("/chat history", runner)
+    assert "User prompts 2" in shown[-1] and f"Current revision {revision}" in shown[-1]
+    assert f"Checkpoints {len(recorded)}" in shown[-1] and "/chat history all" in shown[-1]
+    assert router.dispatch("/chat history all", runner)
+    assert "  ".join(map(str, recorded)) in shown[-1]
+    assert runner.revision == revision and runner.core.store.history(runner.core.id) == recorded
+    runner.force_snip_turns([1])
+    assert runner.history()["prompts"] == 1
+
+
+def test_chat_history_distinguishes_automatic_reports_in_coordinator_only(make_runner):
+    runner, _ = make_runner(text(), text())
+    runner.run("inspect")
+    runner.run(WORKER_REPORT_PREFIX + "[]")
+    assert runner.history()["prompts"] == 2
+    runner.update_metadata(coordinator=True)
+    summary = runner.history()
+    assert summary["prompts"] == 1 and summary["report_batches"] == 1
 
 
 def test_legacy_files_are_untouched_and_not_imported(tmp_path):

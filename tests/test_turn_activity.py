@@ -1,6 +1,7 @@
 """Full-screen turns keep their evidence without rerunning a tool on expansion."""
 
 import asyncio
+import os
 from io import StringIO
 
 import pytest
@@ -61,7 +62,7 @@ def test_live_command_folds_after_answer_and_ignores_approval_time(make_runner, 
     assert any("running" in line and line.count("command-output") == 2 for line in seen)
     closed = terminal.transcript.render()
     assert "Run the check" in closed and "The check is complete" in closed
-    assert "Worked for 5s" in closed and "Expand (Ctrl+O)" in closed
+    assert "1 command · 5s" in closed and "Ctrl+O" in closed
     header = next(line for line in closed.splitlines() if "Ctrl+O" in line)
     speaker = terminal.cards[-1].name
     assert header.startswith(f"  {speaker} ─") and "▸" in header
@@ -107,6 +108,38 @@ def test_no_extra_report_or_empty_toggle_for_plain_chat(make_runner, monkeypatch
     assert [card.kind for card in terminal.cards] == ["agent"]
     assert "hello" in terminal.transcript.render()
     assert "Ctrl+O" not in terminal.transcript.render()
+
+
+def test_invalid_edit_is_counted_without_rendering_unvalidated_input(tmp_path, make_runner, monkeypatch):
+    terminal = ui.TerminalInterface(lambda _: None)
+    monkeypatch.setattr(ui, "active_terminal", terminal)
+    adapter = main.TerminalAgentAdapter()
+    runner, _ = make_runner(
+        call("edit", {"path": "a", "old": "a", "new_string": "private replacement"}),
+        text("Could not edit"), on_event=adapter.emit,
+    )
+    main.drive_session(runner, "edit", adapter=adapter)
+    assert "1 failed" in terminal.transcript.render()
+    terminal.cards[-1].activity.expanded = True
+    opened = terminal.transcript.render()
+    assert "Invalid arguments" in opened and "edit" in opened
+    assert "private replacement" not in opened and not (tmp_path / "a").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX shell exit status syntax")
+def test_shell_exit_does_not_certify_the_earlier_command(make_runner, monkeypatch):
+    terminal = ui.TerminalInterface(lambda _: None)
+    monkeypatch.setattr(ui, "active_terminal", terminal)
+    adapter = main.TerminalAgentAdapter()
+    runner, _ = make_runner(
+        call("bash", {"command": '(exit 2); echo "exit=$?"'}),
+        text("The check failed"), on_event=adapter.emit, mode="full-access",
+    )
+    main.drive_session(runner, "check", adapter=adapter)
+    assert runner.report.summary()["commands"][0]["returncode"] == 0
+    terminal.cards[-1].activity.expanded = True
+    opened = terminal.transcript.render()
+    assert "exit=2" in opened and "Shell exit 0" in opened and "✓ Bash" not in opened
 
 
 def test_edit_activity_shows_targets_instead_of_snapshots_or_old_source():

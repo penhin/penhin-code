@@ -50,6 +50,41 @@ def run_project(tmp_path, monkeypatch, primary, worker, scenario):
         raise errors[0]
 
 
+def test_footer_shortcuts_switch_modes_without_submitting_the_draft(tmp_path, monkeypatch):
+    primary, worker = Provider(), Provider()
+
+    async def scenario(terminal, pipe):
+        def footer():
+            return to_plain_text(terminal._bottom_toolbar())
+
+        await until(lambda: "Mode: Coordinator (Ctrl+T)" in footer())
+        assert "Permissions: Approval (Shift+Tab)" in footer()
+        pipe.send_text("未发送的草稿\x14")
+        await until(lambda: "Mode: Solo (Ctrl+T)" in footer())
+        await until(lambda: "Mode Changed: Coordinator -> Solo" in terminal.transcript.render())
+        assert terminal.composer.text == "未发送的草稿"
+        pipe.send_text("\x1b[Z")
+        await until(lambda: "Permissions: Auto-review (Shift+Tab)" in footer())
+        pipe.send_text("\x14")
+        await until(lambda: "Mode: Coordinator (Ctrl+T)" in footer())
+        await until(lambda: "Mode Changed: Solo -> Coordinator" in terminal.transcript.render())
+        transcript = terminal.transcript.render()
+        assert transcript.count("◇ Mode Changed") == 2
+        assert "◇ Permissions Changed" in transcript
+        assert "Permissions Changed: Approval -> Auto-review" in transcript
+        changes = ui.Transcript(cards=[card for card in terminal.cards if card.kind in {"mode", "permissions"}])
+        narrow = to_plain_text(changes.formatted(39))
+        assert "Mode Changed: Solo -> Coordinator" in narrow
+        assert "Approval -> Auto-review" in narrow
+        assert len(narrow.splitlines()) == 3
+        assert all(ui._terminal_width(line) <= 39 for line in narrow.splitlines())
+        assert "Permissions: Auto-review (Shift+Tab)" in footer()
+        assert terminal.composer.text == "未发送的草稿"
+        assert not primary.requests and not worker.requests
+
+    run_project(tmp_path, monkeypatch, primary, worker, scenario)
+
+
 def test_user_can_review_and_approve_without_leaving_main_conversation(tmp_path, monkeypatch):
     primary = Provider(
         call("delegate", {"task": "create file", "title": "Notes"}),
@@ -68,13 +103,21 @@ def test_user_can_review_and_approve_without_leaving_main_conversation(tmp_path,
         assert terminal._selection.inline
         transcript = terminal.transcript.render()
         assert "Notes" in transcript and "+hello" in transcript
+        assert "Awaiting approval" in transcript and "Approval required" in transcript
         thread, = [card for card in terminal.cards if card.kind == "thread"]
         assert thread.thread_id[:8] not in transcript
         assert "/threads" not in transcript and "delegate" not in transcript
         assert len(primary.requests) == 2
         pipe.send_text("1\r")
         await until(lambda: "Checked the result" in terminal.transcript.render())
+        transcript = terminal.transcript.render()
+        assert "Saved notes" in transcript and "Approval required" not in transcript
+        assert "Approval · " in transcript
         assert "Saved notes" in str(primary.requests[-1].messages)
+        report, = json.loads(primary.requests[-1].messages[-1]["content"].split("\n", 1)[1])
+        assert report["evidence"] == {
+            "commands": 0, "test_pipelines": 0, "nonzero_exits": 0, "tool_failures": 0, "changed_files": 1,
+        }
         assert (tmp_path / "notes.txt").read_text() == "hello"
         pipe.send_text("/mode solo\r")
         await until(lambda: "Solo" in to_plain_text(terminal._bottom_toolbar()))
@@ -147,6 +190,38 @@ def test_dependent_work_shows_what_it_waits_for_and_reports_together(tmp_path, m
         finally:
             allow_first.set()
             allow_second.set()
+
+    run_project(tmp_path, monkeypatch, primary, worker, scenario)
+
+
+def test_failed_command_reaches_coordinator_without_certifying_the_turn(tmp_path, monkeypatch):
+    primary = Provider(
+        call("delegate", {"task": "open the preview", "title": "Preview"}),
+        text("Started"), text("The preview could not be opened"),
+    )
+    worker = Provider(
+        call("bash", {"command": "echo private-preview-diagnostic && exit 2"}),
+        text("No HTML handler"),
+    )
+
+    async def scenario(terminal, pipe):
+        await until(lambda: "Coordinator" in to_plain_text(terminal._bottom_toolbar()))
+        pipe.send_text("Open the preview\r")
+        await until(lambda: terminal._selection is not None)
+        pipe.send_text("1\r")
+        await until(lambda: "The preview could not be opened" in terminal.transcript.render())
+        thread, = [card for card in terminal.cards if card.kind == "thread"]
+        assert thread.status == "complete"
+        assert thread.name == "● Turn ended"
+        assert "No HTML handler" in terminal.transcript.render()
+        assert len(primary.requests) == 3 and len(worker.requests) == 2
+        content = primary.requests[-1].messages[-1]["content"]
+        assert "private-preview-diagnostic" not in content and "exit 2" not in content
+        report, = json.loads(content.split("\n", 1)[1])
+        assert report["status"] == "complete" and report["report"] == "No HTML handler"
+        assert report["evidence"] == {
+            "commands": 1, "test_pipelines": 0, "nonzero_exits": 1, "tool_failures": 1, "changed_files": 0,
+        }
 
     run_project(tmp_path, monkeypatch, primary, worker, scenario)
 

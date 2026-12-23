@@ -47,11 +47,10 @@ def test_footer_reports_live_context_and_shortcuts_from_the_first_frame(monkeypa
             session.context_usage["estimated_input_tokens"] = used
             primary, secondary = to_plain_text(ui._composer_status(80)).splitlines()
             assert ui._terminal_width(primary) == ui._terminal_width(secondary) == 80
-            assert "Default" in primary and "Solo" in primary
+            assert "Mode: Solo (Ctrl+T)" in primary
             assert primary.rstrip().endswith("deepseek/v4-flash")
-            assert "Default (Shift+Tab)" in primary and "Shift+Tab" not in secondary
-            assert secondary.lstrip().startswith("Steps (Ctrl+O)  Cancel (Esc)")
-            assert secondary.rstrip().endswith(f"Context {used / window:.1%}  {count} / {limit}")
+            assert secondary.startswith("  Permissions: Approval (Shift+Tab)")
+            assert secondary.rstrip().endswith(f"{count}/{limit} ({used / window:.1%})")
     finally:
         session.close()
         session.model.close()
@@ -63,6 +62,9 @@ def test_status_line_allows_starting_before_runtime_authentication(monkeypatch) 
 
     session = Session(CoreSession())
     monkeypatch.setattr(ui, "status_context", session)
+    monkeypatch.setattr(ui, "get_language", lambda: "zh")
+    monkeypatch.setattr("penhin_code.models.configured_provider", lambda: "")
+    monkeypatch.delenv("MODEL_ID", raising=False)
     try:
         assert session.model is None
         assert session.status().context_window is None
@@ -70,7 +72,7 @@ def test_status_line_allows_starting_before_runtime_authentication(monkeypatch) 
         assert "/login" in footer and "unknown" not in footer and "128k" not in footer
         for width in range(15, 40):
             small = to_plain_text(ui._composer_status(width))
-            assert ui._terminal_width(small) == width
+            assert all(ui._terminal_width(line) == width for line in small.splitlines())
             assert "…" not in small
             if width >= 21:
                 assert "/login" in small
@@ -159,7 +161,7 @@ def test_tool_call_card_uses_compact_tool_language() -> None:
     transcript.finish_tool_call(card, ok=True)
 
     rendered = "".join(text for _style, text in transcript.formatted())
-    assert rendered.splitlines() == ["  ✓ read  penhin/cli/ui.py"]
+    assert rendered.splitlines() == ["  ✓ Read  penhin/cli/ui.py"]
 
 
 def test_tool_call_card_redacts_sensitive_input_and_bounds_oversized_values() -> None:
@@ -269,7 +271,7 @@ def test_error_and_warning_use_distinct_diagnostic_cards(monkeypatch) -> None:
     ui.print_warning("using cached result")
 
     assert [(card.kind, card.name) for card in terminal.cards] == [("error", "Error"), ("warning", "Warning")]
-    headers = [(style, text) for style, text in terminal.transcript.formatted() if text.startswith("╭")]
+    headers = [(style, text) for style, text in terminal.transcript.formatted() if text == " ┃ "]
     assert [style for style, _ in headers] == ["class:error", "class:warning"]
 
 
@@ -316,6 +318,32 @@ def test_terminal_keeps_a_manual_transcript_scroll_position() -> None:
     assert terminal.output.vertical_scroll == previous - 10
 
 
+def test_stream_follows_only_while_reading_the_bottom() -> None:
+    terminal = ui.TerminalInterface(lambda _message: None)
+    stream = terminal.start_stream("Penhin")
+    stream.write("line\n" * 40)
+    window = terminal.output
+    window._scroll(window.content.create_content(60, 10), width=60, height=10)
+    bottom = window.vertical_scroll
+    window.render_info = SimpleNamespace(vertical_scroll=bottom, bottom_visible=True)
+
+    window.vertical_scroll = 4  # A drag just before the next frame.
+    stream.write("more")
+    assert window.vertical_scroll == 4
+    window.render_info = SimpleNamespace(vertical_scroll=4, bottom_visible=False)
+    stream.write(" text")
+    assert window.vertical_scroll == 4
+
+    window.vertical_scroll = bottom
+    window.render_info = SimpleNamespace(vertical_scroll=bottom, bottom_visible=True)
+    stream.write(" end")
+    assert window.vertical_scroll == ui.LATEST_SCROLL
+    window.render_info = SimpleNamespace(vertical_scroll=4, bottom_visible=False)
+    window.vertical_scroll = 4
+    terminal.add_message("user", "You", "next turn")
+    assert window.vertical_scroll == ui.LATEST_SCROLL
+
+
 def test_transcript_scrollbar_click_moves_the_viewport() -> None:
     terminal = ui.TerminalInterface(lambda _message: None)
     terminal.output.render_info = SimpleNamespace(content_height=34, window_height=10, get_height_for_line=lambda _line: 1)
@@ -324,6 +352,132 @@ def test_transcript_scrollbar_click_moves_the_viewport() -> None:
     scrollbar._mouse_handler(MouseEvent(Point(x=0, y=8), MouseEventType.MOUSE_DOWN, MouseButton.LEFT, frozenset()))
 
     assert terminal.output.vertical_scroll > 0
+
+
+def test_drag_reuses_wrapped_line_offsets_and_recomputes_on_resize():
+    terminal = ui.TerminalInterface(lambda _: None)
+    window = terminal.output
+    seen = []
+    heights = [1, 3, 2, 2, 1, 3, 4]
+
+    def measure(line):
+        seen.append(line)
+        return heights[line]
+
+    info = SimpleNamespace(content_height=len(heights), window_height=6, window_width=50,
+                           get_height_for_line=measure)
+    window.render_info = info
+    window.scrollbar.create_margin(info, width=1, height=6)
+    for event, y in [(MouseEventType.MOUSE_DOWN, 1), (MouseEventType.MOUSE_MOVE, 2)]:
+        window.scrollbar._mouse_handler(MouseEvent(Point(0, y), event, MouseButton.LEFT, frozenset()))
+    assert (window.vertical_scroll, window.vertical_scroll_2) == (1, 2)
+    assert len(seen) == len(heights)
+    info.window_width = 100
+    heights[:] = [1] * len(heights)
+    window.scrollbar.create_margin(info, width=1, height=6)
+    assert len(seen) == 2 * len(heights)
+
+
+def test_scrolling_keeps_history_layout_and_streaming_only_formats_changed_replies(monkeypatch):
+    terminal = ui.TerminalInterface(lambda _: None)
+    calls = []
+    render = ui.reply.render
+
+    def counted(content, *args):
+        calls.append(content)
+        return render(content, *args)
+
+    monkeypatch.setattr(ui.reply, "render", counted)
+    control = terminal.output.content
+    for i in range(75):
+        terminal.add_message("agent", "Penhin", f"**第 {i} 条**")
+    first = control.create_content(60, 12)
+    assert len(calls) == 75
+    for line in (40, 15, 3):
+        terminal.output.vertical_scroll = line
+        view = control.create_content(60, 12)
+        assert view.cursor_position.y == line
+        assert view.get_line(line) == first.get_line(line)
+    assert len(calls) == 75
+    stream = terminal.start_stream("Penhin")
+    stream.write("new")
+    control.create_content(60, 12)
+    stream.write(" reply")
+    control.create_content(60, 12)
+    assert calls[75:] == ["new", "new reply"]
+    control.create_content(35, 12)
+    assert len(calls) == 77 + 76
+
+
+def test_stream_reuses_measured_history_and_reflows_after_an_interleaved_message(monkeypatch):
+    terminal = ui.TerminalInterface(lambda _: None)
+    window = terminal.output
+    terminal.add_message("user", "You", "一段历史消息\n" * 50)
+    tool = terminal.add_tool_call("bash", {"command": "pwd"})
+    terminal.finish_tool_call(tool, ok=True)
+    stream = terminal.start_stream("Penhin")
+    measured = []
+
+    def draw(width):
+        measured.clear()
+        content = window.content.create_content(width, 12)
+        info = SimpleNamespace(
+            ui_content=content, content_height=content.line_count, window_width=width,
+            window_height=12, get_height_for_line=lambda i: measured.append(i) or 1,
+        )
+        window.scrollbar.create_margin(info, width=1, height=12)
+        actual = "\n".join(to_plain_text(content.get_line(i)) for i in range(content.line_count))
+        assert actual == to_plain_text(terminal.transcript.formatted(width))
+        assert window.scrollbar._offsets[-1] == content.line_count
+        return actual
+
+    stream.write("**一段")
+    draw(60)
+    assert measured[0] == 0
+    stream.write("新回复**\n第二行")
+    draw(60)
+    assert measured[0] > 50
+    draw(34)
+    assert measured[0] == 0
+    monkeypatch.setattr(ui, "get_language", lambda: "zh")
+    draw(34)
+    assert measured[0] == 0
+    terminal.add_message("system", "System", "插入消息")
+    stream.write("末尾")
+    stream.finish(tokens=12)
+    text = draw(34)
+    assert text.index("末尾") < text.index("插入消息")
+    assert "12 tok" in text
+
+
+def test_running_command_refreshes_elapsed_time_and_output_without_rerendering_history(monkeypatch):
+    now = 10.0
+    monkeypatch.setattr(ui, "monotonic", lambda: now)
+    terminal = ui.TerminalInterface(lambda _: None)
+    terminal.add_message("user", "You", "run tests")
+    tool = terminal.add_tool_call("bash", {"command": "python -m pytest"})
+    control = terminal.output.content
+    panels = []
+    render = control.render
+
+    def counted(*args, **kwargs):
+        panels.append(1)
+        return render(*args, **kwargs)
+
+    def draw():
+        view = control.create_content(90, 12)
+        return "\n".join(to_plain_text(view.get_line(i)) for i in range(view.line_count))
+
+    monkeypatch.setattr(control, "render", counted)
+    assert "0.0s" in draw()
+    now += 1.5
+    assert "1.5s" in draw()
+    terminal.transcript.append_tool_output(tool, "test output")
+    assert "test output" in draw()
+    assert len(panels) == 1
+    terminal.finish_tool_call(tool, ok=True)
+    now += 5
+    assert "1.5s" in draw() and len(panels) == 2
 
 
 def test_transcript_scrollbar_forwards_wheel_events() -> None:
@@ -420,7 +574,10 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
 
     async def exercise(pipe):
         submitted, permissions = [], []
-        terminal = ui.TerminalInterface(submitted.append, LocalCommandCompleter(CommandRouter()), lambda: permissions.append("cycle"))
+        terminal = ui.TerminalInterface(
+            submitted.append, LocalCommandCompleter(CommandRouter()), lambda: permissions.append("cycle"),
+            cycle_mode=lambda: pytest.fail("Ctrl+T must not switch modes during completion"),
+        )
         buffer = terminal.composer.buffer
         task = asyncio.create_task(terminal.app.run_async(set_exception_handler=False))
 
@@ -447,7 +604,7 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
             lines = screen_text().splitlines()
             composer_row = next(i for i, line in enumerate(lines) if "❯" in line)
             menu_row = next(i for i, line in enumerate(lines) if labels[0] in line)
-            status_row = next(i for i, line in enumerate(lines) if line.startswith("  Solo"))
+            status_row = next(i for i, line in enumerate(lines) if line.lstrip().startswith(("Solo", "Mode: Solo")))
             assert composer_row < menu_row < status_row
             assert "Complete (Tab)" in lines[status_row + 1]
             assert "Shift+Tab" not in lines[status_row]
@@ -487,7 +644,7 @@ def test_slash_menu_renders_and_handles_keyboard_without_submitting_or_changing_
             await until(lambda: buffer.complete_state.complete_index == 2)
             pipe.send_text("\x1b[A")
             await until(lambda: buffer.complete_state.complete_index == 1)
-            pipe.send_text("\x1b[B\x1b[Z")
+            pipe.send_text("\x14\x1b[B\x1b[Z")
             await until(lambda: buffer.complete_state.complete_index == 1)
             pipe.send_text("\x1b[B" * (len(candidates) - 2))
             await until(lambda: buffer.complete_state.complete_index == len(candidates) - 1)

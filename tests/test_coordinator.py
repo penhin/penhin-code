@@ -73,12 +73,31 @@ def test_mode_system_cards_show_only_successful_transitions(open_project, monkey
     router.dispatch("/mode invalid", session)
 
     assert [(card.kind, card.content) for card in transcript.cards[:-1]] == [
-        ("system", "Solo -> Coordinator"),
-        ("system", "Coordinator -> Solo"),
-        ("system", "Solo"),
+        ("mode", "Mode Changed: Solo -> Coordinator"),
+        ("mode", "Mode Changed: Coordinator -> Solo"),
+        ("mode", "Mode: Solo"),
     ]
     assert transcript.cards[-1].kind == "error"
     assert session.mode == "solo"
+
+
+def test_mode_cards_distinguish_a_change_from_reselection_or_failure(open_project, monkeypatch):
+    session = open_project()
+    router = CommandRouter()
+    terminal = ui.TerminalInterface(lambda _: None)
+    monkeypatch.setattr(ui, "active_terminal", terminal)
+    monkeypatch.setattr(ui, "get_language", lambda: "zh")
+    try:
+        router.dispatch("/mode coordinator", session)
+        router.dispatch("/mode coordinator", session)
+        router.dispatch("/mode invalid", session)
+        assert [card.content for card in terminal.cards[:-1]] == [
+            "工作模式已切换：Solo -> Coordinator", "工作模式：Coordinator",
+        ]
+        assert terminal.cards[-1].kind == "error"
+        assert terminal.transcript.render().count("◇ 工作模式") == 2
+    finally:
+        terminal.close()
 
 
 def test_coordinator_delegates_in_parallel_and_remains_responsive(open_project, monkeypatch):

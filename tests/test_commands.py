@@ -91,7 +91,7 @@ def test_handle_permission_command_shows_current_mode() -> None:
         assert router.CommandRouter().dispatch("/settings permission") is True
 
     assert prompt_select.call_args.args[0] == "Choose permission mode"
-    mocked_print_info.assert_called_once_with("Tool permissions: Auto-review")
+    mocked_print_info.assert_called_once_with("Permissions: Auto-review", kind="permissions")
 
 
 def test_handle_permission_command_updates_config_and_context() -> None:
@@ -104,7 +104,7 @@ def test_handle_permission_command_updates_config_and_context() -> None:
         assert router.CommandRouter().dispatch("/settings permission full-access", context) is True
 
     mocked_set_permission_mode.assert_called_once_with("full-access")
-    mocked_print_info.assert_called_once_with("Tool permissions: Full access")
+    mocked_print_info.assert_called_once_with("Permissions Changed: Approval -> Full access", kind="permissions")
     assert context.permission_mode == "full-access"
     assert not context.approval.approved
 
@@ -139,7 +139,9 @@ def test_handle_model_command_updates_config_and_runtime() -> None:
         assert router.CommandRouter().dispatch("/model claude-test", context) is True
 
     switch.assert_called_once_with("anthropic", "claude-test", thinking_level=None)
-    mocked_print_info.assert_called_once_with("Model: Anthropic · claude-test")
+    mocked_print_info.assert_called_once_with(
+        "Model Changed: Not configured -> anthropic/claude-test", kind="model",
+    )
 
 
 def test_handle_model_command_switches_provider_with_pi_style_reference() -> None:
@@ -151,7 +153,9 @@ def test_handle_model_command_switches_provider_with_pi_style_reference() -> Non
         assert router.CommandRouter().dispatch("/model deepseek/deepseek-v4-pro:max", context) is True
 
     apply_selection.assert_called_once_with("deepseek", "deepseek-v4-pro", "max", context=context)
-    print_info.assert_called_once_with("Model: DeepSeek · deepseek-v4-pro · Reasoning max")
+    print_info.assert_called_once_with(
+        "Model Changed: Not configured -> deepseek/v4-pro (max)", kind="model",
+    )
 
 
 def test_login_refuses_to_collect_credentials_without_storage_consent() -> None:

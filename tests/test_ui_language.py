@@ -37,12 +37,12 @@ def runtime_status(monkeypatch):
 @pytest.mark.parametrize("width", [40, 56, 100])
 def test_english_footer_and_chinese_inline_choices_fit_display_columns(width, language, runtime_status):
     language[0] = "zh"
-    line, details = to_plain_text(ui._composer_status(width)).splitlines()
-    assert "Default" in line
+    primary, secondary = to_plain_text(ui._composer_status(width)).splitlines()
+    assert secondary.startswith("  Approval" if width == 40 else "  Permissions: Approval")
+    assert "0.0k/200k (0.0%)" in secondary
     assert ui.permission_label("default") == "默认权限"
-    assert "Default (Shift+Tab)" in line or "Permissions (Shift+Tab)" in details
-    assert "0.0k / 200k" in details
-    assert ui._terminal_width(line) == ui._terminal_width(details) == width
+    assert "Context" not in secondary
+    assert ui._terminal_width(primary) == ui._terminal_width(secondary) == width
 
     terminal = ui.TerminalInterface(lambda _message: None)
     terminal._selection = ui.SelectionSurface(
@@ -65,8 +65,8 @@ def test_coordinator_preserves_a_short_model_name_at_40_columns(language, runtim
         mode="coordinator", model=runtime_status.model,
     ))
     line, details = to_plain_text(ui._composer_status(40)).splitlines()
-    assert line.split() == ["Coordinator", "(3)", "Auto-review", "gpt-5.5"]
-    assert "Permissions (Shift+Tab)" in details
+    assert line.startswith("  Coordinator") and line.rstrip().endswith("openai/gpt-5.5")
+    assert "Auto-review" in details
     assert ui._terminal_width(line) == ui._terminal_width(details) == 40
 
 
@@ -77,7 +77,7 @@ def test_login_recording_and_unavailable_hints_stay_english(language, monkeypatc
     monkeypatch.setattr(ui, "status_context", context)
     terminal = ui.TerminalInterface(lambda _: None)
     try:
-        assert to_plain_text(terminal._bottom_toolbar()).rstrip().endswith("/login to start")
+        assert to_plain_text(terminal._bottom_toolbar()).splitlines()[0].rstrip().endswith("/login to start")
         terminal._recording_stop = ui.Event()
         terminal._recording_seconds = 30
         lines = to_plain_text(terminal._bottom_toolbar()).splitlines()
@@ -101,15 +101,15 @@ def test_footer_shows_known_usage_and_keys_for_the_current_input(monkeypatch):
         def details():
             return to_plain_text(terminal._bottom_toolbar()).splitlines()[-1].strip()
 
-        assert details().endswith("Context 1.2k")
+        assert details().endswith("1.2k · Token limit unknown")
         assert "%" not in details()
         terminal._waiting = "Waiting"
-        assert details().startswith("Cancel (Esc)") and "Shift+Tab" not in to_plain_text(terminal._bottom_toolbar())
+        assert details().endswith("Cancel (Esc)") and "Shift+Tab" not in to_plain_text(terminal._bottom_toolbar())
         terminal._waiting = None
         terminal._input_request = ui.Queue()
-        assert details().startswith("Confirm (Enter)  Back (Esc)")
+        assert details().endswith("Confirm (Enter)  Back (Esc)")
         terminal._input_request = None
-        assert details().startswith("Steps (Ctrl+O)")
+        assert details().startswith("Permissions: Approval (Shift+Tab)")
         terminal._quiet_input = True
         assert not terminal._bottom_toolbar()
     finally:
@@ -133,7 +133,8 @@ def test_localized_card_names_keep_role_styles(language, monkeypatch):
     language[0] = "en"
     rendered = terminal.transcript.render()
     assert rendered.startswith("  You  请求")
-    assert all(f"╴ {name} ╶" in rendered for name in ("System", "Error", "Warning"))
+    assert "◇ 信息" in rendered and "╴ System ╶" not in rendered
+    assert "┃ Error  错误内容" in rendered and "┃ Warning  警告内容" in rendered
 
 
 @pytest.mark.parametrize("locale,label", [("zh", "你"), ("en", "You")])
@@ -169,13 +170,14 @@ def test_existing_terminal_renders_language_changes_and_chinese_borders(columns,
         task = asyncio.create_task(terminal.app.run_async(set_exception_handler=False))
         try:
             await until(lambda: any("ask or /command" in line for line in screen_lines(terminal)))
-            english_footer = screen_lines(terminal)[-2:]
+            footer = screen_lines(terminal)[-2:]
+            assert footer[-1].startswith("  Approval" if columns == 40 else "  Permissions: Approval")
             language[0] = "zh"
             ui.print_info("中文消息和 e\u0301 组合字符 " * 8)
             terminal.app.invalidate()
             await until(lambda: any("提问或输入 /命令" in line for line in screen_lines(terminal)))
             lines = screen_lines(terminal)
-            assert lines[-2:] == english_footer
+            assert lines[-2:] == footer
             assert any("╴ 系统 ╶" in line for line in lines)
             assert all(ui._terminal_width(line) <= columns for line in lines)
             transcript = lines[:terminal.output.render_info.window_height]
@@ -184,8 +186,7 @@ def test_existing_terminal_renders_language_changes_and_chinese_borders(columns,
             language[0] = "en"
             terminal.app.invalidate()
             await until(lambda: any("ask or /command" in line for line in screen_lines(terminal)))
-            assert "Default" in screen_lines(terminal)[-2]
-            assert "(Shift+Tab)" in "".join(screen_lines(terminal)[-2:])
+            assert screen_lines(terminal)[-2:] == footer
             assert any("╴ System ╶" in line for line in screen_lines(terminal))
         finally:
             terminal.app.exit()
@@ -266,25 +267,24 @@ def test_busy_coordinator_keeps_both_status_rows_below_the_input_after_resize(
                 top, draft, bottom, footer, details = screen_lines(terminal)[-5:]
                 assert top == "╭" + "─" * (width - 2) + "╮"
                 assert draft.startswith("│ ❯ 未发送") and bottom == "╰" + "─" * (width - 2) + "╯"
-                assert f"({project.active_count})" in footer
-                if width >= 40:
-                    assert "Coordinator" in footer
+                assert f"({project.active_count})" in footer or f"{project.active_count} active" in footer
+                assert "Coordinator" in footer
                 if long_labels:
-                    assert "Full access" in footer
+                    assert "Full access" in details
                     if width >= 56:
                         assert "中文模型" in footer and "…" in footer
                 else:
-                    assert "Auto-review" in footer
-                    if width >= 80:
-                        assert "deepseek/v4-flash" in footer
+                    assert "Auto-review" in details
+                    if width >= 40:
+                        assert footer.rstrip().endswith("deepseek/v4-flash")
                 assert "200k" in details
                 assert all(row.count("(") == row.count(")") for row in (footer, details))
-                if width >= 39:
-                    assert (footer + details).count("(Shift+Tab)") == 1
+                assert ("(Ctrl+T)" in footer) == (width >= 64)
+                assert ("(Shift+Tab)" in details) == (width >= 64)
                 if width >= 80:
-                    assert "Context 7.7%  15.4k / 200k" in details
-                    assert ("Full access" if long_labels else "Auto-review") + " (Shift+Tab)" in footer
-                    assert "Steps (Ctrl+O)" in details and "Cancel (Esc)" in details
+                    assert details.rstrip().endswith("15.4k/200k (7.7%)")
+                    assert footer.startswith("  Mode: Coordinator (Ctrl+T)")
+                    assert details.startswith("  Permissions: ")
                 assert all(ui._terminal_width(line) == width for line in (top, draft, bottom, footer, details))
         finally:
             terminal.app.exit()

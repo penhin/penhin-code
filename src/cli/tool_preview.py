@@ -1,4 +1,6 @@
-"""Bounded, plain-text previews of untrusted Tool Invocation input."""
+"""Bounded, plain-text previews of tool inputs and execution results."""
+
+from dataclasses import dataclass
 
 from penhin import redact_text
 from penhin.auth.secrets import sensitive_name
@@ -17,6 +19,52 @@ def terminal_text(text: str, *, multiline: bool = True) -> str:
         character if character.isprintable() or (multiline and character == "\n") else " "
         for character in text
     )
+
+
+@dataclass(frozen=True)
+class ToolOutcome:
+    """Keep only the result fields needed for a transcript, never file bodies."""
+
+    read_path: str = ""
+    edit_paths: tuple[str, ...] = ()
+    line_counts: tuple[int, int] | None = None
+    exit_code: int | None = None
+    reason: str = ""
+    error: str = ""
+    hint: str = ""
+    logs: tuple[tuple[str, str, bool], ...] = ()
+
+    @classmethod
+    def from_result(cls, name, ok, detail):
+        if type(detail) is not dict:
+            return cls()
+        data = detail["data"] if type(detail.get("data")) is dict else {}
+        meta = detail["meta"] if type(detail.get("meta")) is dict else {}
+
+        def plain(text):
+            return terminal_text(redact_text(text))[:MAX_TOOL_CARD_CHARS] if type(text) is str else ""
+
+        if ok and name == "read" and data.get("snapshot_id"):
+            return cls(read_path=plain(data.get("path")))
+        if ok and name == "edit":
+            changes = data.get("change_set") or [data]
+            paths = tuple(plain(item["path"]) for item in changes if type(item) is dict and "path" in item)
+            counts = meta.get("lines_added"), meta.get("lines_removed")
+            return cls(edit_paths=paths, line_counts=counts if all(type(n) is int and n >= 0 for n in counts) else None)
+        logs = []
+        if name == "bash":
+            for channel in ("stdout", "stderr"):
+                log = data.get(channel + "_output")
+                if type(log) is dict and log.get("bytes") and type(log.get("output")) is str:
+                    logs.append((channel, log["output"], bool(log.get("storage_truncated"))))
+        code = data.get("returncode")
+        return cls(
+            exit_code=code if type(code) is int else None,
+            reason=plain(meta.get("code")),
+            error=plain(detail.get("error")) if not ok else "",
+            hint=plain(meta.get("next_step")) if not ok else "",
+            logs=tuple(logs),
+        )
 
 
 def tool_preview(value: object, *, name: str = "") -> str:

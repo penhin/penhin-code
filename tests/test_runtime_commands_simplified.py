@@ -40,7 +40,7 @@ def selection(tmp_path, monkeypatch):
         status=lambda provider: {"configured": True, "type": "api_key", "source": "test"},
     ))
     messages, errors = [], []
-    monkeypatch.setattr(ui, "print_info", messages.append)
+    monkeypatch.setattr(ui, "print_info", lambda message, **_: messages.append(message))
     monkeypatch.setattr(ui, "print_error", errors.append)
     session = Session(CoreSession(), runtime=manager)
     yield SimpleNamespace(
