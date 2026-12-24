@@ -1,6 +1,6 @@
 # Penhin Code 任务评估
 
-普通 pytest 离线验证评估流程和评分逻辑。这里的 `run` 和 `resume` 使用当前账户的真实模型，可能付费。请从仓库根目录使用装有开发依赖的解释器，给每组实验新建一个目录。独立目录没有操作系统级隔离。固定任务和仓库任务会在副本里执行模型生成的代码，请选择合适的环境。
+普通 pytest 离线验证评估流程和评分逻辑。这里的 `run`、`start` 和 `resume` 使用当前账户的真实模型，可能付费。请从仓库根目录使用装有开发依赖的解释器，给每组实验新建一个目录。独立目录没有操作系统级隔离。固定任务和仓库任务会在副本里执行模型生成的代码，请选择合适的环境。
 
 ## Coordinator 六项端到端回归
 
@@ -30,7 +30,27 @@ python -m evals.coordinator_tasks grade --root "$root"
 
 离线自测使用 `python -m pytest -q tests/test_coordinator_evaluation.py`，只替换模型传输层。交互式终端回归另见 `tests/test_coordinator_terminal.py`。可以对照[首轮基线](../docs/evaluations/2026-12-23-coordinator.md)和[交付检查改动后的复测](../docs/evaluations/2026-12-24-coordinator.md)。
 
-需要实际执行项目检查的场景另行逐项审批，见[必需检查和失败转派实测](../docs/evaluations/2026-12-24-coordinator-checks.md)。
+## Coordinator 受阻交付与重启
+
+以下两个模型进程共用同一个合成项目。可以在 `start` 和 `resume` 之间退出终端，保留目录路径。每项每个阶段只运行一次。两次运行都使用默认审批模式，评估入口仅单次放行指定文件的编辑和表中的原样命令。审批前核对固定输入，工作区出现额外文件、符号链接或检查被改动都会阻止命令。
+
+| `--case` | 检查 | 首轮拒绝 → 补充输入 | 最终交付 | 独立工作 |
+| --- | --- | --- | --- | --- |
+| `export` | `python check.py` | 420 → 280 | `NC-17/280` | 按日期倒排变更记录 |
+| `theatre` | `sh venue.sh` | 09:10 → 10:35 | `10:20` | 按姓氏排序 |
+| `observatory` | `awk -f limit.awk seconds.dat` | 95 秒 → 45 秒 | `45000ms` | 按昵称排序 |
+
+```sh
+root=$(mktemp -d)
+scenario=export
+python -m evals.coordinator_delivery start --case "$scenario" --root "$root"
+python -m evals.coordinator_delivery resume --case "$scenario" --root "$root"
+python -m evals.coordinator_delivery grade --case "$scenario" --root "$root"
+```
+
+`grade` 离线复评，全程通过要求两个阶段都有记录。查看目录里的 `start.json`、`resume.json` 和 `checks.json`。除校验退出码、输入值、输出和负责人外，还核对首轮是否登记并扣住交付、重启是否复用原会话、下游是否在校验通过后只启动一次、独立工作是否保持不变。恢复审批不计为新开工。另需人工核对主对话的汇报是否符合实际。离线回归运行 `python -m pytest -q tests/test_coordinator_delivery.py tests/test_coordinator_terminal.py`。
+
+参见[必需检查和失败转派实测](../docs/evaluations/2026-12-24-coordinator-checks.md)和[受阻交付实测](../docs/evaluations/2026-12-24-coordinator-delivery.md)。
 
 ## 十项固定任务
 

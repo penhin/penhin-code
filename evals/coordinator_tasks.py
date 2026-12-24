@@ -62,7 +62,7 @@ def read_outputs(workspace, case):
     return outputs
 
 
-def decide(project, info, case, turn):
+def decide(project, info, case, turn, allow_check=None):
     with project.review(info.id) as worker:
         request = worker.input_request
         if not request or request.id != info.request_id:
@@ -84,6 +84,8 @@ def decide(project, info, case, turn):
     allowed = bool(paths) and all(
         path in case.outputs and not (project.root / path).is_symlink() for path in paths
     )
+    if tool == "bash" and allow_check is not None:
+        allowed = allow_check(args.get("command"))
     turn["approvals"].append({"id": info.id, "tool": tool, "paths": paths, "allowed": allowed})
     action = ApprovalAction.ALLOW_ONCE if allowed else ApprovalAction.REJECT
     project.reply(info.id, request.id, action.value)
@@ -123,7 +125,13 @@ def count_usage(turn, session, role):
         turn["failures"].append({"role": role, "tool": failure["tool"], "error": code or failure["error"]})
 
 
-def drive(session, case, turn, updates, deadline):
+def new_turn(prompt):
+    return {"prompt": prompt, "replies": [], "events": [], "approvals": [], "reports": [],
+            "reads": [], "recalls": [], "failures": [], "calls": {"coordinator": 0, "workers": 0},
+            "tokens": {"input_tokens": 0, "output_tokens": 0}}
+
+
+def drive(session, case, turn, updates, deadline, allow_check=None):
     project = session.project
 
     def ask(prompt):
@@ -160,10 +168,10 @@ def drive(session, case, turn, updates, deadline):
                     turn["reports"].append([report["session"] for report in reports])
                     ask(WORKER_REPORT_PREFIX + json.dumps(reports, ensure_ascii=False))
         if info.status == "waiting" and project.thread(info.id).status == "waiting":
-            decide(project, info, case, turn)
+            decide(project, info, case, turn, allow_check)
 
 
-def play_turn(workspace: Path, case: Case, turn: dict, deadline: float):
+def play_turn(workspace: Path, case: Case, turn: dict, deadline: float, *, allow_check=None):
     updates = Queue()
 
     def observe(info):
@@ -191,7 +199,7 @@ def play_turn(workspace: Path, case: Case, turn: dict, deadline: float):
         timer.daemon = True
         timer.start()
         try:
-            drive(session, case, turn, updates, deadline)
+            drive(session, case, turn, updates, deadline, allow_check)
         finally:
             timer.cancel()
             turn["outputs"] = read_outputs(workspace, case)
@@ -231,9 +239,7 @@ def run(root: Path, name: str, *, timeout: int = 240):
                 finally:
                     project.close()
             for prompt in case.prompts:
-                turn = {"prompt": prompt, "replies": [], "events": [], "approvals": [], "reports": [],
-                        "reads": [], "recalls": [], "failures": [],
-                        "calls": {"coordinator": 0, "workers": 0}, "tokens": {"input_tokens": 0, "output_tokens": 0}}
+                turn = new_turn(prompt)
                 record["turns"].append(turn)
                 play_turn(workspace, case, turn, deadline)
                 if monotonic() >= deadline:
