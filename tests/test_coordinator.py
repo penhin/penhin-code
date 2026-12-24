@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 from queue import Queue
 from random import Random
 from threading import Barrier, Event, Semaphore
@@ -706,7 +708,7 @@ def test_plan_requires_a_failed_edit_to_be_resolved_on_its_own_target(
     session.run("Change pricing then review")
     project = session.project
     waiting = finished.get(timeout=5)
-    assert waiting.status == "waiting"
+    assert waiting.status == "waiting", waiting
     rejected = json.loads(worker.requests[1].messages[-1]["content"][0]["content"])
     assert rejected["error"] == "invalid_edit"
     assert rejected["value"]["meta"]["origin"] == "edit_preflight"
@@ -764,6 +766,164 @@ def test_worker_report_cannot_pause_the_queue_or_retry_a_declined_assignment(ope
     assert {done.get(timeout=5).summary, done.get(timeout=5).summary} == {"Use defaults", "Ready"}
 
 
+def test_worktree_requires_a_git_root_and_an_explicit_output_before_dispatch(open_project):
+    provider = Provider(
+        call("delegate", {"task": "Try", "worktree": True}, "no-files"),
+        call("delegate", {"task": "Try", "worktree": True, "required_edits": ["file"]}, "no-repo"),
+        text("Cannot isolate"),
+    )
+    session = open_project(provider=provider)
+    session.switch_mode("coordinator")
+    session.run("Use separate worktrees")
+    assert all(request.messages[-1]["content"][0]["is_error"] for request in provider.requests[1:])
+    assert not [t for t in session.project.sessions() if t.managed]
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_worktree_publishes_declared_files_only_after_verification_and_detects_conflicts(
+    open_project, tmp_path, monkeypatch, conflict,
+):
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=tmp_path, check=True, text=True, capture_output=True).stdout
+
+    git("init", "-q")
+    target = tmp_path / "value.txt"
+    target.write_text("base")
+    (tmp_path / "verify.py").write_text("from pathlib import Path\nassert Path('value.txt').read_text() == 'draft2'")
+    git("add", "value.txt", "verify.py")
+    git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "base")
+    target.write_text("draft1")
+    (tmp_path / "personal.txt").write_text("unrelated")
+    done = Queue()
+    worker = Provider(
+        call("edit", {"path": "value.txt", "old": "draft1", "new": "draft2"}, "write"),
+        call("run_required_check", {}, "verify"), text("Ready"),
+    )
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    command = ("python" if os.name == "nt" else "python3") + " verify.py"
+    primary = Provider(call("delegate", {"task": "Update", "worktree": True,
+                                         "required_edits": ["value.txt"], "required_check": command}), text("Started"))
+    session = open_project(provider=primary, notify=done.put)
+    session.switch_mode("coordinator")
+    session.run("Verify this change in a worktree")
+    assert not primary.requests[-1].messages[-1]["content"][0]["is_error"]
+    waiting = done.get(timeout=8)
+    assert waiting.status == "waiting", waiting
+    session.project.reply(waiting.id, waiting.request_id, "permission.allow_once")
+    checking = done.get(timeout=8)
+    assert checking.status == "waiting", checking
+    assert target.read_text() == "draft1" and git("worktree", "list").count("detached") == 1
+    session.close()
+    if conflict:
+        target.write_text("outside")
+    reopened = open_project(provider=Provider(), notify=done.put)
+    reopened.project.reply(checking.id, checking.request_id, "permission.allow_once")
+    result = done.get(timeout=8)
+    assert result.evidence["commands"] == 1 and result.evidence["nonzero_exits"] == 0
+    if conflict:
+        assert result.status == "failed" and "conflict" in result.summary.lower()
+        assert target.read_text() == "outside" and "detached" in git("worktree", "list")
+    else:
+        assert result.delivery == "delivered", result
+        assert target.read_text() == "draft2" and "detached" not in git("worktree", "list")
+    assert (tmp_path / "personal.txt").read_text() == "unrelated"
+    assert git("diff", "--cached") == ""
+
+
+def test_private_reader_is_read_only_and_only_reports_reach_the_team(open_project, tmp_path, monkeypatch):
+    (tmp_path / "incident.log").write_text("private123")
+    (tmp_path / "public.txt").write_text("public123")
+    done = Queue()
+    reader = Provider(call("read", {"path": "incident.log"}, "readraw"), *delivered("One incident"))
+    writer = Provider(call("read", {"path": ".", "query": "123"}, "scan"),
+                      call("read", {"path": ".", "pattern": "*"}, "ls"),
+                      call("read", {"path": "./incident.log"}, "bypass"), text("Received"))
+    workers = iter([reader, writer])
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(next(workers), model, provider_id=provider)
+    ))
+    primary = Provider(
+        call("read", {"path": "incident.log"}, "premature"),
+        call("delegate_plan", {"tasks": [
+            {"title": "Analyst", "task": "Diagnose", "read_only": True, "private_inputs": ["incident.log"]},
+            {"title": "Writer", "task": "Use the report", "depends_on": ["Analyst"]},
+        ]}, "assign"), text("Started"),
+        call("read", {"path": ".", "query": "123"}, "scan"), text("Finished"),
+    )
+    session = open_project(provider=primary, notify=done.put)
+    session.switch_mode("coordinator")
+    session.set_permission_mode("full-access", persist=False)
+    assert CommandRouter().dispatch("/access --reserve incident.log", session)
+    session.run("Only the analyst can read the log")
+    assert primary.requests[1].messages[-1]["content"][0]["is_error"]
+    assert {done.get(timeout=5).status, done.get(timeout=5).status} == {"complete"}
+    session.run("Check")
+    assert "private123" in str(reader.requests[-1].messages)
+    assert not {"edit", "bash"} & {t["name"] for t in reader.requests[0].tools}
+    assert "bash" not in {t["name"] for t in writer.requests[0].tools}
+    assert writer.requests[-1].messages[-1]["content"][0]["is_error"]
+    assert "One incident" in str(writer.requests[0].messages)
+    for request in [primary.requests[-1], writer.requests[-1]]:
+        assert "private123" not in str(request.messages) and "public123" in str(request.messages)
+    assert "incident.log" not in writer.requests[2].messages[-1]["content"][0]["content"]
+    assert session.project.settings.private_inputs
+    CommandRouter().dispatch("/access --release incident.log", session)
+    assert not session.project.settings.private_inputs
+
+
+def test_same_file_workers_are_serialized_and_other_terminals_cannot_edit_the_reserved_file(
+    open_project, tmp_path, monkeypatch,
+):
+    from penhin_code.tools.files import run_edit
+    from penhin_code.tools.workspace import using_workspace
+
+    done = Queue()
+    target = tmp_path / "guide"
+    target.write_text("base")
+    worker = Provider(
+        call("edit", {"path": "guide", "old": "base", "new": "first"}, "write1"),
+        *delivered("Wrote first"),
+        call("edit", {"path": "guide", "old": "first", "new": "second"}, "write2"),
+        text("Done"),
+    )
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_plan", {"tasks": [
+        {"title": "First", "task": "Write first", "required_edits": ["guide"]},
+        {"title": "Second", "task": "Revise", "required_edits": ["./guide"]},
+    ]}), text("Started"))
+    session = open_project(provider=primary, notify=done.put)
+    session.switch_mode("coordinator")
+    session.run("Edit the guide in two steps")
+    first = done.get(timeout=5)
+    second = next(i for i in session.project.sessions() if i.name == "Second")
+    assert second.blocked_by == ("First",)
+    with using_workspace(Workspace(tmp_path)):
+        assert not run_edit("guide", "base", "intruder").ok
+    probe = subprocess.run([sys.executable, "-c", """
+import sys
+from pathlib import Path
+from penhin_code.tools.workspace import Workspace, using_workspace
+from penhin_code.tools.files import run_edit
+
+with using_workspace(Workspace(Path(sys.argv[1]))):
+    print(run_edit('guide', 'base', 'another process').error)
+""", str(tmp_path)], capture_output=True, text=True, check=True, timeout=12)
+    assert "Another task owns" in probe.stdout and target.read_text() == "base"
+    session.project.reply(first.id, first.request_id, "permission.allow_once")
+    assert done.get(timeout=5).delivery == "delivered"
+    request = done.get(timeout=5)
+    assert request.id == second.id
+    session.project.reply(second.id, request.request_id, "permission.allow_once")
+    assert done.get(timeout=5).delivery == "delivered"
+    assert target.read_text() == "second"
+    with using_workspace(Workspace(tmp_path)):
+        assert run_edit("guide", "second", "free").ok
+
+
 def test_shared_workspace_changes_cannot_fulfil_a_workers_promised_edit(open_project, monkeypatch, tmp_path):
     done = Queue()
     started, written = Event(), Event()
@@ -781,6 +941,12 @@ def test_shared_workspace_changes_cannot_fulfil_a_workers_promised_edit(open_pro
         if prompt == "Correct":
             return call("edit", {"path": relative, "old": "bonjour", "new": "salut"}, "correction")
         if isinstance(prompt, list):
+            if prompt[0]["is_error"]:
+                # The peer cannot claim the owner's target. An outside writer can still change it.
+                assert "Another task owns" in prompt[0]["content"]
+                assert not (tmp_path / relative).exists()
+                (tmp_path / relative).parent.mkdir(exist_ok=True)
+                (tmp_path / relative).write_text("bonjour")
             written.set()
             if prompt[0]["tool_use_id"] == "correction":
                 return submission("Corrected")
@@ -799,13 +965,12 @@ def test_shared_workspace_changes_cannot_fulfil_a_workers_promised_edit(open_pro
     session.run("Prepare the catalog")
     assert not primary.requests[-1].messages[-1]["content"][0]["is_error"]
     project = session.project
-    waiting = done.get(timeout=5)
-    project.reply(waiting.id, waiting.request_id, "permission.allow_once")
     replies = {item.name: item for item in (done.get(timeout=5), done.get(timeout=5))}
     failed = replies["Language"]
     assert failed.status == "failed" and failed.evidence["changed_files"] == 1
     assert failed.evidence["edited_files"] == 0
-    assert replies["Catalog"].evidence["edited_files"] == 1
+    assert replies["Catalog"].evidence["edited_files"] == 0
+    assert replies["Catalog"].evidence["tool_failures"] == 1
     assert next(t for t in project.sessions() if t.name == "QA").status == "blocked"
     project.delegate("Correct", session_id=failed.id)
     waiting = done.get(timeout=5)
@@ -1151,6 +1316,64 @@ def test_explicit_project_topics_focus_the_index_without_removing_discovery(open
     result = json.loads(primary.requests[-1].messages[-1]["content"][0]["content"])
     assert set(result["value"]["topics"]) == {"CI", "UI theme", "字体大小", "Legal review"}
     assert "Private detail" not in str(result)
+
+
+def test_only_matching_memory_and_file_repeats_are_shortened_in_the_model_view(open_project, tmp_path):
+    from evals.coordinator_tasks import collect_reads, new_turn
+
+    state = tmp_path / "config"
+    state.write_text("payload-12345" * 100)
+    model = Provider(call("recall_project", {"topic": "Delivery"}, "first"),
+                     call("recall_project", {"topic": "Delivery"}, "again"),
+                     call("read", {"path": "config"}, "initial"),
+                     call("read", {"path": "config"}, "repeat"), text("Done"),
+                     call("read", {"path": "config"}, "new"),
+                     call("recall_project", {"topic": "Delivery"}, "change"), text("New decision"))
+    session = open_project(provider=model)
+    session.switch_mode("coordinator")
+    session.project.state.remember("Release only on Fridays", topic="Delivery")
+    session.run("Check Delivery")
+    view = str(model.requests[-1].messages)
+    assert view.count("Release only on Fridays") == 1 and view.count("payload-12345") == 100
+    assert str(session.messages).count("Release only on Fridays") == 2
+    state.write_text("updated")
+    session.project.state.remember("Release on Mondays", topic="Delivery")
+    session.run("Check Delivery again")
+    view = str(model.requests[-1].messages)
+    assert "updated" in view and "Release on Mondays" in view and "Fridays" not in view
+    turn = new_turn("Check Delivery")
+    collect_reads(turn, session.core.id, session.messages, tmp_path)
+    records = turn["recall_details"]
+    assert len(records) == 3 and all(r["id"] == session.core.id and r["tokens"] for r in records)
+    assert records[0]["version"] == records[1]["version"] != records[2]["version"]
+    first, second, updated = turn["reads"]
+    assert first["version"] == second["version"] != updated["version"]
+    assert first["tokens"] > updated["tokens"] > 0
+
+
+def test_delegated_memory_is_selected_by_topic_and_refreshed_without_a_second_lookup(open_project, monkeypatch):
+    done = Queue()
+    primary = Provider(call("recall_project", {"topic": "Format"}, "lookup"),
+                       call("delegate", {"task": "Export", "memory_topics": ["Format"]}, "delegate"), text("Started"))
+    session = open_project(provider=primary, notify=done.put)
+    session.switch_mode("coordinator")
+    session.project.state.remember("Use ISO-8601", topic="Format")
+    session.project.state.remember("Private unrelated detail", topic="Desktop")
+
+    def revise(request):
+        assert "Use ISO-8601" in str(request.messages)
+        session.project.state.remember("Use Unix timestamps", topic="Format")
+        return call("read", {"path": "."}, "inspect")
+
+    worker = Provider(revise, text("Done"))
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    session.run("Export in our Format")
+    assert not primary.requests[-1].messages[-1]["content"][0]["is_error"]
+    assert done.get(timeout=5).status == "complete"
+    current = str(worker.requests[-1].messages)
+    assert "Use Unix timestamps" in current and "ISO-8601" not in current and "unrelated detail" not in current
 
 
 def test_project_decisions_are_indexed_and_loaded_on_demand_by_workers(open_project, monkeypatch):
@@ -1686,8 +1909,8 @@ def test_file_delivery_only_offers_the_agreed_check_and_keeps_tool_approval(open
     command = "echo verified"
     worker = Provider(
         call("edit", {"creates": [{"path": "source", "content": "ready"}]}, "write"),
-        call("bash", {"command": command + "; echo ok"}, "masked"),
-        call("bash", {"command": command}, "verify"),
+        call("run_required_check", {"command": command + "; echo ok"}, "masked"),
+        call("run_required_check", {}, "verify"),
         text("It passed"),
         submission("Verified source"), text("Done"),
         call("edit", {"creates": [{"path": "manifest", "content": "early"},
@@ -1714,6 +1937,8 @@ def test_file_delivery_only_offers_the_agreed_check_and_keeps_tool_approval(open
         project.reply(info.id, info.request_id, "permission.allow_once")
 
     approve("Change")
+    available = {item["name"] for item in worker.requests[0].tools}
+    assert "run_required_check" in available and "bash" not in available
     waiting = done.get(timeout=5)
     with project.review(waiting.id) as owner:
         assert owner.snapshot()["waiting"]["payload"]["arguments"]["command"] == command
@@ -1726,7 +1951,7 @@ def test_file_delivery_only_offers_the_agreed_check_and_keeps_tool_approval(open
     assert (sent.summary, sent.delivery) == ("Sent", "delivered")
     assert sent.evidence["tool_failures"] == 1
     assert (project.root / "manifest").read_text() == "sent" and not (project.root / "unassigned").exists()
-    assert "bash" not in {tool["name"] for tool in worker.requests[-1].tools}
+    assert {"bash", "run_required_check"}.isdisjoint(tool["name"] for tool in worker.requests[-1].tools)
     assert "producer alone owns" in worker.requests[-1].system
     assert "use required_check verbatim" not in worker.requests[-1].system
 
@@ -1735,9 +1960,9 @@ def test_failed_delivery_check_cannot_substitute_a_different_value(open_project,
     done = Queue()
     worker = Provider(
         call("edit", {"creates": [{"path": "source", "content": "420"}]}, "write"),
-        call("bash", {"command": "exit 7"}, "validate"),
+        call("run_required_check", {}, "validate"),
         call("edit", {"path": "source", "old": "420", "new": "320"}, "substitute"),
-        call("bash", {"command": "exit 7"}, "retry"),
+        call("run_required_check", {}, "retry"),
         *delivered("I chose a different value"),
     )
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
@@ -1844,18 +2069,23 @@ def test_new_user_turn_may_answer_a_restored_question_but_never_an_approval(
         assert not (tmp_path / "file").exists() and done.empty()
 
 
-def test_decision_after_a_failed_check_reopens_only_the_requested_revision(open_project, monkeypatch, tmp_path):
+@pytest.mark.parametrize("isolated", [False, True])
+def test_decision_after_a_failed_check_reopens_only_the_requested_revision(open_project, monkeypatch, tmp_path, isolated):
     done = Queue()
     (tmp_path / "verify.py").write_text(
         "from pathlib import Path\nraise SystemExit(int(Path('time').read_text() != '10:35'))"
     )
-    command = "python verify.py"
+    command = ("python" if os.name == "nt" else "python3") + " verify.py"
+    if isolated:
+        for args in [["init", "-q"], ["add", "verify.py"],
+                     ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "base"]]:
+            subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
     worker = Provider(
         call("edit", {"creates": [{"path": "time", "content": "09:10"}]}, "write"),
-        call("bash", {"command": command}, "first"),
+        call("run_required_check", {}, "first"),
         call("ask_user", {"questions": [{"question": "Slot unavailable. New time?"}]}, "slot"),
         call("edit", {"path": "time", "old": "09:10", "new": "10:35"}, "correct"),
-        call("bash", {"command": command}, "check"),
+        call("run_required_check", {}, "check"),
         *delivered("10:35 validated"),
         call("edit", {"creates": [{"path": "doors", "content": "10:20"}]}, "ship"),
         text("Done"),
@@ -1863,11 +2093,16 @@ def test_decision_after_a_failed_check_reopens_only_the_requested_revision(open_
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
         lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
     ))
-    primary = Provider(call("delegate_delivery", {
-        "producer": {"title": "Schedule", "task": "Use 09:10", "required_edits": ["time"]},
-        "check": command,
-        "delivery": {"title": "Doors", "task": "Prepare slip", "required_edits": ["doors"]},
-    }), text("Started"))
+    producer = {"title": "Schedule", "task": "Use 09:10", "required_edits": ["time"]}
+    delivery = {"title": "Doors", "task": "Prepare slip", "required_edits": ["doors"]}
+    if isolated:
+        group = call("delegate_plan", {"tasks": [
+            dict(producer, worktree=True, required_check=command),
+            dict(delivery, depends_on=["Schedule"]),
+        ]})
+    else:
+        group = call("delegate_delivery", {"producer": producer, "check": command, "delivery": delivery})
+    primary = Provider(group, text("Started"))
     session = open_project(provider=primary, notify=done.put)
     session.switch_mode("coordinator")
     session.run("Schedule and prepare slip")
@@ -1882,6 +2117,8 @@ def test_decision_after_a_failed_check_reopens_only_the_requested_revision(open_
     approve(session.project, "Schedule")
     waiting = done.get(timeout=5)
     assert session.project.input_request(waiting.id).kind == "text"
+    if isolated:
+        assert not (tmp_path / "time").exists()
     session.close()
     primary = Provider(call("answer_worker", {"request_id": waiting.request_id, "answer": "10:35"}, "answer"),
                        text("Revising"))
@@ -1893,6 +2130,7 @@ def test_decision_after_a_failed_check_reopens_only_the_requested_revision(open_
     owner, shipment = sorted((first, second), key=lambda item: item.id != waiting.id)
     assert owner.delivery == "delivered" and owner.evidence["commands"] == 2
     assert owner.evidence["nonzero_exits"] == 1 and shipment.name == "Doors"
+    assert (tmp_path / "time").read_text() == "10:35"
     reopened.project.reply(shipment.id, shipment.request_id, "permission.allow_once")
     assert done.get(timeout=5).delivery == "delivered"
     assert (tmp_path / "doors").read_text() == "10:20"

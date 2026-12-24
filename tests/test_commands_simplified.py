@@ -18,7 +18,7 @@ RETIRED = {
 }
 RETAINED = {
     "/help", "/login", "/model", "/status", "/plan", "/chat", "/settings",
-    "/module", "/mode", "/memory", "/logout",
+    "/module", "/mode", "/memory", "/access", "/logout",
 }
 
 

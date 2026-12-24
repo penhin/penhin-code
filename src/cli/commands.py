@@ -93,6 +93,26 @@ def handle_mode_command(args, context=None):
         show_overview(context.project)
 
 
+def handle_access_command(args, context=None):
+    if context is None or not context.project:
+        ui.print_error(tr("Use the interactive terminal.", "请在交互终端中使用。"))
+        return
+    state = context.project.state
+    try:
+        if args:
+            if len(args) < 2 or args[0] not in ("--reserve", "--release"):
+                raise ValueError("/access [--reserve|--release] PATH")
+            state.restrict(" ".join(args[1:]), release=args[0] == "--release")
+        names = state.settings.private_inputs
+        if names:
+            ui.print_info(tr("Coordinator private inputs (shell disabled)", "Coordinator 专属输入（已停用命令执行）")
+                          + "\n" + "\n".join(names))
+        else:
+            ui.print_info(tr("No private inputs.", "暂无专属输入。"))
+    except (OSError, RuntimeError, ValueError) as error:
+        ui.print_error(str(error))
+
+
 def handle_memory_command(args, context=None):
     if context is None or not context.project:
         ui.print_error(tr("Project memory requires the interactive terminal.", "请在交互终端中使用项目记忆。"))
@@ -381,6 +401,7 @@ class CommandRouter:
             CommandSpec("/status", "View session status", providers.handle_status_command, "查看会话状态", suggest=None),
             CommandSpec("/logout", "Log out", providers.handle_logout_command, "退出登录", suggest=None),
             CommandSpec("/memory", "Manage project memory", handle_memory_command, "管理项目记忆", suggest=None),
+            CommandSpec("/access", "Manage private inputs", handle_access_command, "管理专属输入", suggest=None, requires_idle=True),
             CommandSpec(
                 "/module",
                 "Manage modules",

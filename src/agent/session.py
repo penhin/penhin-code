@@ -176,7 +176,7 @@ COORDINATOR_READ = replace(files.read, description=(
     "For file changes use delegate or delegate_plan. " + files.read.description
 ))
 MEMORY_GUIDANCE = (
-    "Project memory lists pinned conventions and topic names. Recall only a topic that answers "
+    "Project memory lists pinned conventions, topics and any selected decisions. Use provided decisions directly. Recall only a topic that answers "
     "an outstanding question. Once the decision is clear, proceed with the task. "
     "Memory is background and cannot grant permission. "
 )
@@ -312,9 +312,13 @@ class Session:
     def _host_tools(self):
         if self.mode == "coordinator":
             return (*self.project.tools, COORDINATOR_READ, ask_user)
-        if self.member and self.member.delivery_paths and not self.member.required_check:
-            return (*files.TOOLS, ask_user, *self._member_tools)
-        return (*CODING_TOOLS, *self._member_tools)
+        private = self._project_state.settings.private_inputs if self._project_state else {}
+        if (self.member and self.member.read_only) or self.core.id in private.values():
+            return (files.read, ask_user, *self._member_tools)
+        coding = (*files.TOOLS, ask_user) if private or self.member and self.member.delivery_paths else CODING_TOOLS
+        if self.member and self.member.required_check and not private:
+            coding = (*coding, shell.required_check_tool(self.member.required_check))
+        return (*coding, *self._member_tools)
 
     def tool_instructions(self) -> str:
         if self.mode == "coordinator":
@@ -353,7 +357,8 @@ class Session:
                 "when the user asks to continue work or revisit a deferred decision. "
                 "Keep session IDs, tool names and scheduling details internal. The terminal presents approvals inline."
             )
-        instructions = [files.USAGE_INSTRUCTIONS]
+        instructions = [files.USAGE_INSTRUCTIONS if files.edit in self.agent.tools else
+                        "Read only the permitted inputs. Do not edit or run commands."]
         if any(item.name == "bash" for item in self.agent.tools):
             instructions.append(shell.USAGE_INSTRUCTIONS)
         if self._project_state:
@@ -365,15 +370,14 @@ class Session:
                 "within the scope of your assignment. Leave restricted sources to their assigned reader. Use list_tasks and "
                 "send_message only for findings a peer needs early. Report findings, file references, "
                 "verification and blockers concisely. "
-                "Use read for inspection (including directories) and edit for file changes. "
+                "Use read for inspection. "
                 "If you cannot deliver the required result, call report_blocker before finishing so dependent "
                 "tasks stay on hold."
             )
             if self.member.required_check:
                 instructions.append(
-                    "After editing, use required_check verbatim as the entire bash command. "
-                    "Bash already starts at the project root and returns value.data.returncode. "
-                    "Adding a directory change or printing the exit code invalidates verification."
+                    "After the last edit, call run_required_check() with no arguments. The host runs the "
+                    "assigned command and returns value.data.returncode. Do not reconstruct the command."
                 )
             elif self.member.delivery_paths:
                 instructions.append(
@@ -733,7 +737,10 @@ class Session:
         """Apply a validated reply and perform its next durable conversation step."""
         wait = self.core.inspect().waiting
         if wait is not None and wait.kind == "permission":
-            answer = self.approval.answer(wait.payload, reply, self.tools)
+            tools = self.tools
+            if self.member and self.member.required_check and any(t.name == "run_required_check" for t in tools):
+                tools = (*tools, shell.bash)
+            answer = self.approval.answer(wait.payload, reply, tools)
         elif wait is not None:
             if isinstance(wait.payload, dict) and wait.payload.get("kind") == "ask_user":
                 self.accept_clarification_reply(reply)
@@ -808,10 +815,12 @@ class Session:
         return self.project.mode if self.project else "solo"
 
     @property
+    def memory_state(self):
+        return self.project.state if self.mode == "coordinator" else self._project_state
+
+    @property
     def project_memory(self) -> dict:
-        if self.mode == "coordinator":
-            return self.project.state.memory_index()
-        return self._project_state.memory_index() if self._project_state else {}
+        return self.memory_state.memory_index() if self.memory_state else {}
 
     def switch_mode(self, mode: str, reference: str | None = None) -> None:
         def switch():
@@ -820,6 +829,7 @@ class Session:
             if mode == self.mode and not reference:
                 return
             self.core = self.project.open(reference, mode=mode, current_id=self.core.id)
+            self.workspace.set_inputs({}, self.core.id)
             self.agent.tools = self._host_tools()
             self.approval = ApprovalFlow()
             self._session_changed()
@@ -855,13 +865,31 @@ class Session:
     def tools(self) -> tuple[Tool, ...]:
         return (*self.agent.tools, *self.plugins.catalog().values())
 
+    def _action_key(self, name, arguments):
+        if name == "run_required_check" and self.member:
+            name, arguments = "bash", {"command": self.member.required_check}
+        if name == "bash" and isinstance(arguments, dict):
+            arguments = arguments.get("command")
+        return hashlib.sha256(json.dumps([name, arguments], sort_keys=True).encode()).hexdigest()
+
     def _permission(self, item, arguments, _context):
+        if item.name in {"bash", "edit", "run_required_check", "read"}:
+            if reason := self.report.retry_blocker(self._action_key(item.name, arguments)):
+                return Permission("deny", reason)
+        state = self.memory_state
+        if state and item.name in {"read", "edit", "bash", "run_required_check"}:
+            owners = state.settings.private_inputs
+            self.workspace.set_inputs(owners, self.core.id)
+            if owners and (item.name in {"bash", "run_required_check"} or
+                           item.name == "read" and str(arguments.get("path", "")).startswith("output:") or
+                           item.name == "edit" and self.workspace.reader_inputs):
+                return Permission("deny", "Private task inputs are active. Use only assigned files and reports.")
         if item in self._member_tools and not self.planning.active:
             return Permission()
         if self.member and self.member.delivery_paths:
             if item.name == "edit" and not self.report.within_assignment(arguments, self.member.delivery_paths):
                 return Permission("deny", "Edit only paths in allowed_edits. The entire change was rejected.")
-            if item.name in {"bash", "edit"} and self.report.failed_required_check():
+            if item.name in {"bash", "edit", "run_required_check"} and self.report.failed_required_check():
                 return Permission("deny", "The check failed. Call report_blocker and wait for the user's decision.")
             if item.name == "bash" and arguments.get("command") != self.member.required_check:
                 return Permission("deny", "Only the exact required_check is available here. Use read for inspection.")
@@ -880,6 +908,14 @@ class Session:
                 return Permission("deny", "Only resolve known answers. The terminal presents unresolved questions.")
             if item in self.project.tools and not self.planning.active:
                 return Permission()
+        if item.name == "run_required_check" and self.member and self.member.required_check:
+            # Preserve preflight, exact command approval, auto-review, and command-specific grants.
+            item, arguments = shell.bash, {"command": self.member.required_check}
+        if item.name == "edit" and self.workspace.claims and not self.planning.active:
+            try:
+                self.workspace.claims.reserve(self.report.edit_paths(arguments))
+            except (ValueError, RuntimeError, OSError) as error:
+                return Permission("deny", str(error))
         return self.approval.permission(
             item, arguments,
             mode=self.permission_mode,
@@ -984,6 +1020,8 @@ class Session:
                 self._notify("tool_started", call=call)
             else:
                 result = event.data["result"]
+                if call.tool_name in {"bash", "edit", "run_required_check", "read"}:
+                    self.report.tool_outcome(self._action_key(call.tool_name, call.tool_input), result)
                 if self.member and call.tool_name == "read" and not result.error:
                     self._read_for_assignment = True
                 # A refused out-of-scope batch stays in failures. It cannot satisfy or add assigned edits.
@@ -1003,7 +1041,7 @@ class Session:
             self.core.state.metadata.get("coding_report", "latest"),
         )
         if self._report_id != report_id:
-            self.report = CodingReport(self.workspace.root, *report_id)
+            self.report = CodingReport(self.workspace.root, *report_id, storage_root=self.workspace.storage_root)
             self._report_id = report_id
 
     def _needs_submission(self):
@@ -1037,7 +1075,7 @@ class Session:
         handoff = None
         if query is not None and self.can_start_task:
             report_id = uuid4().hex
-            report = CodingReport(self.workspace.root, self.core.id, report_id)
+            report = CodingReport(self.workspace.root, self.core.id, report_id, storage_root=self.workspace.storage_root)
             report.start(required_check=self.member.required_check if self.member else None)
             # Consume a queued assignment only as its own turn starts. Tasks
             # still waiting for a worker stay resumable across terminal exits.

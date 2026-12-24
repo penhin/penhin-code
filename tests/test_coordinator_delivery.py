@@ -47,7 +47,7 @@ def test_restart_reuses_checked_owner_and_hands_off_the_revision(tmp_path, monke
             if invocation == "group":
                 owner = json.loads(message[0]["content"])["value"][0]["id"]
             if invocation in ("set420", "set280"):
-                return call("bash", {"command": scenario.check}, "check" + invocation[3:])
+                return call("run_required_check", {}, "check" + invocation[3:])
             if invocation == "check420":
                 return call("report_blocker", {"reason": "Gateway refused 420"}, "hold")
             if invocation == "check280":

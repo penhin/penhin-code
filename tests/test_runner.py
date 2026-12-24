@@ -59,6 +59,28 @@ def test_rejected_command_distinguishes_user_decision_from_policy(make_runner):
     assert runner.report.summary()["commands"] == []
 
 
+def test_identical_tool_failures_require_investigation_before_another_execution(make_runner):
+    command = {"command": "exit 7"}
+    runner, provider = make_runner(
+        *(call("bash", command, f"attempt{i}") for i in range(3)),
+        call("read", {"path": "."}, "inspect"), call("bash", command, "retest"), text(), mode="full-access",
+    )
+    assert runner.run("diagnose").status == "complete"
+    assert len(runner.report.summary()["commands"]) == 3
+    assert "Inspect" in results(runner)[2]["value"]
+    assert results(runner)[4]["error"] == "command_failed"
+
+
+def test_declined_command_cannot_prompt_again_in_the_same_turn(make_runner):
+    command = {"command": "echo nope"}
+    runner, _ = make_runner(call("bash", command, "a"), call("bash", command, "b"), text(),
+                            call("bash", command, "c"), text())
+    assert runner.run("greet").status == "waiting"
+    assert runner.resume(runner.input_request.id, "4").status == "complete"
+    assert runner.report.summary()["commands"] == []
+    assert runner.run("now run it").status == "waiting"
+
+
 def test_timeout_guidance_preserves_output_and_does_not_replay_the_command(make_runner):
     runner, provider = make_runner(
         call("bash", {"command": f'"{sys.executable}" -c "import time; time.sleep(2)"', "timeout_seconds": 0.05}), text(),

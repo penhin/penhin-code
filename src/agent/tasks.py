@@ -14,6 +14,7 @@ from filelock import FileLock
 from penhin import ToolInput, redact_text, safe_value, tool
 from penhin_code.atomic_io import atomic_write_text
 from penhin_code.tools.shell import bash_command_operations
+from penhin_code.tools.workspace import target_path
 from pydantic import BaseModel, Field, field_validator
 
 # Bound the size of a model-generated batch and the context each member receives.
@@ -24,6 +25,12 @@ MAX_SHARED_CHARS = 2000
 
 
 class WorkItem(ToolInput):
+    worktree: bool = Field(default=False, description=(
+        "Only when the user requests Git worktree isolation. List every output in required_edits."
+    ))
+    memory_topics: list[str] = Field(default_factory=list, max_length=4, description=(
+        "Exact project topics needed by this worker. Their current decisions are included automatically."
+    ))
     title: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
     task: str = Field(min_length=1)
     required_edits: list[Annotated[str, Field(min_length=1)]] = Field(
@@ -42,6 +49,10 @@ class WorkItem(ToolInput):
 
 class PlanTask(WorkItem):
     depends_on: list[str] = Field(default_factory=list)
+    read_only: bool = Field(default=False, description="Only inspect and report. No edits or commands.")
+    private_inputs: list[str] = Field(default_factory=list, description=(
+        "Files reserved for this reader alone. Requires read_only. Other roles may only use the report."
+    ))
     required_check: str | None = Field(
         default=None,
         description=(
@@ -74,7 +85,13 @@ def validate_tasks(tasks: list[PlanTask]) -> None:
         raise ValueError("Task titles must be unique within a plan")
     producers = {name for parents in graph.values() for name in parents}
     for task in tasks:
-        if task.required_check and task.title not in producers:
+        if task.worktree and not task.required_edits:
+            raise ValueError("Worktree tasks require explicit output files")
+        if task.read_only and (task.required_edits or task.required_check):
+            raise ValueError("A read-only worker cannot edit files or execute checks")
+        if task.private_inputs and not task.read_only:
+            raise ValueError("Assign private inputs to a read-only worker")
+        if task.required_check and task.title not in producers and not task.worktree:
             raise ValueError(
                 f"Nothing waits for {task.title}'s required_check. Include the separate delivery now "
                 "with depends_on, or use delegate_delivery. Put standalone verification in the task."
@@ -88,9 +105,26 @@ def validate_tasks(tasks: list[PlanTask]) -> None:
         raise ValueError("Cyclic task dependencies: " + " -> ".join(error.args[1])) from None
 
 
+def order_writers(tasks: list[PlanTask], root: Path) -> list[PlanTask]:
+    """Respect the original graph first so serializing equal paths cannot introduce cycles."""
+    ordered = {task.title: task.model_copy(deep=True) for task in tasks}
+    previous = {}
+    for title in TopologicalSorter({task.title: task.depends_on for task in tasks}).static_order():
+        task = ordered[title]
+        for name in task.required_edits:
+            path = target_path(root, name)
+            owner = previous.get(path)
+            if owner and owner != title and owner not in task.depends_on:
+                task.depends_on.append(owner)
+            previous[path] = title
+    return list(ordered.values())
+
+
 class Assignment(BaseModel):
     session_id: str
     depends_on: list[str]
+    read_only: bool = False
+    worktree: bool = False
     paused: bool = False
     revised: bool = False
     required_edits: list[str] = Field(default_factory=list)
@@ -119,7 +153,9 @@ class TaskPlan(BaseModel):
 
     @classmethod
     def load(cls, directory: Path, identifier: str) -> TaskPlan:
-        return cls.model_validate_json(cls.path(directory, identifier).read_bytes())
+        path = cls.path(directory, identifier)
+        with FileLock(path.with_suffix(".lock"), timeout=5).acquire(poll_interval=0.005):
+            return cls.model_validate_json(path.read_bytes())
 
     @classmethod
     def pending_for(cls, core) -> str | None:
@@ -131,14 +167,15 @@ class TaskPlan(BaseModel):
         return None
 
     def save(self, directory: Path, identifier: str) -> None:
-        atomic_write_text(self.path(directory, identifier), self.model_dump_json(), mode=0o600)
+        atomic_write_text(self.path(directory, identifier), self.model_dump_json(), mode=0o600, shared_state=True)
 
     @classmethod
     @contextmanager
     def update(cls, directory: Path, identifier: str):
         # Messages and completions from sibling workers can arrive together.
-        with FileLock(cls.path(directory, identifier).with_suffix(".lock"), timeout=5):
-            plan = cls.load(directory, identifier)
+        path = cls.path(directory, identifier)
+        with FileLock(path.with_suffix(".lock"), timeout=5).acquire(poll_interval=0.005):
+            plan = cls.model_validate_json(path.read_bytes())
             yield plan
             plan.save(directory, identifier)
 
@@ -211,6 +248,7 @@ class TeamMember:
     status: Callable[[str], str]
     has_followup: Callable[[], bool]
     delivery_paths: tuple[str, ...] | None = None
+    read_only: bool = False
     required_check: str | None = None
 
     def assignment(self, prompt: str) -> str:

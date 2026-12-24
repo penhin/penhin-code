@@ -75,13 +75,13 @@ def dirty_paths() -> list[str] | None:
 
 
 class CodingReport:
-    def __init__(self, root: Path, session_id: str, report_id: str = "latest"):
+    def __init__(self, root: Path, session_id: str, report_id: str = "latest", *, storage_root: Path | None = None):
         if not isinstance(report_id, str) or not re.fullmatch(
             r"(?:[a-f0-9]{32}|latest)", report_id
         ):
             raise ValueError("Invalid coding report identifier")
         self.root = root
-        self.path = root / ".penhin" / "reports" / session_id / f"{report_id}.json"
+        self.path = (storage_root or root) / ".penhin" / "reports" / session_id / f"{report_id}.json"
         self.lock = RLock()
         self.state = {}
         try:
@@ -97,7 +97,7 @@ class CodingReport:
     def _save(self):
         try:
             atomic_write_text(
-                self.path, json.dumps(self.state, ensure_ascii=False), mode=0o600
+                self.path, json.dumps(self.state, ensure_ascii=False), mode=0o600, shared_state=True
             )
         except OSError as error:
             self.state["save_error"] = str(error)
@@ -158,11 +158,36 @@ class CodingReport:
                 counts[reason] = counts.get(reason, 0) + 1
                 self._save()
 
+    def retry_blocker(self, key: str) -> str | None:
+        with self.lock:
+            if key in self.state.get("declined_calls", []):
+                return "The user declined this action. Do not retry it in this turn."
+            if self.state.get("last_failed_call") == key and self.state.get("repeats", 0) >= 2:
+                return "This call already failed twice. Inspect the cause or correct the arguments before retrying."
+        return None
+
+    def tool_outcome(self, key, result):
+        with self.lock:
+            if not self.state:
+                return
+            if result.error:
+                if result.error == "permission_denied" and result.value is None:
+                    self.state.setdefault("declined_calls", []).append(key)
+                if self.state.get("last_failed_call") != key:
+                    self.state.update(last_failed_call=key, repeats=0)
+                self.state["repeats"] += 1
+            elif "last_failed_call" in self.state:
+                self.state.pop("last_failed_call")
+                self.state.pop("repeats")
+            else:
+                return
+            self._save()
+
     def _edit_target(self, path: str) -> str:
         return os.path.normcase(os.path.normpath(self.root / path))
 
     @staticmethod
-    def _edit_paths(arguments) -> set[str]:
+    def edit_paths(arguments) -> set[str]:
         items = [arguments]
         if isinstance(arguments, dict):
             for key in ("creates", "edits"):
@@ -178,7 +203,7 @@ class CodingReport:
         try:
             return all(
                 os.path.normcase((self.root / path).resolve()) == self._edit_target(path) in targets
-                for path in self._edit_paths(arguments)
+                for path in self.edit_paths(arguments)
             )
         except (OSError, ValueError, RuntimeError):
             return False
@@ -189,7 +214,7 @@ class CodingReport:
             if not self.state:
                 return
             self.state.pop("submission", None)
-            paths = {self._edit_target(path) for path in self._edit_paths(arguments)}
+            paths = {self._edit_target(path) for path in self.edit_paths(arguments)}
             outcomes = self.state.setdefault("edit_outcomes", {})
             if not failed:
                 self.state.pop("checked_files", None)
@@ -209,7 +234,10 @@ class CodingReport:
 
     def required_check_passed(self, command: str) -> bool:
         with self.lock:
-            return self.state.get("required_check") == command and "checked_files" in self.state
+            checked = self.state.get("checked_files")
+            return self.state.get("required_check") == command and checked is not None and all(
+                digest and _file_digest(Path(path)) == digest for path, digest in checked.items()
+            )
 
     def failed_required_check(self) -> bool:
         with self.lock:
@@ -287,5 +315,6 @@ class CodingReport:
         with self.lock:
             return deepcopy({
                 key: value for key, value in self.state.items()
-                if key not in {"baseline", "required_check", "checked_files", "submission", "check_since"}
+                if key not in {"baseline", "required_check", "checked_files", "submission", "check_since",
+                               "last_failed_call", "declined_calls", "repeats"}
             })

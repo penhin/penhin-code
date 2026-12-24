@@ -169,6 +169,16 @@ def bash(
     ).to_tool_result()
 
 
+def required_check_tool(command: str):
+    # A pending approval must never survive a change to the shell or the assigned command.
+    @tool(version=f"1/{SHELL_PATH}/{command}")
+    def run_required_check(context: ToolContext) -> ToolResult:
+        """Run the assigned standalone verification from the workspace root. Takes no arguments."""
+        return run_bash(command, cancellation=context.cancellation, call_id=context.invocation_id).to_tool_result()
+
+    return run_required_check
+
+
 def command_references_ignored_path(command: str) -> str | None:
     try:
         operations = bash_command_operations(command, redirects=True) or [shlex.split(command)]
