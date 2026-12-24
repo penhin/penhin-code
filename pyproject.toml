@@ -52,6 +52,7 @@ packages = [
   "penhin_code",
   "penhin_code.agent",
   "penhin_code.cli",
+  "penhin_code.coordinator",
   "penhin_code.tools",
 ]
 

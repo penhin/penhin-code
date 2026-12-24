@@ -11,7 +11,7 @@ from time import monotonic
 from unittest.mock import patch
 
 from penhin import redact_text
-from penhin_code.agent.coordinator import Coordinator
+from penhin_code.coordinator.scheduler import Coordinator
 from penhin_code.agent.report import CodingReport
 from penhin_code.models import load_environment
 

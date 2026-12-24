@@ -139,9 +139,9 @@ Penhin Code 通过 Penhin 0.1.2 的 `Agent(project_history=...)` 统一排除隐
 | `cli/` | `main.py` 管理输入队列、执行事件展示和交互续跑，`ui.py` 管理展示、界面语言、配色、状态栏、草稿及录音交互。`reply.py` 负责回复排版和文件跳转，`tool_preview.py` 提取工具卡片所需的预览信息。`audio.py` 隔离设备采集，`modules.py` 负责模块管理对话，`outputs.py` 负责报告展示 |
 | `cli/commands.py` | 命令声明、注册、补全，以及偏好设置和会话操作的小处理器。复杂登录与模型选择流程在 `cli/providers.py` |
 | `agent/` | `session.py` 统一执行、规划、澄清、模型与历史切换及资源关闭，`context.py` 构建模型请求并管理历史压缩 |
-| `agent/coordinator.py`、`agent/tasks.py`、`cli/threads.py` | 分别负责会话调度、任务依赖与定向消息、主对话中的进度和决定 |
-| `agent/worktree.py`、`tools/workspace.py` | 管理可选的独立工作树、文件占用、跨进程写入互斥和专属输入范围 |
-| `agent/project.py` | 按工作区读写项目偏好、近期会话标识和项目记忆，提供按主题读取决策的工具 |
+| `coordinator/scheduler.py`、`coordinator/tasks.py`、`cli/threads.py` | 分别负责会话调度、任务依赖与定向消息、主对话中的进度和决定 |
+| `coordinator/worktree.py`、`tools/workspace.py` | 管理可选的独立工作树、文件占用、跨进程写入互斥和专属输入范围 |
+| `coordinator/project.py` | 按工作区读写项目偏好、近期会话标识和项目记忆，提供按主题读取决策的工具 |
 | `tools/` | `files.py` 定义和执行 read/edit，`shell.py` 定义命令工具及限制，`processes.py` 选择 Shell、流式读取输出并清理前台进程，`workspace.py` 管理工作区及资源归属，`outputs.py` 管理工具输出 |
 | `permissions.py` | 权限模式、决策、审批动作及标签、回复处理与会话授权。工具专属校验与预览归工具模块 |
 | `interaction.py` | 终端与 JSON 共用的请求身份、选项显示、动作解析及序列化 |

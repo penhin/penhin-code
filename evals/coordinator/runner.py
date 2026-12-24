@@ -11,7 +11,7 @@ from time import monotonic
 
 from penhin import redact_text
 from penhin.context import estimate_text_tokens
-from penhin_code.agent.coordinator import Coordinator
+from penhin_code.coordinator.scheduler import Coordinator
 from penhin_code.agent.session import WORKER_REPORT_PREFIX, Session
 from penhin_code.models import ModelManager
 from penhin_code.permissions import ApprovalAction

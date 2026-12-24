@@ -17,10 +17,9 @@ from uuid import uuid4
 from penhin import ModelClient, redact_text, safe_value, tool
 from penhin import Session as CoreSession
 from penhin_code.agent.context import is_snipped, project_snips, visible_requests
-from penhin_code.agent.project import ProjectSettings, ProjectState
 from penhin_code.agent.session import Session, load_session, session_store
-from penhin_code.agent.worktree import TaskWorktree
-from penhin_code.agent.tasks import (
+from penhin_code.coordinator.project import ProjectSettings, ProjectState
+from penhin_code.coordinator.tasks import (
     MAX_PLAN_TASKS,
     MAX_REPORT_CHARS,
     MAX_SHARED_CHARS,
@@ -33,6 +32,7 @@ from penhin_code.agent.tasks import (
     order_writers,
     validate_tasks,
 )
+from penhin_code.coordinator.worktree import TaskWorktree
 from penhin_code.models import ModelManager
 from penhin_code.permissions import ApprovalFlow
 from penhin_code.tools.workspace import FileClaims, Workspace

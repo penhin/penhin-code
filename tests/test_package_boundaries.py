@@ -1,11 +1,24 @@
 import ast
 import subprocess
 import sys
+import tomllib
 from importlib.util import resolve_name
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src"
+
+
+def test_every_host_package_is_installed_without_development_suites():
+    settings = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    declared = settings["tool"]["setuptools"]["packages"]
+    discovered = {
+        ".".join(("penhin_code", *path.parent.relative_to(PACKAGE).parts))
+        for path in PACKAGE.rglob("__init__.py")
+    }
+    assert set(declared) == discovered
+    for path in PACKAGE.rglob("*.py"):
+        assert not {name for name in imports(path) if name.split(".")[0] in {"evals", "tests"}}, path
 
 
 def imports(path, package_root=PACKAGE):

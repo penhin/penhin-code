@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from penhin import Compactor, Context, ResourceBudget, ToolResult
 from penhin.context import estimate_text_tokens
-from penhin_code.agent.project import mentioned_topics
+from penhin_code.coordinator.project import mentioned_topics
 from penhin_code.skills import load_skill
 from penhin_code.tools.files import EDIT_GUIDANCE
 from penhin_code.tools.shell import TIMEOUT_GUIDANCE

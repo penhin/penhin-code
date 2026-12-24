@@ -17,7 +17,7 @@ from penhin_code.cli.commands import (
     is_local_command,
 )
 from penhin_code.config import get_permission_mode, get_version
-from penhin_code.agent.coordinator import Coordinator, ThreadInfo, thread_name
+from penhin_code.coordinator.scheduler import Coordinator, ThreadInfo, thread_name
 from penhin_code.agent.session import WORKER_REPORT_PREFIX, Session, load_session, open_session, session_store
 from penhin_code.permissions import PERMISSION_CYCLE, normalize_permission_mode
 from penhin import AuthenticationRequired, Command, InterruptedTool, PluginRuntime

@@ -9,7 +9,7 @@ from pathlib import Path
 from time import monotonic
 
 from penhin import redact_text
-from penhin_code.agent.coordinator import Coordinator
+from penhin_code.coordinator.scheduler import Coordinator
 from penhin_code.models import load_environment
 
 from evals.artifacts import COMMON, PROJECT, changed, dump, snapshot

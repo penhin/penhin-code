@@ -69,7 +69,7 @@ def make_runner(tmp_path):
 @pytest.fixture
 def open_project(tmp_path):
     from penhin import ModelClient
-    from penhin_code.agent.coordinator import Coordinator
+    from penhin_code.coordinator.scheduler import Coordinator
     from penhin_code.agent.session import Session
     from penhin_code.config import set_credential_backend
     from penhin_code.tools.workspace import Workspace

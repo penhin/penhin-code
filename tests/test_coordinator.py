@@ -10,7 +10,7 @@ from threading import Barrier, Event, Semaphore
 
 import pytest
 from penhin import ModelClient
-from penhin_code.agent.coordinator import Coordinator
+from penhin_code.coordinator.scheduler import Coordinator
 from penhin_code.agent.session import WORKER_REPORT_PREFIX, Session
 from penhin_code.cli import ui
 from penhin_code.cli.commands import CommandRouter
@@ -1383,7 +1383,7 @@ def test_project_decisions_are_indexed_and_loaded_on_demand_by_workers(open_proj
 
 def test_parallel_terminals_always_see_a_complete_project_decision(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
-    from penhin_code.agent.project import ProjectState
+    from penhin_code.coordinator.project import ProjectState
 
     writer = ProjectState(tmp_path, tmp_path)
     writer.remember("0", topic="Delivery")
@@ -1710,7 +1710,7 @@ def test_dependent_work_needs_an_explicit_handoff_not_a_plain_reply(open_project
 
 
 def test_delivery_registers_all_owners_before_any_work_can_finish(open_project, monkeypatch, tmp_path):
-    from penhin_code.agent.tasks import TaskPlan
+    from penhin_code.coordinator.tasks import TaskPlan
 
     finished = Queue()
 
@@ -1825,10 +1825,10 @@ def test_only_waiting_dependents_follow_their_owner_across_restart(open_project,
 
 
 def test_short_correction_finds_an_older_plan_without_reopening_other_work(open_project, monkeypatch):
-    from penhin_code.agent.tasks import PlanTask
+    from penhin_code.coordinator.tasks import PlanTask
 
     done = Queue()
-    monkeypatch.setattr("penhin_code.agent.coordinator.MAX_RECENT_THREADS", 2)
+    monkeypatch.setattr("penhin_code.coordinator.scheduler.MAX_RECENT_THREADS", 2)
 
     def respond(request):
         prompt = request.messages[-1]["content"]
@@ -1960,7 +1960,7 @@ def test_failed_delivery_check_cannot_substitute_a_different_value(open_project,
 
 
 def test_restored_join_updates_remaining_owners_before_starting_once(open_project, monkeypatch):
-    from penhin_code.agent.tasks import PlanTask
+    from penhin_code.coordinator.tasks import PlanTask
 
     done = Queue()
 

@@ -25,7 +25,7 @@ from pydantic import Field, model_validator
 
 from penhin_code.agent.context import WORKER_REPORT_PREFIX, create_compactor, prepare_context, visible_requests
 from penhin_code.agent.report import CodingReport
-from penhin_code.agent.tasks import TaskPlan
+from penhin_code.coordinator.tasks import TaskPlan
 from penhin_code.permissions import ApprovalAction, ApprovalFlow, normalize_permission_mode
 from penhin_code.interaction import Choice, InputRequest
 from penhin_code.result import Result
@@ -35,9 +35,9 @@ from penhin_code.tools.outputs import bound_text
 from penhin_code.tools.workspace import Workspace, using_workspace
 
 if TYPE_CHECKING:
-    from penhin_code.agent.coordinator import Coordinator
-    from penhin_code.agent.project import ProjectState
-    from penhin_code.agent.tasks import TeamMember
+    from penhin_code.coordinator.project import ProjectState
+    from penhin_code.coordinator.scheduler import Coordinator
+    from penhin_code.coordinator.tasks import TeamMember
     from penhin_code.models import ModelManager
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from penhin import redact_text, safe_value
-from penhin_code.agent.coordinator import ThreadInfo
+from penhin_code.coordinator.scheduler import ThreadInfo
 from penhin_code.cli import outputs, ui
 from penhin_code.cli.tool_preview import terminal_text
 from penhin_code.cli.ui import tr
