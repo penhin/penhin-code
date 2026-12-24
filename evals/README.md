@@ -28,6 +28,8 @@ python -m evals.coordinator_tasks grade --root "$root"
 
 `run` 会自动评分，任一选中项失败、缺失或未完成时，`run` 和 `grade` 都返回非零。整组结果见 `$root/grades.json`，单项见 `$root/名称/grade.json`。每项 `result.json` 保留调度事件、审批路径、读取记录、模型回复、用量和耗时。原始目录包含本机会话数据，请勿提交。模型调用数按会话报告中已记录的用量计，失败或取消时可能不完整。汇报批次数只统计实际发给主对话的非空批次。
 
+逐轮数据的 `recall_details` 和 `reads` 包含会话 ID、内容版本和工具结果的估算 token 数。按会话和版本分组可以区分同一会话重读、跨会话各读一次和内容更新后的重读。目录搜索等没有快照的结果版本为空。估算值衡量原始工具结果长度，模型实际输入量看 `tokens.input_tokens`。
+
 离线自测使用 `python -m pytest -q tests/test_coordinator_evaluation.py`，只替换模型传输层。交互式终端回归另见 `tests/test_coordinator_terminal.py`。可以对照[首轮基线](../docs/evaluations/2026-12-23-coordinator.md)和[交付检查改动后的复测](../docs/evaluations/2026-12-24-coordinator.md)。
 
 ## Coordinator 受阻交付与重启

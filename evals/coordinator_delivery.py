@@ -202,7 +202,7 @@ def run(root, name, action, timeout=180):
             raise ValueError("Use a new or empty directory")
         workspace.mkdir(parents=True)
         for path, value in scenario.case.files.items():
-            (workspace / path).write_text(value, encoding="utf-8")
+            (workspace / path).write_text(value, encoding="utf-8", newline="")
     else:
         previous = json.loads((root / "start.json").read_text(encoding="utf-8"))
         if previous["case"] != name or previous.get("snapshot") != snapshot(workspace):

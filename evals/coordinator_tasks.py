@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from asyncio import CancelledError
 from contextlib import chdir
@@ -12,6 +13,7 @@ from threading import Timer
 from time import monotonic
 
 from penhin import redact_text
+from penhin.context import estimate_text_tokens
 from penhin_code.agent.coordinator import Coordinator
 from penhin_code.agent.session import WORKER_REPORT_PREFIX, Session
 from penhin_code.models import ModelManager, load_environment
@@ -35,7 +37,7 @@ def prepare(root: Path, seed: int = 1):
         workspace.mkdir(parents=True)
         rules = COMMON + "只使用内置的读写文件工具完成任务，不运行命令。\n"
         for path, value in {"AGENTS.md": rules, **case.files}.items():
-            (workspace / path).write_text(value, encoding="utf-8")
+            (workspace / path).write_text(value, encoding="utf-8", newline="")
         manifest[name] = {"prompts": case.prompts, "before": snapshot(workspace)}
     dump(root / "cases.json", {"seed": seed, "cases": manifest})
 
@@ -106,10 +108,19 @@ def collect_reads(turn, identifier, messages, workspace):
                 args = call["input"]
                 if call["name"] == "recall_project" and args.get("topic"):
                     turn["recalls"].append(args["topic"])
+                    content = block["content"]
+                    turn["recall_details"].append({
+                        "id": identifier, "topic": args["topic"],
+                        "version": hashlib.sha256(content.encode()).hexdigest()[:16],
+                        "tokens": estimate_text_tokens(content),
+                    })
                 elif call["name"] == "read":
                     path = (workspace / args["path"]).resolve()
                     if path.is_relative_to(workspace):
+                        content = block["content"]
+                        data = json.loads(content)["value"].get("data") or {}
                         turn["reads"].append({"id": identifier, "path": path.relative_to(workspace).as_posix(),
+                                              "version": data.get("snapshot_id"), "tokens": estimate_text_tokens(content),
                                               "search_all": path == workspace and bool(args.get("query"))})
 
 
@@ -127,7 +138,7 @@ def count_usage(turn, session, role):
 
 def new_turn(prompt):
     return {"prompt": prompt, "replies": [], "events": [], "approvals": [], "reports": [],
-            "reads": [], "recalls": [], "failures": [], "calls": {"coordinator": 0, "workers": 0},
+            "reads": [], "recalls": [], "recall_details": [], "failures": [], "calls": {"coordinator": 0, "workers": 0},
             "tokens": {"input_tokens": 0, "output_tokens": 0}}
 
 
