@@ -19,9 +19,6 @@ jobs:
             python-version: "3.12"
     steps:
       - uses: actions/checkout@v7
-        with:
-          # Quality fixtures are built from a pinned historical source tree.
-          fetch-depth: 0
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -38,3 +35,15 @@ jobs:
           penhin --help
           penhin-core --help
           python -I -c "import pathlib, sys, penhin, penhin_code; from penhin_code.agent.session import Session; from penhin import Agent; assert all(pathlib.Path(p.__file__).resolve().is_relative_to(pathlib.Path(sys.prefix).resolve()) for p in (penhin, penhin_code))"
+
+  history:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --config-settings editable_mode=strict -e '.[dev]'
+      - run: python -m pytest -q -m history tests/evals

@@ -14,7 +14,7 @@ python -m evals benchmark scroll
 python -m evals benchmark report
 ```
 
-三条命令分别验证评测流程、终端重绘和工作区报告耗时。已有实验可以用 `grade` 复评。固定任务、仓库任务和工作质量评测会执行副本里的代码，请只使用可信目录。
+三条命令分别验证日常评测流程、终端重绘和工作区报告耗时。需要固定 Git 快照的测试另用 `python -m pytest -q -m history tests/evals` 运行，依赖见[工作质量对照](quality/README.md)。已有实验可以用 `grade` 复评。固定任务、仓库任务和工作质量评测会执行副本里的代码，请只使用可信目录。
 
 ## 真实模型评测
 

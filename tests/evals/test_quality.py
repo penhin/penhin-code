@@ -15,10 +15,14 @@ from tests.evals.test_cli import cli
 from tests.helpers import Provider, call, text
 
 
-def test_quality_menu_and_matched_repeats_on_isolated_source_trees(tmp_path):
+def test_quality_menu_lists_tasks_without_preparing_a_snapshot():
     listing = cli("quality", "list")
     assert listing.returncode == 0, listing.stderr
     assert len(json.loads(listing.stdout)) == 20
+
+
+@pytest.mark.history
+def test_matched_repeats_on_isolated_source_trees(tmp_path):
     root = tmp_path / "trials"
     result = cli("quality", "prepare", "--root", root, "--case", "skill", "--case", "queries", "--repeats", "2")
     assert result.returncode == 0, result.stderr
@@ -35,6 +39,7 @@ def test_quality_menu_and_matched_repeats_on_isolated_source_trees(tmp_path):
     assert target.read_text() == "changed"
 
 
+@pytest.mark.history
 def test_calibration_requires_every_held_out_case_to_fail_on_unmodified_code(tmp_path):
     root = tmp_path / "probe"
     setup = cli("quality", "prepare", "--root", root, "--case", "paths", "--case", "skill", "--repeats", "1")
@@ -47,6 +52,7 @@ def test_calibration_requires_every_held_out_case_to_fail_on_unmodified_code(tmp
     assert not list(root.glob("*/result.json"))
 
 
+@pytest.mark.history
 def test_first_submission_survives_restart_and_cannot_be_replaced(tmp_path, monkeypatch):
     trials.prepare(tmp_path, 1, ["queries"])
     provider = Provider(text("Basic query"), text("Deduplicated"))
@@ -92,6 +98,7 @@ def test_signature(tmp_path):
     })
 
 
+@pytest.mark.history
 def test_objective_grading_distinguishes_missing_failed_and_later_edited_work(tmp_path):
     trials.prepare(tmp_path, 1, ["skill", "tuple"])
     submission(tmp_path, "lstrip", "host-before")
@@ -104,6 +111,7 @@ def test_objective_grading_distinguishes_missing_failed_and_later_edited_work(tm
         trials.grade(tmp_path)
 
 
+@pytest.mark.history
 def test_blind_review_rejects_mismatched_trials_and_keeps_identity_private(tmp_path):
     baseline, candidate, out = (tmp_path / name for name in ("old-runtime", "new-runtime", "out"))
     for root in (baseline, candidate):
@@ -168,6 +176,7 @@ def test_compare_counts_each_task_once_for_sign_test_and_separates_later_rework(
     assert "11/12" in (tmp_path / "report.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.history
 def test_a_first_delivery_without_running_tests_cannot_pass(tmp_path):
     trials.prepare(tmp_path, 1, ["skill"])
     submission(tmp_path, "removeprefix", "runtime")
@@ -182,6 +191,7 @@ def test_a_first_delivery_without_running_tests_cannot_pass(tmp_path):
     assert not trials.score(tmp_path, key, case, record)["checks"]["first_delivery"]
 
 
+@pytest.mark.history
 def test_offline_host_check_loads_the_selected_commit_without_switching_worktrees():
     pinned = cli("quality", "host", "--host-ref", repository.REVISION)
     current = cli("quality", "host")
@@ -190,6 +200,7 @@ def test_offline_host_check_loads_the_selected_commit_without_switching_worktree
     assert cli("quality", "host", "--host-ref", "missing-commit-for-quality-test").returncode == 2
 
 
+@pytest.mark.history
 def test_unscripted_clarification_is_an_unfinished_delivery_not_an_endless_approval(tmp_path, monkeypatch):
     trials.prepare(tmp_path, 1, ["skill"])
     client = ModelClient(Provider(call("ask_user", {"questions": [{"question": "What should I fix?"}]})),

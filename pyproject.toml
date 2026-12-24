@@ -61,6 +61,8 @@ penhin_code = "src"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not history'"
+markers = ["history: requires the pinned Git snapshot for historical quality evaluations"]
 
 # Use path-based editable installs so Pylance/Pyright can resolve the src mapping.
 [tool.uv.config-settings-package]

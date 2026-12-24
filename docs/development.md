@@ -37,6 +37,8 @@ python -m pytest -q
 | 模型、配置、认证、权限、增强模块和 JSON 入口 | [src/](../src/) 根层模块 | `tests/` 根层的对应测试文件 |
 | 评测执行与评分 | [评测指南](../evals/README.md) | `tests/evals` |
 
+日常测试支持浅克隆。修改历史评测时，另在含有固定提交 `2526844` 的仓库中运行 `python -m pytest -q -m history tests/evals`。CI 将这些用例放在单独的 Linux 任务中。
+
 共用的离线模型和工具结果辅助函数在 [tests/helpers.py](../tests/helpers.py)，终端模拟在 [tests/terminal.py](../tests/terminal.py)。涉及发布包或目录调整时，先运行 `python -m pytest -q tests/test_package_boundaries.py` 检查包配置和依赖方向。
 
 ## 容易出错的地方
