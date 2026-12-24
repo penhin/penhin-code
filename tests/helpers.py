@@ -1,5 +1,7 @@
 """Offline providers shared by coding-host integration tests."""
 
+import json
+
 from penhin.models import LLMResponse, LLMUsage
 
 
@@ -47,3 +49,21 @@ def display_session(provider="deepseek", model="deepseek-v4-flash", window=200_0
 
     client = ModelClient(Provider(), model, provider_id=provider, context_window=window)
     return Session(CoreSession(), client)
+
+
+def results(session):
+    return [
+        json.loads(block["content"])
+        for message in session.messages
+        if isinstance(message["content"], list)
+        for block in message["content"]
+        if block.get("type") == "tool_result"
+    ]
+
+
+def submission(summary, identifier="submit"):
+    return call("submit_report", {"summary": summary}, identifier)
+
+
+def delivered(summary, identifier="submit"):
+    return submission(summary, identifier), text(summary)

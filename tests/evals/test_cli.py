@@ -1,6 +1,7 @@
 """Exercise the same entry point used for opt-in trials, without contacting a model."""
 
 import json
+from pathlib import Path
 import subprocess
 import sys
 
@@ -10,7 +11,7 @@ import pytest
 def cli(*args):
     return subprocess.run(
         [sys.executable, "-X", "utf8", "-m", "evals", *args],
-        text=True, encoding="utf-8", capture_output=True, timeout=30,
+        cwd=Path(__file__).resolve().parents[2], text=True, encoding="utf-8", capture_output=True, timeout=30,
     )
 
 

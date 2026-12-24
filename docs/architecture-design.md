@@ -608,7 +608,7 @@ Esc 走即时取消路径，取消当前 Agent 或插件命令；不能将取消
 
 ### 第二步 封装独立文本请求并迁移 auto-review
 
-**仓库与位置**：penhin 的 `src/models/client.py`、相关模型调用测试；penhin-code 的 [permissions.py 中的自动复核](../src/permissions.py)、[test_auto_review.py](../tests/test_auto_review.py)。
+**仓库与位置**：penhin 的 `src/models/client.py`、相关模型调用测试；penhin-code 的 [permissions.py 中的自动复核](../src/permissions.py)、[test_auto_review.py](../tests/tools/test_auto_review.py)。
 
 **工作**：在现有模型调用实现中分离独立请求状态，提供第 5.1 节的公共操作；复用认证、重试和取消。将 auto-review 改为调用文本接口，移除浅复制、continuation 写入和响应块解析；保留宿主判断规则及输出上限。
 
@@ -624,7 +624,7 @@ Esc 走即时取消路径，取消当前 Agent 或插件命令；不能将取消
 
 ### 第四步 使用原生上下文执行链简化 runner
 
-**仓库与位置**：penhin 的 Agent、请求准备、压缩及相关测试；penhin-code 的 [session.py](../src/agent/session.py)、[test_compact.py](../tests/test_compact.py)、runner 和 JSON 入口测试。
+**仓库与位置**：penhin 的 Agent、请求准备、压缩及相关测试；penhin-code 的 [session.py](../src/agent/session.py)、[test_compact.py](../tests/agent/test_compact.py)、runner 和 JSON 入口测试。
 
 **工作**：按第 6 节配置已有 `AutoCompaction` 和公开 Compactor；保留宿主过滤、提示和报告投影，逐步移除重复的预检及预算异常恢复循环。如果遇到不能由现有接口表达的通用行为，先在内核现有链路补齐并验证，再删除宿主旧路径。
 

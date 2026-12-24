@@ -10,6 +10,8 @@
 
 ## 目录布局
 
+完整的源码与测试目录对应表见[开发指南](development.md#代码边界与验证)。从旧版开发环境切换过来时，请刷新严格可编辑安装。内部导入路径由 `penhin_code.agent.coordinator` 改为 `penhin_code.coordinator.scheduler`，项目状态、分工和工作树分别从 `penhin_code.coordinator` 下的 `project`、`tasks`、`worktree` 导入。
+
 ```text
 src/
 ├── agent/          # 单个会话、上下文与执行报告

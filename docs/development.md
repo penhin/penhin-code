@@ -131,14 +131,26 @@ Penhin Code 通过 Penhin 0.1.2 的 `Agent(project_history=...)` 统一排除隐
 
 源码放在 `src/`。安装后的 Python 包名为 `penhin_code`，发行包名为 `penhin-code`。以下路径均相对于 `src/`。
 
-源码只保留 `agent/`、`cli/`、`tools/` 三个职责目录。模型连接、配置、认证等共享模块直接放在根层，不再通过 `runtime/` 或 `infrastructure/` 增加一级分类。
+按行为选择修改和验证的位置。模型连接、配置、认证等共享模块直接放在根层。
+
+| 想修改的行为 | 实现 | 离线验证 |
+| --- | --- | --- |
+| 单个会话执行、历史和上下文 | [agent](../src/agent/) | `python -m pytest -q tests/agent` |
+| 多会话调度、交接、记忆和工作树 | [coordinator](../src/coordinator/) | `python -m pytest -q tests/coordinator` |
+| 终端展示和命令交互 | [cli](../src/cli/) | `python -m pytest -q tests/cli` |
+| 文件、搜索、Shell 和进程 | [tools](../src/tools/) | `python -m pytest -q tests/tools` |
+| 评测题目、执行与评分 | [evals](../evals/) | `python -m pytest -q tests/evals` |
+
+共享模块、打包和导入检查在 `tests/` 根层。离线模型与工具结果辅助函数在 `tests/helpers.py`，无窗口终端操作在 `tests/terminal.py`。完整回归运行 `python -m pytest -q`。仓库评测的固定 Git 快照仍使用快照当时的测试路径。
+
+### 模块职责
 
 | 模块 | 职责 |
 | --- | --- |
 | `penhin` 依赖 | Agent 执行、原生工具校验、会话存储、恢复、压缩、Provider、认证、插件运行 |
 | `cli/` | `main.py` 管理输入队列、执行事件展示和交互续跑，`ui.py` 管理展示、界面语言、配色、状态栏、草稿及录音交互。`reply.py` 负责回复排版和文件跳转，`tool_preview.py` 提取工具卡片所需的预览信息。`audio.py` 隔离设备采集，`modules.py` 负责模块管理对话，`outputs.py` 负责报告展示 |
 | `cli/commands.py` | 命令声明、注册、补全，以及偏好设置和会话操作的小处理器。复杂登录与模型选择流程在 `cli/providers.py` |
-| `agent/` | `session.py` 统一执行、规划、澄清、模型与历史切换及资源关闭，`context.py` 构建模型请求并管理历史压缩 |
+| `agent/` | `session.py` 统一执行、规划、澄清、模型与历史切换及资源关闭，`context.py` 构建模型请求并管理历史压缩，`report.py` 记录本轮执行证据 |
 | `coordinator/scheduler.py`、`coordinator/tasks.py`、`cli/threads.py` | 分别负责会话调度、任务依赖与定向消息、主对话中的进度和决定 |
 | `coordinator/worktree.py`、`tools/workspace.py` | 管理可选的独立工作树、文件占用、跨进程写入互斥和专属输入范围 |
 | `coordinator/project.py` | 按工作区读写项目偏好、近期会话标识和项目记忆，提供按主题读取决策的工具 |

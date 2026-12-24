@@ -44,7 +44,7 @@ python -m evals coordinator grade --root "$root"
 
 逐轮数据的 `recall_details` 和 `reads` 包含会话 ID、内容版本和工具结果的估算 token 数。按会话和版本分组可以区分同一会话重读、跨会话各读一次和内容更新后的重读。目录搜索等没有快照的结果版本为空。估算值衡量原始工具结果长度，模型实际输入量看 `tokens.input_tokens`。
 
-离线自测使用 `python -m pytest -q tests/evals/test_coordinator.py`，只替换模型传输层。交互式终端回归另见 `tests/test_coordinator_terminal.py`。可以对照[首轮基线](../docs/evaluations/2026-12-23-coordinator.md)和[交付检查改动后的复测](../docs/evaluations/2026-12-24-coordinator.md)。
+离线自测使用 `python -m pytest -q tests/evals/test_coordinator.py`，只替换模型传输层。交互式终端回归另见 `tests/coordinator/test_terminal.py`。可以对照[首轮基线](../docs/evaluations/2026-12-23-coordinator.md)和[交付检查改动后的复测](../docs/evaluations/2026-12-24-coordinator.md)。
 
 ### 离线对比两个版本
 
@@ -74,7 +74,7 @@ python -m evals delivery resume --case "$scenario" --root "$root"
 python -m evals delivery grade --case "$scenario" --root "$root"
 ```
 
-`grade` 离线复评，全程通过要求两个阶段都有记录。查看目录里的 `start.json`、`resume.json` 和 `checks.json`。除校验退出码、输入值、输出和负责人外，还核对首轮是否登记并扣住交付、重启是否复用原会话、下游是否在校验通过后只启动一次、独立工作是否保持不变。恢复审批不计为新开工。另需人工核对主对话的汇报是否符合实际。离线回归运行 `python -m pytest -q tests/evals/test_delivery.py tests/test_coordinator_terminal.py`。
+`grade` 离线复评，全程通过要求两个阶段都有记录。查看目录里的 `start.json`、`resume.json` 和 `checks.json`。除校验退出码、输入值、输出和负责人外，还核对首轮是否登记并扣住交付、重启是否复用原会话、下游是否在校验通过后只启动一次、独立工作是否保持不变。恢复审批不计为新开工。另需人工核对主对话的汇报是否符合实际。离线回归运行 `python -m pytest -q tests/evals/test_delivery.py tests/coordinator/test_terminal.py`。
 
 参见[必需检查和失败转派实测](../docs/evaluations/2026-12-24-coordinator-checks.md)和[受阻交付实测](../docs/evaluations/2026-12-24-coordinator-delivery.md)。
 

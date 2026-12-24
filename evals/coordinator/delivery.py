@@ -6,7 +6,6 @@ import json
 import os
 from contextlib import chdir, contextmanager
 from dataclasses import dataclass
-from pathlib import Path
 from time import monotonic
 from unittest.mock import patch
 
