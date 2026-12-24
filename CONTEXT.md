@@ -1,69 +1,31 @@
-# Penhin Code
+# Penhin Code domain language
 
-Penhin Code is a local coding host built around the Penhin agent core.
+## Coding and coordination
 
-## Language
+| Term | Meaning |
+| --- | --- |
+| Penhin | The reusable core that executes model and tool calls, persists conversations and manages plugins. |
+| Coding Host | Penhin Code supplies workspace tools, approval rules, task coordination and the terminal and JSON entry points. |
+| Session | A durable conversation with checkpoints, completed results and pending requests. |
+| Solo | A user works directly with one coding session. |
+| Coordinator | The main conversation that delegates work, routes follow-ups and reports results to the user. |
+| Worker | An agent carrying out an assignment in a child session. The session can outlive the worker. |
+| Task Plan | A group of assignments with owners, dependencies, required edits and checks. |
+| Handoff | Acceptance of a worker’s submission after the host verifies the declared conditions. Dependent tasks wait for all required handoffs. |
+| Planning Dialogue | A conversation in which the user reviews a proposed plan before implementation. |
+| Clarification | A request for information. The answer grants no tool permission. |
+| Tool Invocation | A single call governed by the host’s current policy and recorded by Penhin. |
+| Read Snapshot | Evidence of the file version inspected before an edit. |
 
-**Penhin**:
-The reusable agent core that owns execution, durable conversations, and plugin composition.
-_Avoid_: Coding CLI
+## Extensions
 
-**Coding Host**:
-The application that gives Penhin a coding identity, workspace access, permission policy, and terminal interaction. It owns the public extension contracts and admission policy for its coding workflows.
-_Avoid_: Second agent core
-
-**Enhancement**:
-An optional user-facing capability, such as voice input, that improves a complete workflow. The host determines its presentation; an enhancement is not necessarily one plugin or one package.
-_Avoid_: Plugin package, host resource
-
-**Enhancement Module**:
-An independently installable implementation of an optional enhancement, with its own package dependencies. Choosing to install it does not activate its workflow; official maintenance does not imply default inclusion.
-_Avoid_: Built-in feature, enabled capability
-
-**Plugin**:
-A bundle of extension behavior with its own identity and Penhin-managed lifetime. It may serve a particular application or domain; reuse depends on compatible public contracts and host admission.
-_Avoid_: Enhancement, universally compatible extension
-
-**Contract Fixture**:
-A test implementation used to verify Penhin's extension contracts, including package discovery and lifecycle. It is not an enhancement offered to users.
-_Avoid_: Delivered feature, product plugin
-
-**Host Capability**:
-A resource access contract provided by the host for one extension invocation, such as editing the current draft or recording audio. It supports an enhancement's implementation rather than naming the user-facing feature.
-_Avoid_: Enhancement, installed plugin
-
-**Host Admission**:
-The host's decision about which extension sources and implementations it permits. Admission is separate from technical compatibility, user activation, and permission for a particular operation.
-_Avoid_: Discovery, compatibility check, tool approval
-
-**PluginRuntime**:
-The Penhin-owned lifetime boundary for the plugins active in a host.
-_Avoid_: Plugin manager, plugin loader
-
-**Plugin Command**:
-A user-triggered local operation contributed by a Plugin, with access to its declared host capabilities.
-_Avoid_: Model tool, submitted prompt
-
-**Draft**:
-The user's ordinary editable text before submission, separate from credential, selection, and question inputs.
-_Avoid_: Session message, tool result
-
-**Session**:
-A durable Penhin conversation, including pending requests and completed tool results.
-_Avoid_: Job, task tracker
-
-**Planning Dialogue**:
-The coding host's conversation for clarifying requirements and obtaining approval of one complete plan.
-_Avoid_: Tool permission, task tracker
-
-**Clarification**:
-A request for user information whose answer grants neither implementation approval nor tool permission.
-_Avoid_: Approval
-
-**Tool Invocation**:
-One execution governed by the host's current policy and recorded by Penhin.
-_Avoid_: Tool Effect, Tool Outcome
-
-**Read Snapshot**:
-File evidence used to detect changes between inspection and a proposed edit.
-_Avoid_: File lock, backup
+| Term | Meaning |
+| --- | --- |
+| Enhancement | An optional workflow available to users, such as voice input. |
+| Enhancement Module | An installable implementation of an enhancement. Activation is a separate step. |
+| Plugin | Extension behavior with its own identity and a lifecycle managed by Penhin’s `PluginRuntime`. |
+| Plugin Command | A user-triggered local operation contributed by a plugin. |
+| Host Capability | Access to a host resource for one invocation, such as editing a draft or recording audio. |
+| Host Admission | The host’s decision to accept an extension source or implementation. Each tool call still follows the current permission policy. |
+| Draft | The user’s editable, unsent text in the ordinary input field. |
+| Contract Fixture | A test implementation used to verify discovery, behavior and lifecycle. |

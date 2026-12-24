@@ -13,7 +13,7 @@
 
 改进 Penhin Code 的行为时，优先在独立源码副本里让本地 Penhin Code 亲自排查、写回归测试和修改源码。外层开发者负责设计真实任务、观察过程和独立验收。正在接受评估的 Penhin Code 直接完成分配的工作，避免递归启动自身。
 
-按出现顺序记录偏差，每轮聚焦一个可复现的问题。先把失败证据交回原会话修正，再用加载了新源码的进程重跑原任务和一个未提前透露的变体。记录剩余缺陷后再进入下一轮。实机运行受阻时，继续可做的离线验证，注明阻碍和人工接手的部分。可参考[自修复实测](docs/evaluations/2026-12-22-self-repair.md)。
+按出现顺序记录偏差，每轮聚焦一个可复现的问题。先把失败证据交回原会话修正，再用加载了新源码的进程重跑原任务和一个未提前透露的变体。记录剩余缺陷后再进入下一轮。实机运行受阻时，继续可做的离线验证，注明阻碍和人工接手的部分。运行和验收方法见[评测指南](evals/README.md)。
 
 ## README
 
@@ -25,12 +25,12 @@
 
 ### Issue tracker
 
-Issues and specs are tracked in this repository's GitHub Issues. See `docs/agents/issue-tracker.md`.
+Track issues and specs in [GitHub Issues](https://github.com/penhin/penhin-code/issues).
 
 ### Triage labels
 
-Uses the default canonical labels. See `docs/agents/triage-labels.md`.
+Use the default canonical [triage labels](https://github.com/penhin/penhin-code/labels).
 
 ### Domain docs
 
-Uses a single-context layout: root `CONTEXT.md` and `docs/adr/`. See `docs/agents/domain.md`.
+Use [CONTEXT.md](CONTEXT.md) for shared domain language and `docs/adr/` for architecture decisions.
