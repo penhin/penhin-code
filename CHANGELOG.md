@@ -8,6 +8,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Added
 
+- Serialize overlapping Coordinator edits and reserve files across local terminals. Support opt-in Git worktrees for verified file delivery.
+- Assign read-only reviewers, reserve private inputs with `/access` and run an assigned check with `run_required_check()`.
 - Render Markdown replies, expandable code blocks, workspace file links, task details and tool summaries in the terminal. Keep the reading position stable during streaming.
 - Show checkpoint and prompt counts with `/chat history`. Use `/chat history all` to list revisions.
 - Search multiple literals with one read, resume matching snapshots across restarts and reuse snapshot IDs returned by edits. File reads default to 200 lines.
@@ -16,6 +18,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Changed
 
+- Review memory suggestions with `/memory --accept` or `/memory --reject` in every permission mode. Work continues while you decide.
+- Share selected project decisions with workers, shorten repeated file pages and decisions in model requests, and stop repeated failed tool attempts.
 - Show five common actions on `/`. Type a name to find more commands and skills, or use `/help` for the command list. Use `/module` in chat. Plain `module` is now a message.
 - Move language and tool permissions to `/settings` alongside terminal color preferences. Keep `/logout` separate. Manage conversation names, branches, history and compaction from `/chat`.
 - Shorten `/status` and `--sessions` output. Keep mode and model on the first status row and permissions and context usage on the second. Switch modes with Ctrl+T or permissions with Shift+Tab without submitting the draft.

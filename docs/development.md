@@ -75,7 +75,9 @@ Shell 在审批前与执行前使用相同预检，拒绝时给出具体路径�
 
 `bash` 契约版本 5 增加 `tail_lines`。行数限制在日志脱敏、保存后分别作用于两路预览。`meta.truncated` 表示预览有截断，`storage_truncated` 表示对应日志达到保存上限。命令报告保留原始 Shell 的 `returncode` 和进程状态。常见测试命令把输出送入管道时，报告和工具结果的 `meta` 都标记 `test_pipeline`。管道返回 0 时，工具返回 `unverified_test_exit` 和下一步建议。非零退出、超时和取消沿用原有语义。识别只用于诊断，不改写命令、不影响授权，也不会自动重放。
 
-每次新建工具审批，`waiting.payload.reason` 记录原因，`report.approval_reasons` 按原因累加。默认 Shell 审批计入 `bash.default`，自动复核转人工时使用 `bash.` 加复核原因，例如 `bash.compound_or_unsupported`。文件写入、项目记忆和插件调用分别计入 `edit`、`remember_project` 和 `plugin`。已放行、预检阻止、澄清问题和重复展示均不计入。
+每次新建工具审批，`waiting.payload.reason` 记录原因，`report.approval_reasons` 按原因累加。默认 Shell 审批计入 `bash.default`，自动复核转人工时使用 `bash.` 加复核原因，例如 `bash.compound_or_unsupported`。文件写入和插件调用分别计入 `edit` 和 `plugin`。记忆建议由终端单独确认。已放行、预检阻止、澄清问题和重复展示均不计入。
+
+指定校验的工具契约包含实际 Shell 路径和命令。无参数的 `run_required_check()` 复用 Shell 预检、审批、执行和报告链路。编辑、读取或命令连续失败两次时，宿主会拒绝下一次完全相同的调用并提示排查。相同命令改变输出行数也算重试。用户明确拒绝的同一操作在本轮保持拒绝，新用户请求开始新的报告。
 
 宿主启用内核的 64 KiB 工具结果预算。包括插件在内的超大结果保存为本地输出，模型收到有限预览和引用，并保留原来的错误状态。普通运行和审批/澄清恢复使用相同的上下文超限处理：压缩后继续已提交的执行，不重新提交问题、批准或重跑已完成工具。上下文数字是宿主投影估算，插件变换可能增加内容。内核在全部变换完成后执行最终预算检查。`/status` 重新估算当前会话，并显示最近的模型用量和压缩前后估算。`/chat compact [提示]` 对已完成的单轮对话也可摘要，超长历史按摘要模型的预算分段处理，未完成请求和工具交换保持完整。成功后显示压缩前后数字并刷新状态栏。摘要失败或取消时保留原历史。
 
@@ -138,6 +140,7 @@ Penhin Code 通过 Penhin 0.1.2 的 `Agent(project_history=...)` 统一排除隐
 | `cli/commands.py` | 命令声明、注册、补全，以及偏好设置和会话操作的小处理器。复杂登录与模型选择流程在 `cli/providers.py` |
 | `agent/` | `session.py` 统一执行、规划、澄清、模型与历史切换及资源关闭，`context.py` 构建模型请求并管理历史压缩 |
 | `agent/coordinator.py`、`agent/tasks.py`、`cli/threads.py` | 分别负责会话调度、任务依赖与定向消息、主对话中的进度和决定 |
+| `agent/worktree.py`、`tools/workspace.py` | 管理可选的独立工作树、文件占用、跨进程写入互斥和专属输入范围 |
 | `agent/project.py` | 按工作区读写项目偏好、近期会话标识和项目记忆，提供按主题读取决策的工具 |
 | `tools/` | `files.py` 定义和执行 read/edit，`shell.py` 定义命令工具及限制，`processes.py` 选择 Shell、流式读取输出并清理前台进程，`workspace.py` 管理工作区及资源归属，`outputs.py` 管理工具输出 |
 | `permissions.py` | 权限模式、决策、审批动作及标签、回复处理与会话授权。工具专属校验与预览归工具模块 |
