@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ from threading import RLock
 from typing import Callable
 from weakref import WeakValueDictionary
 
+from filelock import FileLock, Timeout
 from penhin.cancellation import current_cancellation
 
 from penhin_code.result import Result
@@ -70,6 +72,49 @@ _writers: WeakValueDictionary[Path, RLock] = WeakValueDictionary()
 _writers_lock = RLock()
 
 
+def target_path(root: Path, name: str) -> Path:
+    """Canonical target for scheduling and file ownership, including Windows path aliases."""
+    if not name.strip():
+        raise ValueError("Provide a workspace file")
+    path = root / name
+    resolved = path.resolve()
+    if (not resolved.is_relative_to(root) or resolved == root or resolved != Path(os.path.abspath(path))
+            or any(is_ignored_name(p) for p in resolved.relative_to(root).parts) or resolved.is_dir()):
+        raise ValueError(f"Not a writable workspace file: {name}")
+    return resolved
+
+
+class FileClaims:
+    """Hold a worker's paths across tool calls and approval waits. The OS releases locks on exit."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.held = {}
+
+    def reserve(self, names):
+        targets = {target_path(self.root, name) for name in names}
+        acquired = {}
+        try:
+            for path in sorted(targets - self.held.keys()):
+                key = hashlib.sha256(os.fsencode(os.path.normcase(str(path)))).hexdigest()
+                lock = FileLock(self.root / ".penhin" / "writers" / (key + ".lock"), thread_local=False)
+                try:
+                    lock.acquire(timeout=0)
+                except Timeout:
+                    raise ValueError(f"Another task owns {path.relative_to(self.root)}. Wait for its handoff.") from None
+                acquired[path] = lock
+        except BaseException:
+            for lock in acquired.values():
+                lock.release()
+            raise
+        self.held.update(acquired)
+
+    def close(self):
+        for lock in self.held.values():
+            lock.release()
+        self.held.clear()
+
+
 @dataclass
 class Workspace:
     root: Path
@@ -78,12 +123,45 @@ class Workspace:
     cache: ToolResultCache = field(default_factory=ToolResultCache)
     on_output: Callable | None = None
     on_command: Callable | None = None
+    claims: FileClaims | None = None
+    hidden_inputs: frozenset[Path] = frozenset()
+    reader_inputs: frozenset[Path] = frozenset()
 
     def __post_init__(self) -> None:
         self.root = self.root.resolve()
-        self.outputs = OutputStore(self.root / ".penhin" / "outputs")
+        self.storage_root = self.claims.root if self.claims else self.root
+        self.outputs = OutputStore(self.storage_root / ".penhin" / "outputs")
         with _writers_lock:
             self._writes = _writers.setdefault(self.root, RLock())
+
+    @contextmanager
+    def editing(self, paths):
+        with self.writing():
+            claims = self.claims or FileClaims(self.root)
+            try:
+                claims.reserve(str(p.relative_to(self.root)) for p in paths)
+                yield
+            finally:
+                if self.claims is None:
+                    claims.close()
+
+    def set_inputs(self, owners: dict[str, str], reader: str):
+        hidden = frozenset(self.root / name for name, owner in owners.items() if owner != reader)
+        allowed = frozenset(self.root / name for name, owner in owners.items() if owner == reader)
+        if (hidden, allowed) != (self.hidden_inputs, self.reader_inputs):
+            self.cache.clear()
+            self.snapshots.clear()
+            self.hidden_inputs, self.reader_inputs = hidden, allowed
+
+    def visible(self, path: Path) -> bool:
+        if not self.hidden_inputs and not self.reader_inputs:
+            return True
+        resolved = path.resolve()
+        if resolved in self.hidden_inputs:
+            return False
+        return not self.reader_inputs or resolved in self.reader_inputs or any(
+            resolved in file.parents for file in self.reader_inputs
+        )
 
     @contextmanager
     def writing(self, cancellation=None):
@@ -95,7 +173,20 @@ class Workspace:
         try:
             if cancellation:
                 cancellation.check()
-            yield
+            lock = FileLock(self.root / ".penhin" / "writing.lock")
+            while True:
+                try:
+                    lock.acquire(timeout=0.05)
+                    break
+                except Timeout:
+                    if cancellation:
+                        cancellation.check()
+            try:
+                if cancellation:
+                    cancellation.check()
+                yield
+            finally:
+                lock.release()
         finally:
             self._writes.release()
 

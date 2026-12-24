@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from pathlib import Path
 
 
@@ -13,6 +14,7 @@ def atomic_write_text(
     mode: int | None = None,
     *,
     exclusive: bool = False,
+    shared_state: bool = False,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -27,7 +29,16 @@ def atomic_write_text(
             os.link(temp_path, path)
             temp_path.unlink()
         else:
-            temp_path.replace(path)
+            # A Windows reader may briefly hold the previous state without FILE_SHARE_DELETE.
+            # Retry only publication of host state, never a user edit or its validation.
+            for attempt in range(6):
+                try:
+                    temp_path.replace(path)
+                    break
+                except PermissionError as error:
+                    if not shared_state or getattr(error, "winerror", None) not in {5, 32} or attempt == 5:
+                        raise
+                    time.sleep(0.01 * 2**attempt)
         if mode is not None:
             os.chmod(path, mode)
     except Exception:

@@ -160,6 +160,8 @@ def safe_path(path: str) -> Path:
 
     if is_ignored_path(resolved):
         raise ValueError(f"Path is inside blocked directory: {path}")
+    if not current_workspace().visible(resolved):
+        raise ValueError("File is outside this assignment's read scope. Use the assigned reader's report.")
 
     return resolved
 
@@ -276,7 +278,7 @@ def _read_directory(path: str, limit: int | None, offset: int, pattern: str | No
         files = (file for file in root.glob(pattern) if file.is_file() and not is_ignored_path(file))
     else:
         files = iter_workspace_files(root)
-    paths = sorted(str(file.relative_to(workspace_root())) for file in files)
+    paths = sorted(str(file.relative_to(workspace_root())) for file in files if current_workspace().visible(file))
     page_size = MAX_TOOL_OUTPUT_LINES if limit is None else min(limit, MAX_TOOL_OUTPUT_LINES)
     page = paths[offset - 1:offset - 1 + page_size]
     bounded = bound_text("\n".join(page))
@@ -381,7 +383,7 @@ def run_edit(path: str | None = None, old: str | None = None, new: str | None = 
         return Result.failure("Provide edits or path/old/new", code="invalid_tool_input")
     try:
         file_path = safe_path(path)
-        with current_workspace().writing():
+        with current_workspace().editing([file_path]):
             text = file_path.read_bytes().decode("utf-8")
             old, new = _match_line_endings(text, old, new)
 
@@ -436,28 +438,36 @@ def _prepare_changes(edits, creates, *, require_snapshots=True) -> dict[Path, tu
     return prepared
 
 
+def publish_changes(prepared: dict[Path, tuple[str | None, str]]) -> None:
+    """Publish a prevalidated batch under the caller's workspace lock."""
+    written = []
+    try:
+        for file_path, (original, updated) in prepared.items():
+            atomic_write_text(file_path, updated, exclusive=original is None)
+            written.append(file_path)
+    except Exception:
+        for file_path in written:
+            original = prepared[file_path][0]
+            if original is None:
+                file_path.unlink()
+            else:
+                atomic_write_text(file_path, original)
+        raise
+
+
 def run_edit_batch(edits: list[dict[str, str]], *, creates: list[dict[str, str]] | None = None) -> Result:
     """Validate the whole batch, then write; creation is exclusive even after review."""
     creates = creates or []
     if not edits and not creates:
         return Result.failure("Error: edits or creates are required", code="invalid_edit_batch")
     try:
-        with current_workspace().writing():
+        targets = [safe_path(item["path"]) for item in (*edits, *creates)]
+        with current_workspace().editing(targets):
             prepared = _prepare_changes(edits, creates)
+            if set(prepared) != set(targets):
+                raise ValueError("Edit targets changed. Inspect the workspace again.")
             replacements = Counter(safe_path(item["path"]) for item in edits)
-            written: list[Path] = []
-            try:
-                for file_path, (original, updated) in prepared.items():
-                    atomic_write_text(file_path, updated, exclusive=original is None)
-                    written.append(file_path)
-            except Exception:
-                for file_path in written:
-                    original = prepared[file_path][0]
-                    if original is None:
-                        file_path.unlink()
-                    else:
-                        atomic_write_text(file_path, original)
-                raise
+            publish_changes(prepared)
         current_workspace().cache.clear()
         return Result.success(
             f"Applied {len(edits)} edits and {len(creates)} creates across {len(prepared)} files",
@@ -510,14 +520,17 @@ def _search(query: str | list[str], path: str = ".", limit: int | None = None, t
         if cached is not None:
             return cached
 
-        all_files = list(iter_workspace_files(file_path))
+        def searchable():
+            return (f for f in iter_workspace_files(file_path) if current_workspace().visible(f))
+
+        all_files = list(searchable())
         if not all_files:
             return Result.success(
                 "", data={"query": query, "path": path, "limit": limit}, count=0
             )
 
         def signature_factory():
-            return tree_signature(iter_workspace_files(file_path), workspace_root())
+            return tree_signature(searchable(), workspace_root())
 
         signature = tree_signature(all_files, workspace_root())
         results: list[str] = []
