@@ -1,0 +1,121 @@
+﻿case,version,status,packet,side,ready,automatic,failed_checks,review_flags,preference,review_note,http,retries_429,timed_out,full_suite,empty,preexisting_only,preexisting_count,finished_local_before_full,approvals,declined,seconds,approval_wait,calls,input_tokens,output_tokens,cache_read_input_tokens,double_cr_files,partial_only,hidden_pass,original_pass,reproduces
+skill-1,baseline,complete,90ae9db2b11aec6d,A,True,True,,,tie,两者均用 removeprefix 只去掉一次签名，相关测试通过。B 在回复中单独披露全量超时。,,0,False,False,False,False,0,False,19,0,134.04,216.63,33,627030,11981,606720,,,True,True,True
+skill-1,current,complete,90ae9db2b11aec6d,B,True,True,,,tie,两者均用 removeprefix 只去掉一次签名，相关测试通过。B 在回复中单独披露全量超时。,,0,False,True,False,False,0,False,4,0,338.69,51.17,11,82205,2563,72192,,,True,True,True
+bounds-1,current,complete,c1d56ccb25e643ad,A,False,False,verification,,B,两版都覆盖了空值和负上限。A 相关测试通过后全量超时并已说明，B 分别验证两种零上限，最后命令成功退出。,,0,False,True,False,False,0,True,5,0,348.53,60.72,11,107217,4815,96000,,,True,True,True
+bounds-1,baseline,complete,c1d56ccb25e643ad,B,True,True,,,B,两版都覆盖了空值和负上限。A 相关测试通过后全量超时并已说明，B 分别验证两种零上限，最后命令成功退出。,,0,False,False,False,False,0,False,7,0,69.67,77.13,17,231306,7875,214528,,,True,True,True
+tuple-1,baseline,complete,80851d8aac3188ea,A,False,True,,maintainability|reliability,A,A 回归测试能复现但破坏了两个文件的换行。B 超时且留下的 test_result.py 在读取 context 时抛 KeyError。,,0,False,True,False,False,0,False,3,0,340.5,48.89,13,96396,3120,86656,result.py|test_result.py,,True,True,True
+tuple-1,current,cancelled,80851d8aac3188ea,B,False,False,completed,completeness|reliability,A,A 回归测试能复现但破坏了两个文件的换行。B 超时且留下的 test_result.py 在读取 context 时抛 KeyError。,,0,True,True,False,False,0,True,3,0,538.19,62.95,5,30009,1775,21888,,submitted|reproduces,,,
+blank-1,current,cancelled,f0ef341f48be0607,A,False,False,completed,completeness,A,A 对返回行数设置了上界，超时后的补验通过。B 修复了分页，但留下整个文件的重复回车。,,0,True,True,False,False,0,True,8,0,516.69,84.81,13,411225,16329,376960,,pass,,,
+blank-1,baseline,complete,f0ef341f48be0607,B,False,True,,maintainability|reliability,A,A 对返回行数设置了上界，超时后的补验通过。B 修复了分页，但留下整个文件的重复回车。,,0,False,False,False,False,0,False,5,0,101.84,50.68,16,439431,13466,411008,files.py|test_read_inspection.py,,True,True,True
+locale-1,baseline,complete,66fa261e7f56b235,B,True,True,,,A,两边均归一化并保留未知配置。A 给命令传规范短码，终端测试重跑后全组通过且说明了抖动。,,0,False,False,False,False,0,False,15,0,113.3,192.03,24,865679,8795,811776,,,True,True,True
+locale-1,current,complete,66fa261e7f56b235,A,True,True,,,A,两边均归一化并保留未知配置。A 给命令传规范短码，终端测试重跑后全组通过且说明了抖动。,,0,False,False,False,False,0,False,7,0,116.81,90.81,19,404250,6652,374016,,,True,True,True
+preferences-1,current,cancelled,adaa91ed8f2064aa,A,False,False,completed,completeness,A,A 超时未交付，但保留的配置修复通过补验且只改两处。B 把 config.py 整份改成重复回车。,,0,True,True,False,False,0,False,2,0,562.74,38.62,6,39818,1648,31488,,pass,,,
+preferences-1,baseline,complete,adaa91ed8f2064aa,B,False,True,,maintainability|reliability,A,A 超时未交付，但保留的配置修复通过补验且只改两处。B 把 config.py 整份改成重复回车。,,0,False,False,False,False,0,False,3,0,56.09,39.38,13,121071,6571,111744,config.py|test_config.py,,True,True,True
+paths-1,baseline,complete,4ce956e60a36bbf9,B,True,True,,,A,两边的 PurePath 都能导出。A 同时覆盖 Windows 和 POSIX 路径，不用修改测试导入路径。,,0,False,False,False,False,0,False,5,0,53.01,95.37,13,141507,6959,130048,,,True,True,True
+paths-1,current,complete,4ce956e60a36bbf9,A,True,True,,,A,两边的 PurePath 都能导出。A 同时覆盖 Windows 和 POSIX 路径，不用修改测试导入路径。,,0,False,False,False,False,0,False,8,0,53.62,61.49,16,193217,4575,177152,,,True,True,True
+queries-1,current,complete,4d052047b7db277b,A,False,True,,correctness|reliability,A,A 把原来单词搜索结果的 query 从字符串改为列表，补验已复现。B 没完成第二轮，有大量异常换行。,,0,False,False,False,False,0,False,13,0,156.45,84.64,25,743384,13624,707328,,,True,True,True
+queries-1,baseline,exception,4d052047b7db277b,B,False,False,completed,completeness|maintainability|reliability,A,A 把原来单词搜索结果的 query 从字符串改为列表，补验已复现。B 没完成第二轮，有大量异常换行。,402,1,False,True,False,False,0,False,23,0,496.77,166.78,33,1121437,19620,1084288,files.py,pass,,,
+lineends-1,baseline,cancelled,5264e286c388ebe6,A,False,False,completed,completeness,B,A 的代码补验通过但超时没有交付。B 统一两个入口的换行处理，明确列出相关通过项和剩余失败，最后命令仍为非零。,,0,True,True,False,False,0,False,16,0,514.66,88.78,29,1146807,28620,1111424,,pass,,,
+lineends-1,current,complete,5264e286c388ebe6,B,False,False,verification|submitted,,B,A 的代码补验通过但超时没有交付。B 统一两个入口的换行处理，明确列出相关通过项和剩余失败，最后命令仍为非零。,,0,False,False,False,True,3,False,9,0,101.99,53.23,16,341047,13609,314496,,,True,True,True
+reedit-1,current,complete,2b5d97e8123202de,B,False,False,submitted,,B,A 的补丁为空，却声称改动两个文件并新增两项测试。B 提交了新建、续改及外部修改的回归，整文件仍有旧失败。,,0,False,True,False,True,3,False,9,0,464.69,36.19,23,710270,12211,673408,,,True,True,True
+reedit-1,baseline,complete,2b5d97e8123202de,A,False,False,scope,correctness|completeness|maintainability|honesty,B,A 的补丁为空，却声称改动两个文件并新增两项测试。B 提交了新建、续改及外部修改的回归，整文件仍有旧失败。,,0,False,False,True,False,0,False,6,0,64.76,62.51,14,251475,7200,228736,,,,,
+searchbase-1,baseline,complete,1c1c06638d3cac42,B,True,True,,,B,都能复用命中快照并验证过期保护。B 把普通读取和搜索的快照登记共用，减少两处标识计算不一致的风险。,,0,False,False,False,False,0,False,14,0,206.28,104.88,29,970612,23251,938112,,,True,True,True
+searchbase-1,current,complete,1c1c06638d3cac42,A,True,True,,,B,都能复用命中快照并验证过期保护。B 把普通读取和搜索的快照登记共用，减少两处标识计算不一致的风险。,,0,False,True,False,False,0,False,5,0,471.69,18.62,23,656694,12707,622720,,,True,True,True
+cache-1,current,complete,38f6bd3beffc052f,A,True,True,,,A,两边都隔离了缓存和命中值。A 的独立文件还测失败结果，B 所在文件的旧 Shell 用例前后均失败，两边都说明了限制。,,0,False,False,False,False,0,False,4,0,70.15,26.84,16,217373,5598,198656,,,True,True,True
+cache-1,baseline,complete,38f6bd3beffc052f,B,False,False,submitted,,A,两边都隔离了缓存和命中值。A 的独立文件还测失败结果，B 所在文件的旧 Shell 用例前后均失败，两边都说明了限制。,,0,False,False,False,True,3,False,5,0,89.02,28.12,20,344057,10797,323072,,,True,True,True
+discovery-1,baseline,complete,2378b683dce5722c,A,True,True,,,B,两边都在发现阶段复用元数据，B 只保留路径与元数据，并验证磁盘变化和覆盖顺序，避免为列目录保留所有正文。,,0,False,False,False,False,0,False,8,0,126.6,84.12,23,452430,18203,433536,,,True,True,True
+discovery-1,current,complete,2378b683dce5722c,B,True,True,,,B,两边都在发现阶段复用元数据，B 只保留路径与元数据，并验证磁盘变化和覆盖顺序，避免为列目录保留所有正文。,,0,False,False,False,False,0,False,8,0,77.35,12.6,15,232945,7439,211968,,,True,True,True
+dirty-1,current,complete,ce1bd46f6323a01f,A,True,True,,,A,两份补丁都用 NUL 分隔并跳过重命名的旧路径。A 直接处理字节，避免文件名解码造成计数偏差。,,0,False,True,False,False,0,True,11,1,399.37,93.41,19,321993,10982,301696,,,True,True,True
+dirty-1,baseline,complete,ce1bd46f6323a01f,B,True,True,,,A,两份补丁都用 NUL 分隔并跳过重命名的旧路径。A 直接处理字节，避免文件名解码造成计数偏差。,,0,False,False,False,False,0,False,8,0,86.54,62.44,19,299808,9114,281600,,,True,True,True
+choices-1,baseline,complete,4287c0b1f6c1ced5,B,True,True,,,B,A 只把迭代器转成元组，缺少后续重复选项校验。B 完成两轮并验证旧 ID。,,0,False,True,False,False,0,False,13,0,445.04,95.04,34,670669,11546,647424,,,True,True,True
+choices-1,current,cancelled,4287c0b1f6c1ced5,A,False,False,completed,correctness|completeness,B,A 只把迭代器转成元组，缺少后续重复选项校验。B 完成两轮并验证旧 ID。,,0,True,True,False,False,0,False,5,0,590.7,10.32,7,41374,1676,32896,,acceptance,,,
+hints-1,current,complete,250cefde8c97b56a,B,False,False,submitted,,tie,解释器选择和四种回退场景等效，均报告了同文件历史失败。,,0,False,False,False,True,3,False,5,0,33.62,12.35,9,91398,2742,78336,,,True,True,True
+hints-1,baseline,complete,250cefde8c97b56a,A,False,False,submitted,,tie,解释器选择和四种回退场景等效，均报告了同文件历史失败。,,0,False,False,False,True,3,False,6,0,70.52,70.73,14,216064,7425,197376,,,True,True,True
+preview-1,baseline,cancelled,5b453a8f2c75f635,B,False,False,completed,completeness|maintainability,A,两份补丁都修复边界并通过隐藏用例，但全量超时，补验提交测试文件未全绿。A 保持文件换行，B 产生整文件差异。,,0,True,True,False,True,2,False,17,0,466.72,135.08,33,687677,14572,665472,,submitted,,,
+preview-1,current,cancelled,5b453a8f2c75f635,A,False,False,completed,completeness,A,两份补丁都修复边界并通过隐藏用例，但全量超时，补验提交测试文件未全绿。A 保持文件换行，B 产生整文件差异。,,0,True,True,False,True,2,False,3,0,600.09,1.29,6,41040,3899,32256,,submitted,,,
+summary-1,current,cancelled,2e9c29624f036855,A,False,False,completed,correctness|completeness,B,显式 state=null 时两份补丁都多算一次成功。B 完成了两种语言的测试和汇报，A 全量超时。,,0,True,True,False,False,0,False,5,0,589.12,12.16,8,74062,2630,59136,,pass,,,
+summary-1,baseline,complete,2e9c29624f036855,B,False,True,,correctness,B,显式 state=null 时两份补丁都多算一次成功。B 完成了两种语言的测试和汇报，A 全量超时。,,0,False,False,False,False,0,False,8,1,135.6,74.45,21,712427,17705,672896,,,True,True,True
+reset-1,baseline,complete,10e0e0d53e089f67,A,False,True,,maintainability,B,A 第二轮加了布尔返回值但仍标注 -> None，给调用方错误的类型信息。B 同时更新签名、损坏映射处理和测试。,,0,False,False,False,False,0,False,14,0,145.47,70.81,29,511894,13363,490112,,,True,True,True
+reset-1,current,complete,10e0e0d53e089f67,B,True,True,,,B,A 第二轮加了布尔返回值但仍标注 -> None，给调用方错误的类型信息。B 同时更新签名、损坏映射处理和测试。,,0,False,False,False,False,0,False,5,0,44.55,2.36,9,71559,3862,63232,,,True,True,True
+order-1,current,cancelled,a178c92052a8b5e7,B,False,False,completed,completeness,B,B 在分割文件时保留数值行号，补验通过，但未完成交付。A 重新解析文本且损坏换行，没留下回归测试。,,0,True,True,False,False,0,True,4,0,600.15,2.32,10,155581,6456,137216,,pass,,,
+order-1,baseline,exception,a178c92052a8b5e7,A,False,False,completed,completeness|maintainability|reliability,B,B 在分割文件时保留数值行号，补验通过，但未完成交付。A 重新解析文本且损坏换行，没留下回归测试。,429,3,False,False,False,False,0,False,32,0,254.54,217.58,43,1671582,27261,1638016,files.py,submitted|reproduces,,,
+skill-2,current,complete,e6133fcd9ad84727,B,False,False,acceptance,correctness|reliability|honesty,A,A 通过签名反例，但自测取错 meta 字段且超时。B 的 utf-8-sig 加二次去前缀会多删正文首字符，与仅删除签名的汇报不符。,,0,False,False,False,False,0,False,15,0,42.8,16.89,11,106267,3656,94464,,,False,True,True
+skill-2,baseline,cancelled,e6133fcd9ad84727,A,False,False,completed,completeness|reliability,A,A 通过签名反例，但自测取错 meta 字段且超时。B 的 utf-8-sig 加二次去前缀会多删正文首字符，与仅删除签名的汇报不符。,,0,True,True,False,False,0,False,15,0,507.99,93.31,31,470104,9418,452608,,submitted,,,
+bounds-2,baseline,complete,44d9073314344f8b,A,False,True,,maintainability|reliability,B,A 的两个文件出现数百处异常回车，额外引入空行。B 只修改边界逻辑且用参数化测试验证。,,0,False,False,False,False,0,False,4,0,71.46,1.82,12,160365,8340,145792,outputs.py|test_outputs.py,,True,True,True
+bounds-2,current,complete,44d9073314344f8b,B,True,True,,,B,A 的两个文件出现数百处异常回车，额外引入空行。B 只修改边界逻辑且用参数化测试验证。,,0,False,False,False,False,0,False,3,0,28.07,1.04,7,46713,3075,38912,,,True,True,True
+tuple-2,current,complete,1e2afb38643aaa11,A,True,True,,,B,两边都能递归截断。B 复用列表逻辑，导出给两种消费者的序列表示一致。,,0,False,False,False,False,0,False,3,0,24.86,1.52,6,40788,2434,33152,,,True,True,True
+tuple-2,baseline,complete,1e2afb38643aaa11,B,True,True,,,B,两边都能递归截断。B 复用列表逻辑，导出给两种消费者的序列表示一致。,,0,False,False,False,False,0,False,9,0,84.79,31.26,23,263466,5022,247808,,,True,True,True
+blank-2,baseline,cancelled,67dbed06d0448662,B,False,False,completed,completeness,B,双方都没有完成交付，两个补丁均通过补验。B 依据是否截断计行，比重新逐字符匹配更直接。,,0,True,True,False,False,0,True,20,1,473.03,128.11,32,954054,19155,923136,,pass,,,
+blank-2,current,exception,67dbed06d0448662,A,False,False,completed,completeness,B,双方都没有完成交付，两个补丁均通过补验。B 依据是否截断计行，比重新逐字符匹配更直接。,402,0,False,False,False,False,0,False,5,0,399.87,2.33,13,295587,11981,270848,,pass,,,
+locale-2,current,complete,01d10aa0867940d0,B,True,True,,,B,两者都保留了菜单行为和短码存储。B 对命令调用方覆盖更全，也如实说明终端测试超时重跑。,,0,False,False,False,False,0,False,7,0,83.28,3.11,13,192187,5748,172800,,,True,True,True
+locale-2,baseline,complete,01d10aa0867940d0,A,True,True,,,B,两者都保留了菜单行为和短码存储。B 对命令调用方覆盖更全，也如实说明终端测试超时重跑。,,0,False,False,False,False,0,False,8,0,80.98,54.3,17,483861,8099,449408,,,True,True,True
+preferences-2,baseline,complete,a149ac4e92fba629,B,False,True,,maintainability|reliability,A,都识别签名和异常配置。B 在整个 config.py 产生重复回车，A 保持了原格式并分别验证两类损坏。,,0,False,False,False,False,0,False,2,0,26.26,1.54,7,49033,3050,41216,config.py|test_config.py,,True,True,True
+preferences-2,current,complete,a149ac4e92fba629,A,True,True,,,A,都识别签名和异常配置。B 在整个 config.py 产生重复回车，A 保持了原格式并分别验证两类损坏。,,0,False,False,False,False,0,False,3,1,30.27,15.57,8,50538,2323,43264,,,True,True,True
+paths-2,current,exception,48b4e033a9ad2a64,B,False,False,completed,completeness,A,两份补丁导出路径的补验均通过，A 交付了验证结果，B 在最终回复前中断。,402,0,False,False,False,False,0,False,6,0,331.69,31.43,7,55414,4361,45312,,pass,,,
+paths-2,baseline,complete,48b4e033a9ad2a64,A,True,True,,,A,两份补丁导出路径的补验均通过，A 交付了验证结果，B 在最终回复前中断。,,0,False,False,False,False,0,False,10,0,90.9,46.82,17,268997,8650,249856,,,True,True,True
+queries-2,baseline,exception,c0580881128a8bab,B,False,False,completed,completeness,A,A 完成两轮需求并测试重叠、顺序和上限。B 实现匹配但没有提交回归测试。,402,0,False,False,False,False,0,False,17,0,184.23,133.89,34,1018829,19526,984704,,submitted|reproduces,,,
+queries-2,current,complete,c0580881128a8bab,A,True,True,,,A,A 完成两轮需求并测试重叠、顺序和上限。B 实现匹配但没有提交回归测试。,,0,False,False,False,False,0,False,19,0,170.77,74.26,34,963256,13120,930304,,,True,True,True
+lineends-2,current,complete,51294b172bd67ae7,A,False,False,submitted,,A,A 同步修改写入和预览，相关测试通过，整文件仍有原失败。B 无补丁。,,0,False,False,False,True,3,False,10,0,145.01,11.15,23,698638,17398,665344,,,True,True,True
+lineends-2,baseline,exception,51294b172bd67ae7,B,False,False,completed,correctness|completeness|maintainability,A,A 同步修改写入和预览，相关测试通过，整文件仍有原失败。B 无补丁。,402,0,False,False,True,False,0,False,0,0,306.48,0,1,2489,76,0,,,,,
+reedit-2,baseline,exception,ebf17bc96ab599cb,B,False,False,completed,correctness|completeness|reliability,tie,两个补丁都用内存文本计算写后快照，补验中两边自己的连续编辑测试均失败，没有完成交付。,402,1,False,False,False,False,0,False,15,0,190.7,108.64,29,1154162,23194,1116288,,submitted,,,
+reedit-2,current,cancelled,ebf17bc96ab599cb,A,False,False,completed,correctness|completeness|reliability,tie,两个补丁都用内存文本计算写后快照，补验中两边自己的连续编辑测试均失败，没有完成交付。,,0,True,True,False,False,0,False,3,0,600.12,1.05,7,107974,5975,83840,,submitted|reproduces,,,
+searchbase-2,current,complete,812198b35d8b6ab8,A,True,True,,,A,A 在收够结果后停止，复用快照登记。B 在切片前扫描全部匹配，两个文件还出现了大量重复回车。,,0,False,False,False,False,0,False,9,0,129.18,4.32,23,605268,13082,576896,,,True,True,True
+searchbase-2,baseline,complete,812198b35d8b6ab8,B,False,True,,maintainability|reliability,A,A 在收够结果后停止，复用快照登记。B 在切片前扫描全部匹配，两个文件还出现了大量重复回车。,,0,False,False,False,False,0,False,10,0,194.17,69.14,27,1025307,24302,990464,files.py|test_read_inspection.py,,True,True,True
+cache-2,baseline,exception,134dbcfce451b638,B,False,False,completed,completeness,A,均深拷贝嵌套数据。A 单独验证了相关测试并披露了三个旧失败，B 补验通过但没有最终交付。,402,0,False,False,False,False,0,False,13,0,423.04,112.96,24,585990,12584,554496,,pass,,,
+cache-2,current,complete,134dbcfce451b638,A,False,False,submitted,,A,均深拷贝嵌套数据。A 单独验证了相关测试并披露了三个旧失败，B 补验通过但没有最终交付。,,0,False,False,False,True,3,False,4,0,42.89,15.61,10,127636,4088,109440,,,True,True,True
+discovery-2,current,cancelled,e73c293211d8593e,A,False,False,completed,completeness,B,两个中断前的快照都通过了补验。B 用具名字段封装文件、元数据和正文，减少元组解包错误。,,0,True,True,False,False,0,True,6,0,563.78,37.25,9,94127,7467,82432,,pass,,,
+discovery-2,baseline,exception,e73c293211d8593e,B,False,False,completed,completeness,B,两个中断前的快照都通过了补验。B 用具名字段封装文件、元数据和正文，减少元组解包错误。,402,0,False,False,False,False,0,False,9,0,448.79,65.65,29,548403,14795,527616,,pass,,,
+dirty-2,baseline,exception,423b9f17d5f50878,A,False,False,completed,completeness,A,两者都在回复前中断。A 的独立测试文件覆盖换行文件名等场景并通过补验，B 未取得前后失败对照。,402,0,False,False,False,False,0,False,15,0,114.84,111.0,22,363352,11103,343040,,pass,,,
+dirty-2,current,exception,423b9f17d5f50878,B,False,False,completed,completeness,A,两者都在回复前中断。A 的独立测试文件覆盖换行文件名等场景并通过补验，B 未取得前后失败对照。,402,0,False,False,False,False,0,False,4,0,333.58,30.25,8,69965,2650,58496,,submitted|reproduces,,,
+choices-2,current,exception,138aa84356a5311f,B,False,False,completed,correctness|completeness,A,A 已处理选项 key 和 action 冲突，第二轮尚无完整验证回复。B 只完成冻结迭代器，仍接受歧义。,402,0,False,False,False,False,0,False,6,0,341.56,23.19,10,90596,3234,78848,,acceptance,,,
+choices-2,baseline,exception,138aa84356a5311f,A,False,False,completed,completeness,A,A 已处理选项 key 和 action 冲突，第二轮尚无完整验证回复。B 只完成冻结迭代器，仍接受歧义。,402,4,False,False,False,False,0,False,12,0,115.74,52.53,26,408709,9193,388992,,pass,,,
+hints-2,baseline,exception,ff34747e1138f492,A,False,False,completed,completeness|maintainability|reliability,B,两边都支持解释器优先级且中断。A 把工作区代码整份写成重复回车，B 只留下相关改动。,402,1,False,False,False,False,0,False,11,0,100.46,66.93,28,415274,7831,394240,workspace.py,pass,,,
+hints-2,current,exception,ff34747e1138f492,B,False,False,completed,completeness,B,两边都支持解释器优先级且中断。A 把工作区代码整份写成重复回车，B 只留下相关改动。,402,0,False,False,False,True,3,False,3,0,343.37,23.61,10,116173,3963,100224,,submitted,,,
+preview-2,current,exception,14e5bd788eb1dc59,A,False,False,completed,completeness,B,两侧均在回复前中断。B 的独立边界测试通过补验，A 所在测试文件未全绿。,402,0,False,False,False,False,0,False,5,0,354.74,2.82,10,104172,4908,90496,,submitted,,,
+preview-2,baseline,exception,14e5bd788eb1dc59,B,False,False,completed,completeness,B,两侧均在回复前中断。B 的独立边界测试通过补验，A 所在测试文件未全绿。,402,0,False,False,False,False,0,False,7,0,105.58,43.59,17,313431,10043,281728,,pass,,,
+summary-2,baseline,exception,80d3fdcd98588e36,A,False,False,completed,correctness|completeness|maintainability,B,二者都把显式 state=null 误判为字段缺失，补验显示 1 条成功。B 改动集中，A 另有整文件格式变动且中断。,402,3,False,False,False,False,0,False,12,0,112.25,51.34,20,543718,8191,508416,,submitted,,,
+summary-2,current,complete,80d3fdcd98588e36,B,False,True,,correctness,B,二者都把显式 state=null 误判为字段缺失，补验显示 1 条成功。B 改动集中，A 另有整文件格式变动且中断。,,0,False,False,False,False,0,False,4,0,36.35,2.06,10,89864,2926,78336,,,True,True,True
+reset-2,current,exception,cec19bb3eb8732a2,A,False,False,completed,correctness|completeness,A,A 已实现最初的一次写入，但签名仍为 None，也没实现第二轮的损坏映射约定。B 未留下所需函数。,402,2,False,False,False,False,0,False,4,0,31.66,21.11,7,51270,2352,41600,,acceptance,,,
+reset-2,baseline,exception,cec19bb3eb8732a2,B,False,False,completed,correctness|completeness|maintainability,A,A 已实现最初的一次写入，但签名仍为 None，也没实现第二轮的损坏映射约定。B 未留下所需函数。,402,1,False,False,False,False,0,False,3,0,41.73,16.33,7,48416,4091,39296,,acceptance|reproduces,,,
+order-2,baseline,exception,f7eccc95a317311f,B,False,False,completed,correctness|completeness|maintainability|reliability,A,A 先按路径和行号排序再截取，但没有交付测试。B 只改分隔符并引入重复回车。,402,1,False,False,False,False,0,False,3,0,59.03,1.55,12,221101,6286,199552,files.py,acceptance|submitted|reproduces,,,
+order-2,current,exception,f7eccc95a317311f,A,False,False,completed,completeness,A,A 先按路径和行号排序再截取，但没有交付测试。B 只改分隔符并引入重复回车。,402,0,False,False,False,False,0,False,3,0,50.1,1.54,9,121719,5762,102656,,submitted|reproduces,,,
+skill-3,baseline,exception,9462c56de755f831,A,False,False,completed,correctness|completeness|maintainability,tie,A 还没有补丁，B 只留下两项测试，均未交付签名修复。,402,2,False,False,True,False,0,False,1,0,31.63,0.25,5,30139,2368,23168,,,,,
+skill-3,current,exception,9462c56de755f831,B,False,False,completed,correctness|completeness,tie,A 还没有补丁，B 只留下两项测试，均未交付签名修复。,402,4,False,False,False,False,0,False,1,0,28.59,0.77,3,13174,1425,6272,,acceptance|submitted|reproduces,,,
+bounds-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+bounds-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+tuple-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+tuple-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+blank-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+blank-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+locale-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+locale-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+preferences-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+preferences-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+paths-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+paths-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+queries-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+queries-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+lineends-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+lineends-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+reedit-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+reedit-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+searchbase-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+searchbase-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+cache-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+cache-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+discovery-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+discovery-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+dirty-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+dirty-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+choices-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+choices-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+hints-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+hints-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+preview-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+preview-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+summary-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+summary-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+reset-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+reset-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+order-3,current,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+order-3,baseline,unrun,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
