@@ -22,7 +22,7 @@
 
 ### Fixed
 
-- Prevent repeated failed calls and repeated prompts after a user declines an action.
+- Allow retries after tool failures while preventing repeated prompts for actions the user declined in the same turn.
 - Keep `penhin-core` JSON output readable by automation on Windows when the console encoding cannot represent the response.
 - Preserve line endings, non-ASCII paths and the terminal reading position. Synchronize concurrent project settings updates on Windows.
 - Allow login after an OAuth refresh failure at startup.

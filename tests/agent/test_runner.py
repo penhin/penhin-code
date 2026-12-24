@@ -97,25 +97,27 @@ def test_updating_an_obsolete_expectation_keeps_evidence_and_ends_the_turn(make_
     assert "test_report.py::test_label" in failure["detail"]["message"]
 
 
-def test_identical_tool_failures_require_investigation_before_another_execution(make_runner):
-    command = {"command": "exit 7"}
-    runner, provider = make_runner(
-        *(call("bash", command, f"attempt{i}") for i in range(3)),
-        call("read", {"path": "."}, "inspect"), call("bash", command, "retest"), text(), mode="full-access",
+def test_longer_timeout_can_recover_after_two_timeouts(make_runner):
+    command = f'"{Path(sys.executable).as_posix()}" -c "import time; time.sleep(0.3)"'
+    runner, _ = make_runner(
+        *(call("bash", {"command": command, "timeout_seconds": limit}, f"try{i}")
+          for i, limit in enumerate((0.05, 0.1, 5))),
+        text(), mode="full-access",
     )
-    assert runner.run("diagnose").status == "complete"
+    assert runner.run("Retry the slow command with a longer timeout.").status == "complete"
+    assert [item["error"] for item in results(runner)] == ["timeout", "timeout", None]
     assert len(runner.report.summary()["commands"]) == 3
-    assert "Inspect" in results(runner)[2]["value"]
-    assert results(runner)[4]["error"] == "command_failed"
 
 
 def test_declined_command_cannot_prompt_again_in_the_same_turn(make_runner):
     command = {"command": "echo nope"}
-    runner, _ = make_runner(call("bash", command, "a"), call("bash", command, "b"), text(),
+    runner, _ = make_runner(call("bash", command, "a"), call("bash", command, "b"),
+                            call("bash", {**command, "timeout_seconds": 30}, "longer"), text(),
                             call("bash", command, "c"), text())
     assert runner.run("greet").status == "waiting"
     assert runner.resume(runner.input_request.id, "4").status == "complete"
     assert runner.report.summary()["commands"] == []
+    assert [item["error"] for item in results(runner)] == ["permission_denied"] * 3
     assert runner.run("now run it").status == "waiting"
 
 

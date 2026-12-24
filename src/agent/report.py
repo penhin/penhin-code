@@ -158,30 +158,9 @@ class CodingReport:
                 counts[reason] = counts.get(reason, 0) + 1
                 self._save()
 
-    def retry_blocker(self, key: str) -> str | None:
+    def declined_call(self, key: str) -> bool:
         with self.lock:
-            if key in self.state.get("declined_calls", []):
-                return "The user declined this action. Do not retry it in this turn."
-            if self.state.get("last_failed_call") == key and self.state.get("repeats", 0) >= 2:
-                return "This call already failed twice. Inspect the cause or correct the arguments before retrying."
-        return None
-
-    def tool_outcome(self, key, result):
-        with self.lock:
-            if not self.state:
-                return
-            if result.error:
-                if result.error == "permission_denied" and result.value is None:
-                    self.state.setdefault("declined_calls", []).append(key)
-                if self.state.get("last_failed_call") != key:
-                    self.state.update(last_failed_call=key, repeats=0)
-                self.state["repeats"] += 1
-            elif "last_failed_call" in self.state:
-                self.state.pop("last_failed_call")
-                self.state.pop("repeats")
-            else:
-                return
-            self._save()
+            return key in self.state.get("declined_calls", ())
 
     def _edit_target(self, path: str) -> str:
         return os.path.normcase(os.path.normpath(self.root / path))

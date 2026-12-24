@@ -865,7 +865,8 @@ class Session:
     def tools(self) -> tuple[Tool, ...]:
         return (*self.agent.tools, *self.plugins.catalog().values())
 
-    def _action_key(self, name, arguments):
+    def _decline_key(self, name, arguments):
+        # Changing the timeout or output preview does not override a user's refusal.
         if name == "run_required_check" and self.member:
             name, arguments = "bash", {"command": self.member.required_check}
         if name == "bash" and isinstance(arguments, dict):
@@ -873,16 +874,17 @@ class Session:
         return hashlib.sha256(json.dumps([name, arguments], sort_keys=True).encode()).hexdigest()
 
     def _permission(self, item, arguments, _context):
-        if item.name in {"bash", "edit", "run_required_check", "read"}:
-            if reason := self.report.retry_blocker(self._action_key(item.name, arguments)):
-                return Permission("deny", reason)
+        changes_files = item.name == "edit"
+        workspace_tool = changes_files or item.name in {"bash", "run_required_check", "read"}
+        if workspace_tool and self.report.declined_call(self._decline_key(item.name, arguments)):
+            return Permission("deny", "The user declined this action. Do not retry it in this turn.")
         state = self.memory_state
-        if state and item.name in {"read", "edit", "bash", "run_required_check"}:
+        if state and workspace_tool:
             owners = state.settings.private_inputs
             self.workspace.set_inputs(owners, self.core.id)
             if owners and (item.name in {"bash", "run_required_check"} or
                            item.name == "read" and str(arguments.get("path", "")).startswith("output:") or
-                           item.name == "edit" and self.workspace.reader_inputs):
+                           changes_files and self.workspace.reader_inputs):
                 return Permission("deny", "Private task inputs are active. Use only assigned files and reports.")
         if item in self._member_tools and not self.planning.active:
             return Permission()
@@ -911,7 +913,7 @@ class Session:
         if item.name == "run_required_check" and self.member and self.member.required_check:
             # Preserve preflight, exact command approval, auto-review, and command-specific grants.
             item, arguments = shell.bash, {"command": self.member.required_check}
-        if item.name == "edit" and self.workspace.claims and not self.planning.active:
+        if changes_files and self.workspace.claims and not self.planning.active:
             try:
                 self.workspace.claims.reserve(self.report.edit_paths(arguments))
             except (ValueError, RuntimeError, OSError) as error:
@@ -1020,8 +1022,8 @@ class Session:
                 self._notify("tool_started", call=call)
             else:
                 result = event.data["result"]
-                if call.tool_name in {"bash", "edit", "run_required_check", "read"}:
-                    self.report.tool_outcome(self._action_key(call.tool_name, call.tool_input), result)
+                if result.error == "permission_denied" and result.value is None:
+                    self.report.record("declined_calls", self._decline_key(call.tool_name, call.tool_input))
                 if self.member and call.tool_name == "read" and not result.error:
                     self._read_for_assignment = True
                 # A refused out-of-scope batch stays in failures. It cannot satisfy or add assigned edits.
