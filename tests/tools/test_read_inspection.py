@@ -75,10 +75,15 @@ def test_inspection_cannot_escape_workspace_or_read_ignored_paths(tmp_path, insp
 @pytest.mark.parametrize("arguments", [
     {"query": ""}, {"pattern": ""}, {"query": "hello", "pattern": "*.py"},
     {"query": "hello", "offset": 2}, {"query": "hello", "snapshot_id": "old"},
-    {"snapshot_id": "old"}, {"offset": 0}, {"limit": -1},
+    {"snapshot_id": "old"}, {"offset": 0}, {"limit": -1}, {"limit": 0},
 ])
 def test_invalid_inspection_arguments_fail_explicitly(inspect, arguments):
     assert not inspect(path=".", **arguments).ok
+
+
+def test_read_rejects_zero_limit_instead_of_returning_the_same_offset(tmp_path, inspect):
+    (tmp_path / "notes").write_text("line")
+    assert not inspect(path="notes", limit=0).ok
 
 
 def test_file_reads_keep_snapshot_continuation(tmp_path, inspect):
@@ -140,6 +145,30 @@ def test_plain_page_stops_before_a_byte_truncated_line(tmp_path, inspect, prefix
     page = inspect(path="notes.txt", line_numbers=False)
     assert page.message == prefix
     assert page.data["next_offset"] == next_offset
+
+
+def test_long_numbered_line_continues_across_restarts_without_repeating_its_prefix(tmp_path, inspect):
+    from penhin_code.tools.workspace import Workspace, using_workspace
+
+    body = "界😀" * 16_000 + "END"
+    source = tmp_path / "notes"
+    source.write_text(f"first\n{body}\nlast", encoding="utf-8")
+    first = inspect(path="notes", offset=2)
+    snapshot = first.data["snapshot_id"]
+    cursor = first.data["next_offset"]
+    assert first.message.startswith("2: ") and first.meta["truncated"]
+    assert not first.data["complete"]
+    assert cursor == f"2:{len(first.message.removeprefix('2: ')) + 1}"
+    assert not inspect(path="notes", offset=cursor).ok
+    with using_workspace(Workspace(tmp_path)):
+        middle = inspect(path="notes", offset=cursor, snapshot_id=snapshot)
+        last = inspect(path="notes", offset=middle.data["next_offset"], snapshot_id=snapshot)
+        assert first.message + middle.message + last.message == f"2: {body}\n3: last"
+        assert last.data["complete"] and not last.meta["truncated"]
+        assert len({r.data["evidence_ref"] for r in (first, middle, last)}) == 3
+    source.write_text("replaced")
+    with using_workspace(Workspace(tmp_path)):
+        assert not inspect(path="notes", offset=cursor, snapshot_id=snapshot).ok
 
 
 @pytest.mark.parametrize("pattern", [None, "**/*.py"])

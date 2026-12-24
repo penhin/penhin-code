@@ -12,6 +12,7 @@
 
 ### Changed
 
+- Tool results for the model omit duplicate directory listings, old edit snapshots and completed question state. File reads can resume inside a long line with `snapshot_id` and the returned `next_offset`. A supplied `limit` must be positive.
 - The model receives tools for the current task and a shorter system prompt. Planning exposes only `read` and `ask_user`. Shell results show the exit code, both output streams and references for truncated logs.
 - Pending `edit` and `bash` approvals from earlier versions expire when their tool descriptions change. Review the new request before continuing.
 - Use `/settings` for language, theme and permissions, and `/chat` for history, restore, fork, rename and compaction. Ctrl+T switches work modes. Shift+Tab cycles permissions.

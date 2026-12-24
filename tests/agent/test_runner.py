@@ -41,6 +41,26 @@ def test_directory_page_reaches_model_once_and_history_retains_paths(make_runner
     assert provider.requests[2].messages[:len(provider.requests[1].messages)] == provider.requests[1].messages
 
 
+def test_long_directory_pages_keep_their_cursor_and_every_path(make_runner, tmp_path):
+    paths = ["文" * 64 + f"_{index:03}.py" for index in range(230)]
+    for path in paths:
+        (tmp_path / path).touch()
+    seen = []
+
+    def more(request):
+        visible = json.loads(request.messages[-1]["content"][0]["content"])["value"]
+        seen.extend(visible["message"].splitlines())
+        if visible["data"]["complete"]:
+            return text()
+        return call("read", {"path": ".", "offset": visible["data"]["next_offset"]}, f"at-{len(seen)}")
+
+    runner, _ = make_runner(call("read", {"path": "."}), *([more] * 4))
+    assert runner.run("Read every path").status == "complete"
+    assert seen == paths
+    assert [p for page in results(runner) for p in page["value"]["data"]["paths"]] == paths
+    assert not runner.report.summary().get("outputs")
+
+
 def test_read_preview_keeps_snapshot_and_continuation_without_host_bookkeeping(make_runner, tmp_path):
     (tmp_path / "note").write_text("first\nlast")
     runner, provider = make_runner(call("read", {"path": "note", "limit": 1}), text())
@@ -53,6 +73,45 @@ def test_read_preview_keeps_snapshot_and_continuation_without_host_bookkeeping(m
     assert stored["data"]["evidence_ref"] and stored["data"]["omitted_ranges"]
     assert {"evidence_ref", "omitted_ranges"}.isdisjoint(visible["data"])
     assert "ok" not in visible and "error" not in visible
+
+
+@pytest.mark.parametrize("pattern", ["A", '"\\', "\t"])
+def test_read_can_finish_a_single_oversized_line_on_the_same_snapshot(make_runner, tmp_path, pattern):
+    path = tmp_path / "line.txt"
+    original = pattern * (60_000 // len(pattern)) + "END"
+    path.write_text(original)
+    args = {"path": path.name, "line_numbers": False}
+
+    pages = []
+
+    def continue_read(request):
+        raw = request.messages[-1]["content"][0]["content"]
+        page = json.loads(raw)["value"]
+        pages.append(page)
+        if page["data"]["complete"]:
+            assert page["data"]["next_offset"] is None
+            return text()
+        if len(pages) == 1:
+            path.write_text("changed outside the session")
+        return call("read", {**args, "offset": page["data"]["next_offset"],
+                             "snapshot_id": page["data"]["snapshot_id"]}, f"page-{len(pages)}")
+
+    runner, _ = make_runner(call("read", args), *([continue_read] * 6))
+    assert runner.run("Read through the end").status == "complete"
+    assert "".join(page["message"] for page in pages) == original
+    assert len({page["data"]["snapshot_id"] for page in pages}) == 1
+    assert len(results(runner)) == len(pages) > 1
+
+
+def test_search_reports_a_clipped_match_without_losing_its_path_and_line(tmp_path, make_runner):
+    (tmp_path / "items").write_text("header\n" + '"' * 60_000 + "END")
+    runner, provider = make_runner(call("read", {"path": ".", "query": "END"}), text())
+    runner.run("Locate END")
+    page = json.loads(provider.requests[-1].messages[-1]["content"][0]["content"])["value"]
+    assert page["message"].startswith("items:2:")
+    assert page["truncated"] and page["data"]["narrow_query_to_continue"]
+    assert "query" not in page["data"]
+    assert results(runner)[0]["value"]["data"]["query"] == "END"
 
 
 def test_rereading_a_page_with_line_numbers_shows_the_requested_format(make_runner, tmp_path):

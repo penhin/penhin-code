@@ -5,7 +5,9 @@ from __future__ import annotations
 import concurrent.futures
 import difflib
 import hashlib
+import json
 import os
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Annotated, Callable
@@ -15,7 +17,7 @@ from pydantic import Field
 
 from penhin_code.atomic_io import atomic_write_text
 from penhin_code.result import Result
-from penhin_code.tools.outputs import MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_LINES, bound_text
+from penhin_code.tools.outputs import MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_LINES, MAX_TOOL_RESULT_BYTES, bound_text
 from penhin_code.tools.workspace import (
     current_workspace,
     is_ignored_path,
@@ -25,6 +27,8 @@ from penhin_code.tools.workspace import (
 
 
 DEFAULT_FILE_LINES = 200
+LINE_COLUMN = r"^[1-9][0-9]*:[1-9][0-9]*$"
+ReadOffset = Annotated[int, Field(ge=1)] | Annotated[str, Field(pattern=LINE_COLUMN)]
 FILE_CHANGES = frozenset({"edit", "write"})
 
 EDIT_GUIDANCE = (
@@ -48,15 +52,17 @@ class Create(ToolInput):
 @tool
 def read(
     path: str,
-    limit: Annotated[int, Field(ge=0)] | None = None,
-    offset: Annotated[int, Field(ge=1)] = 1,
+    limit: Annotated[int, Field(ge=1)] | None = None,
+    offset: ReadOffset = 1,
     snapshot_id: str | None = None,
     line_numbers: bool = True,
     query: Annotated[str, Field(min_length=1)] | list[Annotated[str, Field(min_length=1)]] | None = None,
     pattern: Annotated[str, Field(min_length=1)] | None = None,
 ) -> ToolResult:
-    """List files with read(path="."), filter with pattern="**/*.py", or search using query (one literal or a list matching any literal, no regex). Ignored files are excluded. File reads use 1-based line offsets and default to 200 lines (limit up to 2000). Use snapshot_id for edits or continuation. For output: references use 1-based UTF-8 byte offsets and byte limits (default 16000) without filters."""
+    """Read a file, list a directory (optional glob pattern), or search with query (one literal or a list matching any). File offsets start at line 1, default 200 lines, maximum 2000. Continue with snapshot_id and offset=next_offset, including "line:column" for long lines. For output: logs use 1-based UTF-8 byte offsets and byte limits without filters."""
     if path.startswith("output:"):
+        if not isinstance(offset, int):
+            return Result.failure("Output reads require an integer byte offset", code="invalid_output").to_tool_result()
         if any(value is not None for value in (snapshot_id, query, pattern)):
             return Result.failure(
                 "Output reads do not accept file filters", code="invalid_output"
@@ -201,17 +207,55 @@ def _read_snapshot(file_path: Path, snapshot_id: str | None) -> tuple[str, list[
     return _remember_snapshot(file_path, file_path.read_bytes(), snapshot_id)
 
 
+def _json_text_bytes(text: str) -> int:
+    """Size in the model's tool result, excluding the surrounding JSON quotes."""
+    return len(json.dumps(text, ensure_ascii=False).encode("utf-8")) - 2
+
+
+def _text_page(
+    lines: list[str], limit: int, *, start: int = 1, column: int = 1, numbered: bool = False,
+) -> tuple[list[str], int | None]:
+    """Prefer whole lines. Split an oversized first line at a Unicode character boundary."""
+    page = []
+    remaining = MAX_TOOL_OUTPUT_BYTES
+    for number in range(start, min(start + limit, len(lines) + 1)):
+        skip = column - 1 if number == start else 0
+        prefix = f"{number}: " if numbered and not skip else ""
+        # A character costs at least one byte. Avoid copying the entire remainder of a long line.
+        text = prefix + lines[number - 1][skip:skip + remaining + 1]
+        size = _json_text_bytes(text)
+        if size > remaining:
+            if page:
+                break
+            low, high = len(prefix), len(text)
+            while low + 1 < high:
+                middle = (low + high) // 2
+                if _json_text_bytes(text[:middle]) <= remaining:
+                    low = middle
+                else:
+                    high = middle
+            return [text[:low]], column + low - len(prefix)
+        page.append(text)
+        remaining -= size + 2  # A newline is two bytes in JSON.
+        if remaining < 0:
+            break
+    return page, None
+
+
 def run_read(
     path: str, limit: int | None = None, line_numbers: bool = True,
-    offset: int = 1, snapshot_id: str | None = None, *,
+    offset: ReadOffset = 1, snapshot_id: str | None = None, *,
     query: str | list[str] | None = None, pattern: str | None = None,
 ) -> Result:
     """Read a file snapshot, discover directory files, or search literal content."""
     try:
-        if offset < 1:
+        if isinstance(offset, str):
+            if not snapshot_id or not re.fullmatch(LINE_COLUMN, offset):
+                return Result.failure("Use a line:column offset with its file snapshot_id", code="invalid_offset")
+        elif offset < 1:
             return Result.failure("Error: offset must be at least 1", code="invalid_offset")
-        if limit is not None and limit < 0:
-            return Result.failure("Error: limit cannot be negative", code="invalid_limit")
+        if limit is not None and limit < 1:
+            return Result.failure("Error: limit must be positive", code="invalid_limit")
         file_path = safe_path(path)
         if query is not None:
             empty = not query or isinstance(query, list) and not all(query)
@@ -234,34 +278,46 @@ def run_read(
         continuing_snapshot = snapshot_id is not None
         snapshot_id, snapshot_lines, original_bytes = _read_snapshot(file_path, snapshot_id)
         signature = file_signature(file_path) if not continuing_snapshot else None
+        start = offset
+        column = 1
+        if isinstance(offset, str):
+            offset, column = map(int, offset.split(":"))
+            if offset > len(snapshot_lines) or column > len(snapshot_lines[offset - 1]):
+                return Result.failure("Offset outside the requested snapshot", code="invalid_offset")
         requested_lines = DEFAULT_FILE_LINES if limit is None else min(limit, MAX_TOOL_OUTPUT_LINES)
         total_lines = len(snapshot_lines)
-        lines = snapshot_lines[offset - 1:offset - 1 + requested_lines]
-        if line_numbers:
-            lines = [f"{i}: {line}" for i, line in enumerate(lines, start=offset)]
-        bounded = bound_text("\n".join(lines))
-        # We join logical lines with one separator. Even a blank first or
-        # last line occupies a row, including just before the byte cutoff.
-        returned_lines = bounded.text.count("\n") + 1 if lines else 0
-        end_offset = offset + returned_lines - 1
+        page, next_column = _text_page(
+            snapshot_lines, requested_lines, start=offset, column=column, numbered=line_numbers,
+        )
+        end_offset = offset + len(page) - 1
         next_offset = end_offset + 1 if end_offset < total_lines else None
+        covered = {"start": offset, "end": end_offset}
         omitted_ranges = []
-        if offset > 1:
+        if column > 1:
+            covered["start_column"] = column
+            omitted_ranges.append({"start": 1, "end": offset, "end_column": column - 1})
+        elif offset > 1:
             omitted_ranges.append({"start": 1, "end": offset - 1})
-        if next_offset is not None:
+        end = end_offset
+        if next_column is not None:
+            next_offset = f"{offset}:{next_column}"
+            covered["end_column"] = next_column - 1
+            end = f"{offset}:{next_column - 1}"
+            omitted_ranges.append({"start": offset, "start_column": next_column, "end": total_lines})
+        elif next_offset is not None:
             omitted_ranges.append({"start": next_offset, "end": total_lines})
         result = Result.success(
-            bounded.text,
+            "\n".join(page),
             data={
                 "path": path,
                 "snapshot_id": snapshot_id,
-                "evidence_ref": f"read:{snapshot_id}:{offset}-{end_offset}",
-                "covered_range": {"start": offset, "end": end_offset},
+                "evidence_ref": f"read:{snapshot_id}:{start}-{end}",
+                "covered_range": covered,
                 "next_offset": next_offset,
                 "complete": next_offset is None,
                 "omitted_ranges": omitted_ranges,
             },
-            truncated=bounded.truncated or next_offset is not None,
+            truncated=next_offset is not None,
             original_bytes=original_bytes,
             original_lines=total_lines,
         )
@@ -284,16 +340,24 @@ def _read_directory(path: str, limit: int | None, offset: int, pattern: str | No
         files = iter_workspace_files(root)
     paths = sorted(str(file.relative_to(workspace_root())) for file in files if current_workspace().visible(file))
     page_size = MAX_TOOL_OUTPUT_LINES if limit is None else min(limit, MAX_TOOL_OUTPUT_LINES)
-    page = paths[offset - 1:offset - 1 + page_size]
-    bounded = bound_text("\n".join(page))
-    page = page[:len(bounded.text.splitlines())]
+    # The persisted result has both a display string and a paths array. Reserve 1 KiB
+    # for the envelope so the core never replaces the page and its cursor with a log.
+    remaining = MAX_TOOL_RESULT_BYTES - 1024 - _json_text_bytes(path) - _json_text_bytes(pattern or "")
+    page = []
+    for name in paths[offset - 1:offset - 1 + page_size]:
+        remaining -= 2 * _json_text_bytes(name) + 5  # Escaped newline, quotes and comma.
+        if remaining < 0:
+            if not page:
+                raise ValueError("Directory entry exceeds the result size limit")
+            break
+        page.append(name)
     next_offset = offset + len(page) if offset - 1 + len(page) < len(paths) else None
     return Result.success(
-        bounded.text,
+        "\n".join(page),
         data={"kind": "directory", "path": path, "pattern": pattern,
               "paths": page, "total_count": len(paths), "next_offset": next_offset,
               "complete": next_offset is None},
-        count=len(page), truncated=next_offset is not None or bounded.truncated,
+        count=len(page), truncated=next_offset is not None,
     )
 
 
@@ -526,8 +590,6 @@ def _search_file(terms: tuple[str, ...], file_path: Path, workdir: Path, limit: 
 
 def _search(query: str | list[str], path: str = ".", limit: int | None = None, timeout: int = 30) -> Result:
     try:
-        if limit is not None and limit < 0:
-            return Result.failure("Error: limit cannot be negative", code="invalid_limit")
         file_path = safe_path(path)
         terms = (query,) if isinstance(query, str) else tuple(query)
         key = ("search", str(file_path), query if isinstance(query, str) else terms, limit, timeout)
@@ -549,6 +611,7 @@ def _search(query: str | list[str], path: str = ".", limit: int | None = None, t
 
         signature = tree_signature(all_files, workspace_root())
         results: list[str] = []
+        timed_out = False
         result_limit = min(limit, MAX_TOOL_OUTPUT_LINES) if limit is not None else MAX_TOOL_OUTPUT_LINES
         data = {"query": query, "path": path, "limit": limit}
         if file_path.is_file():
@@ -573,20 +636,22 @@ def _search(query: str | list[str], path: str = ".", limit: int | None = None, t
                         if len(results) >= result_limit:
                             break
                 except concurrent.futures.TimeoutError:
-                    pass  # return partial results
+                    timed_out = True
 
         results = results[:result_limit]
-        bounded = bound_text("\n".join(results))
-        returned_count = len(bounded.text.splitlines())
-        limit_reached = result_limit > 0 and len(results) >= result_limit
+        page, next_column = _text_page(results, result_limit)
+        limit_reached = len(results) >= result_limit
+        truncated = timed_out or limit_reached or len(page) < len(results) or next_column is not None
         result = Result.success(
-            bounded.text,
-            data={**data, "narrow_query_to_continue": limit_reached},
-            count=returned_count,
+            "\n".join(page),
+            data={**data, "narrow_query_to_continue": truncated},
+            count=len(page),
             collected_matches=len(results),
-            truncated=bounded.truncated or limit_reached,
+            truncated=truncated,
             limit_reached=limit_reached,
         )
+        if timed_out:
+            return result
         return current_workspace().cache.set(
             key,
             result,
