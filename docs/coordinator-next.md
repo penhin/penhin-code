@@ -41,7 +41,7 @@
 按[评估指南](../evals/README.md#coordinator-六项端到端回归)复跑原六项，保留原评分器和审批范围。涉及命令的场景单独运行，逐项审核执行请求。真实模型可能产生费用。离线回归至少运行以下测试。
 
 ```sh
-python -m pytest -q tests/test_coordinator.py tests/test_coordinator_terminal.py tests/test_coordinator_evaluation.py
+python -m pytest -q tests/test_coordinator.py tests/test_coordinator_terminal.py tests/evals/test_coordinator.py
 ```
 
 在 `docs/evaluations/` 留下一份简短记录，依次写明用户请求、首次偏差、Penhin Code 自己完成的部分、外层接手的部分、修复前后证据、未通过或未运行的检查，以及下一个最值得解决的缺陷。区分实模与离线结果，保留失败轮次，勿提交原始会话和凭据。

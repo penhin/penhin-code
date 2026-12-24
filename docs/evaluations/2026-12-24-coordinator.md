@@ -2,7 +2,7 @@
 
 2026-12-24 用相同的两组输入复测。六项任务从[基线](2026-12-23-coordinator.md)的 **3/6、3/6** 提升到 **6/6、6/6**。另取两个英文场景，分别验证修改已有配置和限制资料读取，两项均通过。样本很小，结论只适用于这些运行记录。
 
-用修改后的宿主、Penhin `1dae626`、Linux x86-64、Python 3.12.3 运行。主对话和子对话使用 `deepseek/deepseek-flash`，推理强度 `off`，权限 `default`，每项时限 150 秒。按[回归说明](../../evals/README.md#coordinator-六项端到端回归)分别使用种子 1 和 43。[逐项数据](2026-12-24-coordinator-results.json)包含最终结果、调用量及开发期间各轮未通过的检查项。
+用修改后的宿主、Penhin `1dae626`、Linux x86-64、Python 3.12.3 运行。主对话和子对话使用 `deepseek/deepseek-flash`，推理强度 `off`，权限 `default`，每项时限 150 秒。按[回归说明](../../evals/README.md#coordinator-六项端到端回归)分别使用种子 1 和 43。[逐项数据](data/2026-12-24-coordinator-results.json)包含最终结果、调用量及开发期间各轮未通过的检查项。
 
 ## 复测结果
 

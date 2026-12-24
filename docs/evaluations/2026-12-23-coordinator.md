@@ -2,7 +2,7 @@
 
 2026-12-23 用两组输入各跑六项，两轮严格验收均通过 **3/6**。只读问答、双前置汇总和跨会话续改都通过。项目记忆转交写入、拒绝后的任务状态和受限日志交接仍有失败。每项只跑了两次，这份记录用于重现实例，不能据此估算长期成功率。
 
-宿主基线为 `7b8cf3e`，环境为 Linux x86-64、Python 3.12.3、Penhin 0.1.2。使用 `deepseek/deepseek-flash`，推理强度 `off`，权限 `default`，每项时限 150 秒。[逐项结果](2026-12-23-coordinator-results.json)包含各项判据、调用数、汇报批次、用量和耗时。按[运行说明](../../evals/README.md#coordinator-六项端到端回归)分别用种子 1、43 准备新目录即可复测。
+宿主基线为 `7b8cf3e`，环境为 Linux x86-64、Python 3.12.3、Penhin 0.1.2。使用 `deepseek/deepseek-flash`，推理强度 `off`，权限 `default`，每项时限 150 秒。[逐项结果](data/2026-12-23-coordinator-results.json)包含各项判据、调用数、汇报批次、用量和耗时。按[运行说明](../../evals/README.md#coordinator-六项端到端回归)分别用种子 1、43 准备新目录即可复测。
 
 ## 两轮结果
 

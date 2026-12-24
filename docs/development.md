@@ -170,4 +170,4 @@ python tests/wheel_smoke.py --core-wheel /absolute/path/penhin-0.1.2-py3-none-an
 
 离线测试覆盖主 CLI、跨进程审批/恢复、文件冲突、规划与澄清、原生插件生命周期和终端展示，无需真实账户或付费模型请求。
 
-[任务评估指南](../evals/README.md)介绍了十项固定任务和五项基于本仓库 Git 快照的编码任务。实模评估需要显式启动。可单独运行 `python -m evals.benchmark_report` 离线测量暂停时的工作区报告耗时。
+[任务评估指南](../evals/README.md)收录多会话协作、重启交付、单会话固定任务、仓库快照和性能基准。运行 `python -m evals --help` 查看入口，`python -m pytest -q tests/evals` 离线验证执行与评分。实模评估需要显式启动。复测结论和脱敏数据收录在[评测记录](evaluations/README.md)。

@@ -21,7 +21,7 @@
 ## 本地复跑
 
 ```sh
-python -m pytest -q tests/test_coordinator.py tests/test_coordinator_delivery.py tests/test_coordinator_evaluation.py tests/test_coordinator_terminal.py tests/test_runner.py tests/test_ui.py tests/test_terminal_resilience.py
+python -m pytest -q tests/test_coordinator.py tests/evals/test_delivery.py tests/evals/test_coordinator.py tests/test_coordinator_terminal.py tests/test_runner.py tests/test_ui.py tests/test_terminal_resilience.py
 ```
 
 工作树测试使用临时 Git 仓库。文件占用只约束参与协议的编辑工具，通用 Shell 和外部应用仍可能改变文件。真实模型能否稳定选择只读角色、指定检查和合适的记忆主题，需要另行实测。

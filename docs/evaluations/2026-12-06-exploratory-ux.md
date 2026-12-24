@@ -15,7 +15,7 @@
 - 澄清接受 `ask_user` 和普通文本提问两种形式；必要的用户回答不作为失败。多轮任务在第一轮后主动压缩历史，再重建 runner、连接和 Session 后继续；这不等于验证了超长上下文表现。
 - 每种模式每项任务只运行一次，同组最多两个任务并行。检查实际文件、独立计算结果、测试执行以及服务状态，并人工阅读回答。两组生成内容存在随机差异，不能据此推断总体成功率或模型排名。
 
-运行期间两仓库的产品源码哈希均未变化。版本、源码哈希、任务输入、关键回复、审批和核验结果保存在 [结构化记录](2026-12-06-results.json)。探测脚本为 [exploratory_probe.py](../../evals/exploratory_probe.py)。
+运行期间两仓库的产品源码哈希均未变化。版本、源码哈希、任务输入、关键回复、审批和核验结果保存在 [结构化记录](data/2026-12-06-results.json)。探测脚本为 [固定任务](../../evals/solo/fixed.py)。
 
 ## 任务结果
 
@@ -100,14 +100,14 @@
 脚本会调用当前配置的真实模型，不属于默认 pytest/CI，也不安装依赖。使用新的空目录，避免覆盖已有评估产物：
 
 ```sh
-.venv/bin/python evals/exploratory_probe.py prepare --root /tmp/penhin-probe-new
-.venv/bin/python evals/exploratory_probe.py run --root /tmp/penhin-probe-new --case 04_data
-.venv/bin/python evals/exploratory_probe.py grade --root /tmp/penhin-probe-new
+.venv/bin/python -m evals fixed prepare --root /tmp/penhin-probe-new
+.venv/bin/python -m evals fixed run --root /tmp/penhin-probe-new --case 04_data
+.venv/bin/python -m evals fixed grade --root /tmp/penhin-probe-new
 ```
 
 默认 `auto-review` 遇到审批会暂停。`resume --gates` 支持测试者通过请求 ID 写入 `gate-answer.json` 驱动“允许一次”，所有请求保存在结果中；该机制是本轮模拟用户交互的脚手架，不是产品审批功能。`--message` 用于给已完成的回复补充普通用户信息。`--mode full-access` 只用于相应测试会话的对照。
 
-- [结构化结果与关键证据](2026-12-06-results.json)：请求、最终回复、产物检查、审批次数、源码哈希；较长命令含截断标记、原长度和哈希。
+- [结构化结果与关键证据](data/2026-12-06-results.json)：请求、最终回复、产物检查、审批次数、源码哈希；较长命令含截断标记、原长度和哈希。
 - 完整第一组证据：`/tmp/penhin-eval-20261206-ty8lig6o/`。
 - 完整对照组与追加数据反例：`/tmp/penhin-eval-20261206-control/`。
 - 每个任务目录包含 `result.json`、`transcript.json`、`events.jsonl`、工作区和 Penhin 持久化会话；`first_stop.json` 保留最初停下时的情况。
@@ -116,7 +116,7 @@
 
 ## 同日修复与复测
 
-用户随后授权按建议修复，并明确允许简化 `auto-review`。以下是实施后的结果；上文保留为修复前的历史记录。完整新证据见 [修复后结构化记录](2026-12-06-ux-fixes-results.json)。
+用户随后授权按建议修复，并明确允许简化 `auto-review`。以下是实施后的结果；上文保留为修复前的历史记录。完整新证据见 [修复后结构化记录](data/2026-12-06-ux-fixes-results.json)。
 
 ### 已实施
 
