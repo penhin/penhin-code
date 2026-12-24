@@ -243,7 +243,7 @@ def test_archive_is_reversible_and_search_finds_an_old_assignment_without_copyin
     assert restored.project.recent_threads()[0]["id"] == original.id
 
 
-@pytest.mark.parametrize("invalid", ["unknown", "cycle", "self", "duplicate", "same-session", "chain", "empty-check"])
+@pytest.mark.parametrize("invalid", ["unknown", "cycle", "self", "duplicate", "same-session", "chain", "empty-check", "no-consumer"])
 def test_invalid_plan_has_no_partial_assignments(open_project, invalid):
     session = open_project(provider=Provider())
     original = session.status().session_id
@@ -257,6 +257,8 @@ def test_invalid_plan_has_no_partial_assignments(open_project, invalid):
         first["depends_on"] = ["Build"]
     elif invalid == "chain":
         first["required_check"] = "validate; echo done"
+    elif invalid == "no-consumer":
+        second["required_check"] = "validate"
     elif invalid == "empty-check":
         first["required_check"] = "  "
     elif invalid == "duplicate":
@@ -1468,3 +1470,74 @@ def test_dependent_work_needs_an_explicit_handoff_not_a_plain_reply(open_project
     assert results == {"Scheduler": "complete", "Check": "complete"}
     assert project.thread(first.id).delivery == "delivered"
     assert "The call is now 14:00" in str(worker.requests[-1].messages)
+
+
+def test_delivery_registers_all_owners_before_any_work_can_finish(open_project, monkeypatch, tmp_path):
+    from penhin_code.agent.tasks import TaskPlan
+
+    finished = Queue()
+
+    def respond(request):
+        task = request.messages[-1]["content"]
+        if task == "Sort records":
+            return call("edit", {"creates": [{"path": "notes", "content": "sorted"}]})
+        if task == "Change setting":
+            return text("Cannot change the file")
+        return text("Finished")
+
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(Provider(respond, text("Sorted")), model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_delivery", {
+        "producer": {"title": "Config", "task": "Change setting", "required_edits": ["settings"]},
+        "check": "python verify.py",
+        "delivery": {"title": "Release", "task": "Write manifest", "required_edits": ["manifest"]},
+        "parallel": [{"title": "Notes", "task": "Sort records", "required_edits": ["notes"]}],
+    }), text("Started"))
+    session = open_project(provider=primary, notify=finished.put)
+    session.switch_mode("coordinator")
+    session.run("Change the setting. Have release write the manifest once verified. Sort records independently.")
+    result = json.loads(primary.requests[-1].messages[-1]["content"][0]["content"])
+    assert not result["error"], result
+    ids = {item["name"]: item["id"] for item in result["value"]}
+    assert set(ids) == {"Config", "Release", "Notes"} and len(set(ids.values())) == 3
+    project = session.project
+    release = project.thread(ids["Release"])
+    assert release.status == "blocked" and release.blocked_by == ("Config",)
+    core = project._load(release.id)
+    plan = TaskPlan.load(project.store.directory, core.state.metadata["task_plan"])
+    assert core.state.metadata["queued_task"] == "Write manifest"
+    assert plan.tasks["Config"].required_check == "python verify.py"
+    assert plan.tasks["Release"].required_edits == ["manifest"]
+    assert not plan.tasks["Notes"].depends_on
+    notices = [finished.get(timeout=5), finished.get(timeout=5)]
+    waiting = next(n for n in notices if n.status == "waiting")
+    assert waiting.id == ids["Notes"]
+    project.reply(waiting.id, waiting.request_id, "permission.allow_once")
+    assert finished.get(timeout=5).delivery == "delivered"
+    assert (tmp_path / "notes").read_text() == "sorted"
+    assert project.thread(release.id).status == "blocked" and not project.conversation(release.id)
+
+
+@pytest.mark.parametrize("invalid", ["missing delivery", "no target", "masked check", "same owner"])
+def test_invalid_delivery_starts_nothing(open_project, invalid):
+    args = {
+        "producer": {"title": "Data", "task": "Update", "required_edits": ["data"]},
+        "check": "check",
+        "delivery": {"title": "Release", "task": "Publish", "required_edits": ["manifest"]},
+    }
+    if invalid == "missing delivery":
+        del args["delivery"]
+    elif invalid == "no target":
+        del args["producer"]["required_edits"]
+    elif invalid == "masked check":
+        args["check"] = "check; echo ok"
+    else:
+        args["delivery"]["title"] = "Data"
+    primary = Provider(call("delegate_delivery", args), text("Revising"))
+    session = open_project(provider=primary)
+    session.switch_mode("coordinator")
+    before = session.project.sessions()
+    session.run("Update then publish")
+    assert primary.requests[-1].messages[-1]["content"][0]["is_error"]
+    assert session.project.sessions() == before

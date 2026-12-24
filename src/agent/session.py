@@ -357,6 +357,7 @@ class Session:
                 "within the scope of your assignment. Leave restricted sources to their assigned reader. Use list_tasks and "
                 "send_message only for findings a peer needs early. Report findings, file references, "
                 "verification and blockers concisely. "
+                "Use read for inspection (including directories) and edit for file changes. "
                 "After editing, use required_check verbatim as the entire bash command. "
                 "Bash already starts at the project root and returns value.data.returncode. "
                 "Adding a directory change or printing the exit code invalidates verification. "

@@ -23,14 +23,25 @@ MAX_REPORT_CHARS = 4000
 MAX_SHARED_CHARS = 2000
 
 
-class PlanTask(ToolInput):
+class WorkItem(ToolInput):
     title: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
     task: str = Field(min_length=1)
-    depends_on: list[str] = Field(default_factory=list)
     required_edits: list[Annotated[str, Field(min_length=1)]] = Field(
         default_factory=list,
         description="Files this owner must write with edit. Omit for analysis, optional edits and command outputs.",
     )
+    session_id: str = ""
+
+    @field_validator("title", "task")
+    @classmethod
+    def nonempty(cls, value):
+        if not value.strip():
+            raise ValueError("Give each task a title and a concrete assignment")
+        return redact_text(value.strip())
+
+
+class PlanTask(WorkItem):
+    depends_on: list[str] = Field(default_factory=list)
     required_check: str | None = Field(
         default=None,
         description=(
@@ -38,7 +49,6 @@ class PlanTask(ToolInput):
             "command to run from the project root after editing. Omit for optional diagnostics."
         ),
     )
-    session_id: str = ""
 
     @field_validator("required_check")
     @classmethod
@@ -51,18 +61,18 @@ class PlanTask(ToolInput):
             raise ValueError("Give one direct command without secrets, pipes, redirections or chained commands")
         return command
 
-    @field_validator("title", "task")
-    @classmethod
-    def nonempty(cls, value):
-        if not value.strip():
-            raise ValueError("Give each task a title and a concrete assignment")
-        return redact_text(value.strip())
-
 
 def validate_tasks(tasks: list[PlanTask]) -> None:
     graph = {task.title: task.depends_on for task in tasks}
     if len(graph) != len(tasks):
         raise ValueError("Task titles must be unique within a plan")
+    producers = {name for parents in graph.values() for name in parents}
+    for task in tasks:
+        if task.required_check and task.title not in producers:
+            raise ValueError(
+                f"Nothing waits for {task.title}'s required_check. Include the separate delivery now "
+                "with depends_on, or use delegate_delivery. Put standalone verification in the task."
+            )
     for title, parents in graph.items():
         if len(parents) != len(set(parents)) or not set(parents) <= graph.keys():
             raise ValueError(f"Use distinct task titles from this plan in depends_on for {title}")

@@ -27,6 +27,7 @@ from penhin_code.agent.tasks import (
     PlanTask,
     TaskPlan,
     TeamMember,
+    WorkItem,
     validate_tasks,
 )
 from penhin_code.models import ModelManager
@@ -174,11 +175,27 @@ class Coordinator:
             return self.delegate(task, title=title, session_id=session_id)
 
         @tool
+        def delegate_delivery(
+            producer: WorkItem, check: str, delivery: WorkItem,
+            parallel: Annotated[list[WorkItem], Field(max_length=MAX_PLAN_TASKS - 2)] | None = None,
+            shared_context: Annotated[str, Field(max_length=MAX_SHARED_CHARS)] = "",
+        ):
+            """Schedule a file change and a separate delivery after validation, including any independent jobs in parallel. Give exact required_edits for both owners. The producer runs check as one standalone command. The host holds delivery until it passes."""
+            if not producer.required_edits or not delivery.required_edits:
+                raise ValueError("Specify the exact file paths each owner must edit in required_edits")
+            tasks = [
+                PlanTask(**producer.model_dump(), required_check=check),
+                PlanTask(**delivery.model_dump(), depends_on=[producer.title]),
+                *(PlanTask(**item.model_dump()) for item in parallel or ()),
+            ]
+            return self.delegate_plan(tasks, shared_context)
+
+        @tool
         def delegate_plan(
             tasks: Annotated[list[PlanTask], Field(min_length=2, max_length=MAX_PLAN_TASKS)],
             shared_context: Annotated[str, Field(max_length=MAX_SHARED_CHARS)] = "",
         ):
-            """Assign related work together. Each consumer must list its producers' titles in depends_on to wait for and receive their results. Put common constraints in shared_context. Use session_id to reuse a relevant idle conversation."""
+            """Assign related work together. Use delegate_delivery for a file change with a validation-gated delivery. Each consumer must list its producers' titles in depends_on to wait for and receive their results. Put common constraints in shared_context. Use session_id to reuse a relevant idle conversation."""
             return self.delegate_plan(tasks, shared_context)
 
         @tool
@@ -223,8 +240,9 @@ class Coordinator:
             self.state.remember(note, topic=topic)
             return {"saved": True}
 
-        return (list_sessions, archive_session, inspect_session, show_session, delegate, delegate_plan, stop_session,
-                resume_session, answer_worker, prioritize_session, remember_project, self.state.recall)
+        return (list_sessions, archive_session, inspect_session, show_session, delegate, delegate_delivery,
+                delegate_plan, stop_session, resume_session, answer_worker, prioritize_session, remember_project,
+                self.state.recall)
 
     @property
     def reporting(self) -> bool:
