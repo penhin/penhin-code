@@ -155,7 +155,7 @@ def build_main_system(session: Session) -> str:
 
 
 def _explain_tool_error(block: dict) -> None:
-    """Add recovery guidance only to the next request, preserving the core result."""
+    """Project the same recovery result and guidance into every request, preserving the core record."""
     result = ToolResult.model_validate_json(block["content"])
     if (
         result.error == "permission_denied" and block.get("tool_name") == "edit"
@@ -225,7 +225,7 @@ def prepare_context(session, model, tools, context: Context, reduce_result):
             for block in message["content"]:
                 if block.get("type") != "tool_result":
                     continue
-                if message is messages[-1] and block.get("is_error"):
+                if block.get("is_error"):
                     _explain_tool_error(block)
                 if len(block.get("content", "").encode("utf-8")) > 64 * 1024:
                     original = ToolResult.model_validate_json(block["content"])

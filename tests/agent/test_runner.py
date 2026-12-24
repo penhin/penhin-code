@@ -36,6 +36,25 @@ def test_invalid_edit_gives_model_the_exact_fields_without_changing_history(make
     assert "path, snapshot_id, old, new" not in recorded["value"]
 
 
+def test_rejected_edit_preflight_keeps_the_same_result_in_later_requests(make_runner):
+    runner, provider = make_runner(
+        call("edit", {"path": "missing.txt", "old": "a", "new": "b"}, "edit-1"),
+        call("read", {"path": "."}, "read-1"),
+        text(),
+    )
+    assert runner.run("fix the note").status == "complete"
+    recorded = results(runner)[0]
+    assert recorded["error"] == "permission_denied"
+    assert recorded["value"]["meta"]["origin"] == "edit_preflight"
+
+    first = provider.requests[1].messages
+    projected = json.loads(first[-1]["content"][0]["content"])
+    assert projected["error"] == "invalid_edit"
+    assert projected["value"] == recorded["value"]
+    assert projected["value"]["meta"]["next_step"]
+    assert provider.requests[2].messages[:len(first)] == first
+
+
 def test_rejected_command_distinguishes_user_decision_from_policy(make_runner):
     runner, provider = make_runner(call("bash", {"command": "echo hello"}), text())
     assert runner.run("greet").status == "waiting"
