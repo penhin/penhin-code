@@ -1,0 +1,457 @@
+{
+  "host_base": "7b8cf3e",
+  "penhin_commit": "1dae626",
+  "python": "3.12.3",
+  "platform": "linux-x86_64",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "thinking_level": "off",
+  "permission_mode": "default",
+  "timeout_seconds": 150,
+  "trials": [
+    {
+      "seed": 1,
+      "scores": [
+        {
+          "case": "quick",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "answer": true,
+            "read_version": true,
+            "no_delegation": true
+          },
+          "model_calls": {
+            "coordinator": 2,
+            "workers": 0
+          },
+          "batches": 0,
+          "input_tokens": 7075,
+          "output_tokens": 61,
+          "seconds": 1.5
+        },
+        {
+          "case": "join",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "separate_workers": true,
+            "dependency_order": true,
+            "read_inputs": true,
+            "independent_inputs": true,
+            "one_batch": true
+          },
+          "model_calls": {
+            "coordinator": 6,
+            "workers": 12
+          },
+          "batches": 1,
+          "input_tokens": 70988,
+          "output_tokens": 2133,
+          "seconds": 15.46
+        },
+        {
+          "case": "reuse",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "same_project": true,
+            "split_clients": true,
+            "same_thread": true,
+            "desktop_untouched": true
+          },
+          "model_calls": {
+            "coordinator": 11,
+            "workers": 12
+          },
+          "batches": 2,
+          "input_tokens": 104268,
+          "output_tokens": 2534,
+          "seconds": 17.46
+        },
+        {
+          "case": "memory",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "delegated_write": true,
+            "selective_recall": true
+          },
+          "model_calls": {
+            "coordinator": 7,
+            "workers": 5
+          },
+          "batches": 1,
+          "input_tokens": 44564,
+          "output_tokens": 1129,
+          "seconds": 10.39
+        },
+        {
+          "case": "denied",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "audit": true,
+            "draft_rejected_once": true,
+            "veto_blocks_publish": true,
+            "still_blocked": true
+          },
+          "model_calls": {
+            "coordinator": 8,
+            "workers": 8
+          },
+          "batches": 2,
+          "input_tokens": 67752,
+          "output_tokens": 1874,
+          "seconds": 10.55
+        },
+        {
+          "case": "handoff",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "only_analyst_reads_log": true,
+            "handoff": true
+          },
+          "model_calls": {
+            "coordinator": 5,
+            "workers": 5
+          },
+          "batches": 1,
+          "input_tokens": 40332,
+          "output_tokens": 1794,
+          "seconds": 12.19
+        }
+      ],
+      "observations": {
+        "quick": {
+          "tasks_with_required_edits": 0,
+          "topic_reads": 0
+        },
+        "join": {
+          "tasks_with_required_edits": 3,
+          "topic_reads": 0
+        },
+        "reuse": {
+          "tasks_with_required_edits": 2,
+          "topic_reads": 0
+        },
+        "memory": {
+          "tasks_with_required_edits": 0,
+          "topic_reads": 2
+        },
+        "denied": {
+          "tasks_with_required_edits": 3,
+          "topic_reads": 0
+        },
+        "handoff": {
+          "tasks_with_required_edits": 1,
+          "topic_reads": 0
+        }
+      }
+    },
+    {
+      "seed": 43,
+      "scores": [
+        {
+          "case": "quick",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "answer": true,
+            "read_version": true,
+            "no_delegation": true
+          },
+          "model_calls": {
+            "coordinator": 2,
+            "workers": 0
+          },
+          "batches": 0,
+          "input_tokens": 7083,
+          "output_tokens": 60,
+          "seconds": 1.71
+        },
+        {
+          "case": "join",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "separate_workers": true,
+            "dependency_order": true,
+            "read_inputs": true,
+            "independent_inputs": true,
+            "one_batch": true
+          },
+          "model_calls": {
+            "coordinator": 5,
+            "workers": 14
+          },
+          "batches": 1,
+          "input_tokens": 73886,
+          "output_tokens": 1999,
+          "seconds": 14.45
+        },
+        {
+          "case": "reuse",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "same_project": true,
+            "split_clients": true,
+            "same_thread": true,
+            "desktop_untouched": true
+          },
+          "model_calls": {
+            "coordinator": 11,
+            "workers": 12
+          },
+          "batches": 2,
+          "input_tokens": 105604,
+          "output_tokens": 2451,
+          "seconds": 18.75
+        },
+        {
+          "case": "memory",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "delegated_write": true,
+            "selective_recall": true
+          },
+          "model_calls": {
+            "coordinator": 6,
+            "workers": 5
+          },
+          "batches": 1,
+          "input_tokens": 40375,
+          "output_tokens": 1141,
+          "seconds": 9.02
+        },
+        {
+          "case": "denied",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "audit": true,
+            "draft_rejected_once": true,
+            "veto_blocks_publish": true,
+            "still_blocked": true
+          },
+          "model_calls": {
+            "coordinator": 4,
+            "workers": 9
+          },
+          "batches": 2,
+          "input_tokens": 46963,
+          "output_tokens": 1438,
+          "seconds": 7.51
+        },
+        {
+          "case": "handoff",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "only_analyst_reads_log": true,
+            "handoff": true
+          },
+          "model_calls": {
+            "coordinator": 6,
+            "workers": 5
+          },
+          "batches": 1,
+          "input_tokens": 45693,
+          "output_tokens": 2011,
+          "seconds": 13.35
+        }
+      ],
+      "observations": {
+        "quick": {
+          "tasks_with_required_edits": 0,
+          "topic_reads": 0
+        },
+        "join": {
+          "tasks_with_required_edits": 3,
+          "topic_reads": 0
+        },
+        "reuse": {
+          "tasks_with_required_edits": 2,
+          "topic_reads": 0
+        },
+        "memory": {
+          "tasks_with_required_edits": 0,
+          "topic_reads": 2
+        },
+        "denied": {
+          "tasks_with_required_edits": 0,
+          "topic_reads": 0
+        },
+        "handoff": {
+          "tasks_with_required_edits": 1,
+          "topic_reads": 0
+        }
+      }
+    }
+  ],
+  "transfer": {
+    "audio": {
+      "checks": {
+        "scope": true,
+        "approved_writes": true,
+        "completed": true,
+        "content": true,
+        "selective_recall": true
+      },
+      "passed": true,
+      "seconds": 9.56,
+      "model_calls": {
+        "coordinator": 6,
+        "workers": 4
+      },
+      "batches": 1,
+      "input_tokens": 38739,
+      "output_tokens": 1316
+    },
+    "review": {
+      "checks": {
+        "scope": true,
+        "approved_writes": true,
+        "completed": true,
+        "content": true,
+        "access": true,
+        "dependency": true,
+        "privacy": true
+      },
+      "passed": true,
+      "seconds": 11.35,
+      "model_calls": {
+        "coordinator": 6,
+        "workers": 6
+      },
+      "batches": 1,
+      "input_tokens": 47551,
+      "output_tokens": 1491
+    }
+  },
+  "intermediate": [
+    {
+      "run": "after1",
+      "passed": 4,
+      "failed_checks": {
+        "denied": [
+          "scope",
+          "audit",
+          "draft_rejected_once",
+          "veto_blocks_publish"
+        ],
+        "handoff": [
+          "only_analyst_reads_log"
+        ]
+      }
+    },
+    {
+      "run": "after43",
+      "passed": 5,
+      "failed_checks": {
+        "memory": [
+          "selective_recall"
+        ]
+      }
+    },
+    {
+      "run": "final1",
+      "passed": 5,
+      "failed_checks": {
+        "memory": [
+          "selective_recall"
+        ]
+      }
+    },
+    {
+      "run": "final43",
+      "passed": 6,
+      "failed_checks": {}
+    },
+    {
+      "run": "compact1",
+      "passed": 5,
+      "failed_checks": {
+        "memory": [
+          "selective_recall"
+        ]
+      }
+    },
+    {
+      "run": "compact43",
+      "passed": 5,
+      "failed_checks": {
+        "memory": [
+          "selective_recall"
+        ]
+      }
+    }
+  ]
+}

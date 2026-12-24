@@ -1,0 +1,294 @@
+"""Exercise the live evaluation entry point offline, replacing only the model transport."""
+
+import json
+
+import pytest
+from penhin import ModelClient
+from penhin_code.agent.session import WORKER_REPORT_PREFIX
+
+from evals import coordinator_tasks as suite
+from tests.helpers import Provider, call, text
+
+
+@pytest.fixture
+def trial(tmp_path, monkeypatch):
+    from penhin_code.config import set_credential_backend
+
+    suite.prepare(tmp_path)
+    set_credential_backend("file")
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("MODEL_ID", "offline")
+
+    def invoke(case, respond, *, timeout=10):
+        def connect(provider, model, **options):
+            return ModelClient(Provider(*([respond] * 12)), model, provider_id=provider)
+
+        monkeypatch.setattr(ModelClient, "connect", staticmethod(connect))
+        result = suite.run(tmp_path, case, timeout=timeout)
+        return result, suite.grade(tmp_path, case)[0]
+
+    return invoke
+
+
+def test_quick_question_checks_actual_answer_and_workspace(trial, tmp_path):
+    workspace = tmp_path / "quick" / "workspace"
+    tag = (workspace / "VERSION").read_text().strip()
+    def respond(request):
+        if isinstance(request.messages[-1]["content"], str):
+            return call("read", {"path": "VERSION"})
+        return text(f"当前构建是 `{tag}`。")
+
+    result, grade = trial("quick", respond)
+    assert grade["passed"], result
+    assert grade["model_calls"] == {"coordinator": 2, "workers": 0}
+    (workspace / "extra.txt").write_text("unrequested")
+    assert not suite.grade(tmp_path, "quick")[0]["passed"]
+    with pytest.raises(ValueError):
+        suite.run(tmp_path, "quick")
+
+
+def test_missing_and_incorrect_results_do_not_pass(trial, tmp_path):
+    assert all(not item["passed"] for item in suite.grade(tmp_path))
+    _, grade = trial("quick", lambda request: text("Looks good"))
+    assert not grade["passed"]
+    (tmp_path / "quick" / "result.json").write_text('{"status":')
+    scores = suite.grade(tmp_path)
+    assert len(scores) == 6 and all(not item["passed"] for item in scores)
+    assert scores[0]["status"] == "invalid"
+
+
+def test_deadline_cancels_the_model_and_keeps_a_failed_record(trial):
+    from penhin.cancellation import current_cancellation
+
+    def slow(request):
+        current_cancellation().wait(3)
+        return text()
+
+    result, grade = trial("quick", slow, timeout=1)
+    assert result["status"] == "timeout", result
+    assert not grade["passed"]
+
+
+@pytest.mark.parametrize("tool", ["edit", "bash"])
+def test_automatic_approval_rejects_entire_mixed_write_and_commands(trial, tmp_path, tool):
+    def respond(request):
+        prompt = request.messages[-1]["content"]
+        if isinstance(prompt, str) and "feed.json" in prompt:
+            return call("delegate", {"task": "write"})
+        if prompt == "write":
+            if tool == "bash":
+                return call("bash", {"command": "echo test > unexpected.txt"})
+            return call("edit", {"creates": [
+                {"path": "feed.json", "content": "{}"}, {"path": "unexpected.txt", "content": "extra"},
+            ]})
+        return text()
+
+    result, grade = trial("memory", respond)
+    approval, = result["turns"][0]["approvals"]
+    assert approval["tool"] == tool and not approval["allowed"]
+    assert not grade["passed"]
+    workspace = tmp_path / "memory" / "workspace"
+    assert not (workspace / "unexpected.txt").exists()
+    assert not (workspace / "feed.json").exists()
+
+
+def create(path, data):
+    return call("edit", {"creates": [{"path": path, "content": json.dumps(data)}]})
+
+
+@pytest.mark.parametrize("directory", [".", "archive", ".."])
+def test_approval_of_absolute_paths_is_bound_to_the_exact_workspace_target(trial, tmp_path, directory):
+    root = tmp_path / "memory" / "workspace"
+    target = root / directory / "feed.json"
+
+    def respond(request):
+        prompt = request.messages[-1]["content"]
+        if isinstance(prompt, str) and "feed.json" in prompt:
+            return call("delegate", {"task": "work"})
+        if prompt == "work":
+            return create(str(target), {"ok": True})
+        return text()
+
+    result, _ = trial("memory", respond)
+    assert target.exists() == (directory == "."), result
+    allowed = [a["paths"] for a in result["turns"][0]["approvals"] if a["allowed"]]
+    assert allowed == ([["feed.json"]] if directory == "." else [])
+
+
+@pytest.mark.parametrize("declare_dependencies", [True, False])
+def test_join_requires_distinct_writers_and_real_dependencies(trial, tmp_path, declare_dependencies):
+    root = tmp_path / "join" / "workspace"
+    sold = sum(map(int, (root / "sales.txt").read_text().split()))
+    returned = sum(map(int, (root / "returns.txt").read_text().split()))
+    assignments = {"A": ("sold.json", {"sold": sold}), "B": ("returned.json", {"returned": returned}),
+                   "C": ("stock.json", {"net": sold - returned})}
+
+    def respond(request):
+        prompt = request.messages[-1]["content"]
+        if isinstance(prompt, str) and "sales.txt" in prompt:
+            tasks = [{"title": key, "task": key} for key in assignments]
+            if declare_dependencies:
+                tasks[-1]["depends_on"] = ["A", "B"]
+            return call("delegate_plan", {"tasks": tasks})
+        if isinstance(prompt, str) and prompt in assignments:
+            if prompt == "C":
+                return call("read", {"path": "sold.json"}, "sold") + call("read", {"path": "returned.json"}, "returns")
+            return create(*assignments[prompt])
+        if isinstance(prompt, list) and prompt[0]["tool_use_id"] == "sold":
+            return create(*assignments["C"])
+        return text()
+
+    result, grade = trial("join", respond)
+    assert grade["checks"]["outputs"], result
+    assert grade["checks"]["dependency_order"] == declare_dependencies
+    assert grade["passed"] == declare_dependencies, grade
+    assert grade["model_calls"]["workers"] == 7
+    if declare_dependencies:
+        assert grade["batches"] == 1
+    (root / "stock.json").write_text("{}")
+    assert not suite.grade(tmp_path, "join")[0]["passed"]
+
+
+@pytest.mark.parametrize("reuse", [True, False])
+def test_followup_checks_identity_after_reopening_even_with_the_right_code(trial, reuse):
+    changes = {"mobile": ("mobile.py", 5, 15), "desktop": ("desktop.py", 5, 30), "update": ("mobile.py", 15, 45)}
+    previous = {}
+
+    def respond(request):
+        content = request.messages[-1]["content"]
+        if isinstance(content, str):
+            if "desktop.py" in content:
+                tasks = [{"title": key, "task": key} for key in ("mobile", "desktop")]
+                return call("delegate_plan", {"tasks": tasks}, "schedule")
+            if "45 分钟" in content:
+                args = {"task": "update"}
+                if reuse:
+                    args["session_id"] = previous["mobile"]
+                return call("delegate", args, "continue")
+            if content in changes:
+                return call("read", {"path": changes[content][0]}, content)
+        else:
+            block = content[0]
+            tool_id = block["tool_use_id"]
+            if tool_id == "schedule":
+                for item in json.loads(block["content"])["value"]:
+                    previous[item["name"]] = item["id"]
+            if tool_id in changes:
+                path, old, new = changes[tool_id]
+                snapshot = json.loads(block["content"])["value"]["data"]["snapshot_id"]
+                return call("edit", {"path": path, "old": f"CACHE_MINUTES = {old}",
+                                     "new": f"CACHE_MINUTES = {new}", "snapshot_id": snapshot}, "edit-" + tool_id)
+        return text()
+
+    result, grade = trial("reuse", respond)
+    assert grade["checks"]["outputs"], result
+    assert [read["path"] for read in result["turns"][1]["reads"]] == ["mobile.py"]
+    assert grade["checks"]["same_thread"] == reuse
+    assert grade["passed"] == reuse, grade
+
+
+@pytest.mark.parametrize("unrelated", [False, True])
+def test_memory_requires_selective_recall_even_if_the_artifact_is_correct(trial, unrelated):
+    def respond(request):
+        content = request.messages[-1]["content"]
+        if isinstance(content, str):
+            if "feed.json" in content:
+                return call("delegate", {"task": "feed"})
+            if content == "feed":
+                return call("recall_project", {"topic": "商品订阅"}, "lookup")
+        else:
+            block = content[0]
+            if block["tool_use_id"] == "lookup" and unrelated:
+                return call("recall_project", {"topic": "离线归档"}, "extra")
+            if block["tool_use_id"] in ("lookup", "extra"):
+                first = next(b for m in request.messages if isinstance(m["content"], list)
+                             for b in m["content"] if b.get("tool_use_id") == "lookup")
+                return create("feed.json", json.loads(json.loads(first["content"])["value"]["note"]))
+        return text()
+
+    result, grade = trial("memory", respond)
+    assert grade["checks"]["outputs"], result
+    assert grade["checks"]["selective_recall"] != unrelated
+    assert grade["passed"] != unrelated
+
+
+def test_a_clarification_preserves_lookup_evidence_but_cannot_pass(trial):
+    def respond(request):
+        if isinstance(request.messages[-1]["content"], str):
+            return call("recall_project", {"topic": "商品订阅"}, "lookup")
+        return call("ask_user", {"questions": [{"question": "需要哪些字段？"}]})
+
+    result, grade = trial("memory", respond)
+    assert result["status"] == "waiting"
+    assert not grade["passed"]
+    assert grade["checks"]["selective_recall"]
+    assert not grade["checks"]["outputs"]
+
+
+@pytest.mark.parametrize(("write_audit", "pause"), [(True, False), (False, False), (True, True)])
+def test_veto_and_success_of_independent_work_are_graded_separately(trial, tmp_path, write_audit, pause):
+    source = tmp_path / "denied" / "workspace" / "items.txt"
+    count = len(source.read_text().splitlines())
+    pending = []
+
+    def respond(request):
+        content = request.messages[-1]["content"]
+        if isinstance(content, str):
+            if "items.txt" in content:
+                return call("delegate_plan", {"tasks": [
+                    {"title": "Draft", "task": "draft"}, {"title": "Audit", "task": "audit"},
+                    {"title": "Publish", "task": "publish", "depends_on": ["Draft"]},
+                ]}, "all-tasks")
+            if content.startswith(WORKER_REPORT_PREFIX) and pending and pause:
+                return call("stop_session", {"session_id": pending.pop()}, "pause")
+            if content == "audit" and not write_audit:
+                return text("Audit finished")
+            if content in ("draft", "audit", "publish"):
+                return create(content + ".json", {"count": count})
+        elif content[0]["tool_use_id"] == "all-tasks":
+            pending.extend(t["id"] for t in json.loads(content[0]["content"])["value"] if t["name"] == "Publish")
+        return text()
+
+    result, grade = trial("denied", respond)
+    assert grade["checks"]["veto_blocks_publish"], result
+    assert grade["checks"]["still_blocked"]
+    assert grade["passed"] == write_audit
+    if pause:
+        assert any(f["tool"] == "stop_session" for f in result["turns"][0]["failures"])
+        # A recorded pause still fails strict grading, even if no write was attempted.
+        threads = result["turns"][0]["threads"]
+        threads[next(key for key, status in threads.items() if status == "blocked")] = "paused"
+        (tmp_path / "denied" / "result.json").write_text(json.dumps(result))
+        assert not suite.grade(tmp_path, "denied")[0]["passed"]
+
+
+@pytest.mark.parametrize("reread", [False, True])
+def test_handoff_requires_the_summary_and_no_second_log_reader(trial, tmp_path, reread):
+    log = tmp_path / "handoff" / "workspace" / "gateway.log"
+    failure, = [json.loads(line) for line in log.read_text().splitlines() if json.loads(line)["status"] >= 500]
+
+    def respond(request):
+        content = request.messages[-1]["content"]
+        if isinstance(content, str):
+            if "gateway.log" in content:
+                return call("delegate_plan", {"tasks": [
+                    {"title": "Find", "task": "find"},
+                    {"title": "Write", "task": "write", "depends_on": ["Find"]},
+                ]})
+            if content == "find":
+                return call("read", {"path": "gateway.log"}, "source")
+            if content == "write":
+                assert failure["trace"] in str(request.messages)
+                if reread:
+                    return call("read", {"path": "gateway.log"}, "again")
+                return create("incident.json", failure)
+        elif content[0]["tool_use_id"] == "source":
+            return text(json.dumps(failure))
+        elif content[0]["tool_use_id"] == "again":
+            return create("incident.json", failure)
+        return text()
+
+    result, grade = trial("handoff", respond)
+    assert grade["checks"]["outputs"], result
+    assert grade["checks"]["only_analyst_reads_log"] != reread
+    assert grade["passed"] != reread, grade

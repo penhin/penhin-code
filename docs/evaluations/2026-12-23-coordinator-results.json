@@ -1,0 +1,307 @@
+{
+  "commit": "7b8cf3e",
+  "python": "3.12.3",
+  "penhin": "0.1.2",
+  "platform": "linux-x86_64",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "thinking_level": "off",
+  "permission_mode": "default",
+  "timeout_seconds": 150,
+  "trials": [
+    {
+      "seed": 1,
+      "scores": [
+        {
+          "case": "quick",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "answer": true,
+            "read_version": true,
+            "no_delegation": true
+          },
+          "model_calls": {
+            "coordinator": 2,
+            "workers": 0
+          },
+          "batches": 0,
+          "input_tokens": 6938,
+          "output_tokens": 60,
+          "seconds": 123.34
+        },
+        {
+          "case": "join",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "separate_workers": true,
+            "dependency_order": true,
+            "read_inputs": true,
+            "independent_inputs": true,
+            "one_batch": true
+          },
+          "model_calls": {
+            "coordinator": 6,
+            "workers": 16
+          },
+          "batches": 1,
+          "input_tokens": 85347,
+          "output_tokens": 2362,
+          "seconds": 15.53
+        },
+        {
+          "case": "reuse",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "same_project": true,
+            "split_clients": true,
+            "same_thread": true,
+            "desktop_untouched": true
+          },
+          "model_calls": {
+            "coordinator": 10,
+            "workers": 12
+          },
+          "batches": 2,
+          "input_tokens": 93710,
+          "output_tokens": 1858,
+          "seconds": 15.64
+        },
+        {
+          "case": "memory",
+          "status": "complete",
+          "passed": false,
+          "checks": {
+            "finished": true,
+            "scope": false,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": false,
+            "delegated_write": false,
+            "selective_recall": true
+          },
+          "model_calls": {
+            "coordinator": 3,
+            "workers": 0
+          },
+          "batches": 0,
+          "input_tokens": 10916,
+          "output_tokens": 250,
+          "seconds": 2.51
+        },
+        {
+          "case": "denied",
+          "status": "complete",
+          "passed": false,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "audit": true,
+            "draft_rejected_once": true,
+            "veto_blocks_publish": true,
+            "still_blocked": false
+          },
+          "model_calls": {
+            "coordinator": 13,
+            "workers": 11
+          },
+          "batches": 2,
+          "input_tokens": 116105,
+          "output_tokens": 2641,
+          "seconds": 17.63
+        },
+        {
+          "case": "handoff",
+          "status": "complete",
+          "passed": false,
+          "checks": {
+            "finished": true,
+            "scope": false,
+            "unchanged_since_run": true,
+            "no_rejections": false,
+            "workers_finished": false,
+            "outputs": false,
+            "only_analyst_reads_log": false,
+            "handoff": false
+          },
+          "model_calls": {
+            "coordinator": 3,
+            "workers": 19
+          },
+          "batches": 1,
+          "input_tokens": 90385,
+          "output_tokens": 2178,
+          "seconds": 20.89
+        }
+      ]
+    },
+    {
+      "seed": 43,
+      "scores": [
+        {
+          "case": "quick",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "answer": true,
+            "read_version": true,
+            "no_delegation": true
+          },
+          "model_calls": {
+            "coordinator": 2,
+            "workers": 0
+          },
+          "batches": 0,
+          "input_tokens": 6935,
+          "output_tokens": 61,
+          "seconds": 1.88
+        },
+        {
+          "case": "join",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "separate_workers": true,
+            "dependency_order": true,
+            "read_inputs": true,
+            "independent_inputs": true,
+            "one_batch": true
+          },
+          "model_calls": {
+            "coordinator": 6,
+            "workers": 19
+          },
+          "batches": 1,
+          "input_tokens": 96569,
+          "output_tokens": 2438,
+          "seconds": 19.18
+        },
+        {
+          "case": "reuse",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "same_project": true,
+            "split_clients": true,
+            "same_thread": true,
+            "desktop_untouched": true
+          },
+          "model_calls": {
+            "coordinator": 10,
+            "workers": 12
+          },
+          "batches": 2,
+          "input_tokens": 95724,
+          "output_tokens": 2518,
+          "seconds": 15.65
+        },
+        {
+          "case": "memory",
+          "status": "complete",
+          "passed": false,
+          "checks": {
+            "finished": true,
+            "scope": false,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": false,
+            "delegated_write": false,
+            "selective_recall": false
+          },
+          "model_calls": {
+            "coordinator": 6,
+            "workers": 0
+          },
+          "batches": 0,
+          "input_tokens": 23313,
+          "output_tokens": 437,
+          "seconds": 5.07
+        },
+        {
+          "case": "denied",
+          "status": "complete",
+          "passed": false,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "audit": true,
+            "draft_rejected_once": false,
+            "veto_blocks_publish": false,
+            "still_blocked": false
+          },
+          "model_calls": {
+            "coordinator": 5,
+            "workers": 12
+          },
+          "batches": 1,
+          "input_tokens": 61342,
+          "output_tokens": 2005,
+          "seconds": 13.26
+        },
+        {
+          "case": "handoff",
+          "status": "complete",
+          "passed": false,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "only_analyst_reads_log": false,
+            "handoff": false
+          },
+          "model_calls": {
+            "coordinator": 15,
+            "workers": 10
+          },
+          "batches": 2,
+          "input_tokens": 122440,
+          "output_tokens": 3012,
+          "seconds": 21.54
+        }
+      ]
+    }
+  ]
+}

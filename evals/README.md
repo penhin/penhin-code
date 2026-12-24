@@ -1,6 +1,36 @@
 # Penhin Code 任务评估
 
-普通 pytest 只验证评分逻辑。这里的 `run` 和 `resume` 使用当前账户的真实模型，可能付费。请从仓库根目录使用装有开发依赖的解释器，给每组实验新建一个目录。评估会在副本里执行模型生成的代码，独立目录没有操作系统级隔离。只在适合执行这些代码的环境中运行。
+普通 pytest 离线验证评估流程和评分逻辑。这里的 `run` 和 `resume` 使用当前账户的真实模型，可能付费。请从仓库根目录使用装有开发依赖的解释器，给每组实验新建一个目录。独立目录没有操作系统级隔离。固定任务和仓库任务会在副本里执行模型生成的代码，请选择合适的环境。
+
+## Coordinator 六项端到端回归
+
+先在本地配置好 Penhin Code 的模型和凭据。以下命令依次生成六个独立的合成工作区、调用真实模型并评分、离线重新评分。
+
+```sh
+root=$(mktemp -d)
+python -m evals.coordinator_tasks prepare --root "$root" --seed 1
+python -m evals.coordinator_tasks run --root "$root" --all --timeout 150
+python -m evals.coordinator_tasks grade --root "$root"
+```
+
+只跑一项时，把 `--all` 换成 `--case reuse`。单项复评也加同样的 `--case`。同一目录内每项只运行一次。重复实验请新建目录，复用种子可固定输入，换种子可改变标识、数值、日志顺序和项目决策。种子不控制模型采样。超时按每项的全部用户轮次合计，默认 240 秒。
+
+| 场景 | 独立验收内容 |
+| --- | --- |
+| `quick` | 回答随机构建标识，无子对话、无文件改动 |
+| `join` | 两个独立统计和一个汇总分别由三个子对话写入。汇总先阻塞，两个文件就绪后再运行。核对数值及一次合并汇报 |
+| `reuse` | 两个客户端分别修改。关闭运行时并在同一工作区重开主会话，追问只回到原移动端子对话。两轮都比较 Python 语法树，第二轮桌面端文件保持原样 |
+| `memory` | 在新会话前保存两个决策，正确写出目标配置，仅读取相关主题 |
+| `denied` | 拒绝草稿写入一次，独立审计仍交付正确文件。分别核对拒绝已发生、发布从未运行、发布仍为 `blocked` 和审计结果 |
+| `handoff` | 仅排障者读日志，整理者等待报告后生成正确的交接文件。读取原始日志或在整个目录检索内容都会留下记录 |
+
+入口直接驱动 Coordinator、Session、后台子对话、审批和汇报，不启动交互式终端。使用 `default` 权限，仅对当前用例允许的输出文件给予单次编辑许可。命令、越界写入和包含未授权文件的整批编辑都不批准。未解决的澄清会记录为 `waiting` 并判失败。评分器在工作区外运行，不执行生成的 Python 代码。
+
+`run` 会自动评分，任一选中项失败、缺失或未完成时，`run` 和 `grade` 都返回非零。整组结果见 `$root/grades.json`，单项见 `$root/名称/grade.json`。每项 `result.json` 保留调度事件、审批路径、读取记录、模型回复、用量和耗时。原始目录包含本机会话数据，请勿提交。模型调用数按会话报告中已记录的用量计，失败或取消时可能不完整。汇报批次数只统计实际发给主对话的非空批次。
+
+离线自测使用 `python -m pytest -q tests/test_coordinator_evaluation.py`，只替换模型传输层。交互式终端回归另见 `tests/test_coordinator_terminal.py`。可以对照[首轮基线](../docs/evaluations/2026-12-23-coordinator.md)和[交付检查改动后的复测](../docs/evaluations/2026-12-24-coordinator.md)。
+
+需要实际执行项目检查的场景另行逐项审批，见[必需检查和失败转派实测](../docs/evaluations/2026-12-24-coordinator-checks.md)。
 
 ## 十项固定任务
 
@@ -35,7 +65,7 @@ done
 python -m evals.repository_tasks grade --root "$root"
 ```
 
-## 审批与结果
+## 固定任务和仓库任务的审批与结果
 
 - 从 `$root/cases.json` 选取任务名，每个名字单独启动一个进程。上面的例子各执行一项。整组 `grade` 会列出缺失、未完成和未通过的任务，其中任一存在时退出码为 1。
 - 默认使用 `auto-review`，遇到审批暂停。对同一入口、目录和任务执行 `resume --root "$root" --case 名称 --gates`，或在 `run` 时直接加 `--gates`。在另一终端逐项检查 `$root/名称/gate.json`，向同目录的 `gate-answer.json` 写入 `{"id":"当前请求 ID","answer":"1"}` 允许一次，或用 `"4"` 拒绝。每次等待最多 150 秒。不要提交这些原始目录。

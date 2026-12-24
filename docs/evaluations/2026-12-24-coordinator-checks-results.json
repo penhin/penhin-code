@@ -1,0 +1,365 @@
+{
+  "initial": {
+    "1": {
+      "input_sha256": "5b4b781a76b6a6c76f355f987014f2a0c51fd3e5b1adaeb16a5fea2f676dce8e",
+      "passed": 4,
+      "failed_checks": {
+        "memory": [
+          "selective_recall"
+        ],
+        "handoff": [
+          "only_analyst_reads_log"
+        ]
+      }
+    }
+  },
+  "scoped": {
+    "1": {
+      "input_sha256": "5b4b781a76b6a6c76f355f987014f2a0c51fd3e5b1adaeb16a5fea2f676dce8e",
+      "passed": 6,
+      "failed_checks": {}
+    },
+    "43": {
+      "input_sha256": "a53e18c23cd305d038869e52361824c351a7c7a3e7ffd2c2aaa076b77ec55003",
+      "passed": 6,
+      "failed_checks": {}
+    }
+  },
+  "report": {
+    "1": {
+      "input_sha256": "5b4b781a76b6a6c76f355f987014f2a0c51fd3e5b1adaeb16a5fea2f676dce8e",
+      "passed": 5,
+      "failed_checks": {
+        "handoff": [
+          "only_analyst_reads_log",
+          "handoff"
+        ]
+      }
+    },
+    "43": {
+      "input_sha256": "a53e18c23cd305d038869e52361824c351a7c7a3e7ffd2c2aaa076b77ec55003",
+      "passed": 6,
+      "failed_checks": {}
+    }
+  },
+  "planning": {
+    "1": {
+      "input_sha256": "5b4b781a76b6a6c76f355f987014f2a0c51fd3e5b1adaeb16a5fea2f676dce8e",
+      "passed": 5,
+      "failed_checks": {
+        "handoff": [
+          "only_analyst_reads_log"
+        ]
+      }
+    },
+    "43": {
+      "input_sha256": "a53e18c23cd305d038869e52361824c351a7c7a3e7ffd2c2aaa076b77ec55003",
+      "passed": 5,
+      "failed_checks": {
+        "handoff": [
+          "only_analyst_reads_log"
+        ]
+      }
+    }
+  },
+  "combined": {
+    "1": {
+      "input_sha256": "5b4b781a76b6a6c76f355f987014f2a0c51fd3e5b1adaeb16a5fea2f676dce8e",
+      "passed": 6,
+      "failed_checks": {},
+      "cases": [
+        {
+          "case": "quick",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "answer": true,
+            "read_version": true,
+            "no_delegation": true
+          },
+          "model_calls": {
+            "coordinator": 2,
+            "workers": 0
+          },
+          "batches": 0,
+          "input_tokens": 7357,
+          "output_tokens": 63,
+          "seconds": 1.48
+        },
+        {
+          "case": "join",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "separate_workers": true,
+            "dependency_order": true,
+            "read_inputs": true,
+            "independent_inputs": true,
+            "one_batch": true
+          },
+          "model_calls": {
+            "coordinator": 4,
+            "workers": 15
+          },
+          "batches": 1,
+          "input_tokens": 72518,
+          "output_tokens": 1843,
+          "seconds": 10.33
+        },
+        {
+          "case": "reuse",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "same_project": true,
+            "split_clients": true,
+            "same_thread": true,
+            "desktop_untouched": true
+          },
+          "model_calls": {
+            "coordinator": 9,
+            "workers": 12
+          },
+          "batches": 2,
+          "input_tokens": 95829,
+          "output_tokens": 2837,
+          "seconds": 13.94
+        },
+        {
+          "case": "memory",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "delegated_write": true,
+            "selective_recall": true
+          },
+          "model_calls": {
+            "coordinator": 7,
+            "workers": 4
+          },
+          "batches": 1,
+          "input_tokens": 41061,
+          "output_tokens": 979,
+          "seconds": 6.61
+        },
+        {
+          "case": "denied",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "audit": true,
+            "draft_rejected_once": true,
+            "veto_blocks_publish": true,
+            "still_blocked": true
+          },
+          "model_calls": {
+            "coordinator": 7,
+            "workers": 12
+          },
+          "batches": 2,
+          "input_tokens": 79840,
+          "output_tokens": 2470,
+          "seconds": 10.62
+        },
+        {
+          "case": "handoff",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "only_analyst_reads_log": true,
+            "handoff": true
+          },
+          "model_calls": {
+            "coordinator": 4,
+            "workers": 6
+          },
+          "batches": 1,
+          "input_tokens": 37496,
+          "output_tokens": 1000,
+          "seconds": 6.67
+        }
+      ]
+    },
+    "43": {
+      "input_sha256": "a53e18c23cd305d038869e52361824c351a7c7a3e7ffd2c2aaa076b77ec55003",
+      "passed": 6,
+      "failed_checks": {},
+      "cases": [
+        {
+          "case": "quick",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "answer": true,
+            "read_version": true,
+            "no_delegation": true
+          },
+          "model_calls": {
+            "coordinator": 2,
+            "workers": 0
+          },
+          "batches": 0,
+          "input_tokens": 7363,
+          "output_tokens": 61,
+          "seconds": 2.05
+        },
+        {
+          "case": "join",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "separate_workers": true,
+            "dependency_order": true,
+            "read_inputs": true,
+            "independent_inputs": true,
+            "one_batch": true
+          },
+          "model_calls": {
+            "coordinator": 3,
+            "workers": 13
+          },
+          "batches": 1,
+          "input_tokens": 59902,
+          "output_tokens": 1870,
+          "seconds": 10.46
+        },
+        {
+          "case": "reuse",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "same_project": true,
+            "split_clients": true,
+            "same_thread": true,
+            "desktop_untouched": true
+          },
+          "model_calls": {
+            "coordinator": 8,
+            "workers": 12
+          },
+          "batches": 2,
+          "input_tokens": 81184,
+          "output_tokens": 1870,
+          "seconds": 11.61
+        },
+        {
+          "case": "memory",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "delegated_write": true,
+            "selective_recall": true
+          },
+          "model_calls": {
+            "coordinator": 7,
+            "workers": 4
+          },
+          "batches": 1,
+          "input_tokens": 40822,
+          "output_tokens": 966,
+          "seconds": 6.79
+        },
+        {
+          "case": "denied",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "audit": true,
+            "draft_rejected_once": true,
+            "veto_blocks_publish": true,
+            "still_blocked": true
+          },
+          "model_calls": {
+            "coordinator": 6,
+            "workers": 8
+          },
+          "batches": 2,
+          "input_tokens": 54626,
+          "output_tokens": 1533,
+          "seconds": 6.95
+        },
+        {
+          "case": "handoff",
+          "status": "complete",
+          "passed": true,
+          "checks": {
+            "finished": true,
+            "scope": true,
+            "unchanged_since_run": true,
+            "no_rejections": true,
+            "workers_finished": true,
+            "outputs": true,
+            "only_analyst_reads_log": true,
+            "handoff": true
+          },
+          "model_calls": {
+            "coordinator": 5,
+            "workers": 6
+          },
+          "batches": 1,
+          "input_tokens": 43765,
+          "output_tokens": 1441,
+          "seconds": 8.86
+        }
+      ]
+    }
+  }
+}

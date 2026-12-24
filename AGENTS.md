@@ -9,6 +9,12 @@
 - Use the dependencies already present in the project before writing new implementations or adding packages. Check a library’s documentation and types before determining that it lacks a needed capability.
 - Make architectural decisions with the long term in mind. Favor solutions that can evolve with the product and remain maintainable as requirements grow.
 
+## 用 Penhin Code 改进自身
+
+改进 Penhin Code 的行为时，优先在独立源码副本里让本地 Penhin Code 亲自排查、写回归测试和修改源码。外层开发者负责设计真实任务、观察过程和独立验收。正在接受评估的 Penhin Code 直接完成分配的工作，避免递归启动自身。
+
+按出现顺序记录偏差，每轮聚焦一个可复现的问题。先把失败证据交回原会话修正，再用加载了新源码的进程重跑原任务和一个未提前透露的变体。记录剩余缺陷后再进入下一轮。实机运行受阻时，继续可做的离线验证，注明阻碍和人工接手的部分。可参考[自修复实测](docs/evaluations/2026-12-22-self-repair.md)。
+
 ## README
 
 根目录的 `README.md` 只面向 Penhin Code 用户，保持简短。优先说明产品用途、安装、首次使用和最常用的操作。
