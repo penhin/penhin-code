@@ -304,6 +304,17 @@ def test_terminal_scrolls_to_the_latest_rendered_line() -> None:
     assert terminal.output.vertical_scroll > 0
 
 
+def test_terminal_keeps_following_the_bottom_when_a_resize_redraw_has_no_new_message() -> None:
+    terminal = ui.TerminalInterface(lambda _message: None)
+    terminal.add_message("agent", "Penhin", "status\n" * 30)
+    window = terminal.output
+    window._scroll(window.content.create_content(60, 10), width=60, height=10)
+    window.render_info = SimpleNamespace(vertical_scroll=window.vertical_scroll, bottom_visible=True)
+    resized = window.content.create_content(width=40, height=6)
+    window._scroll(resized, width=40, height=6)
+    assert window.vertical_scroll + 6 >= resized.line_count
+
+
 def test_terminal_keeps_a_manual_transcript_scroll_position() -> None:
     terminal = ui.TerminalInterface(lambda _message: None)
     terminal.add_message("agent", "ChatGPT", "\n".join(f"line {index}" for index in range(30)))

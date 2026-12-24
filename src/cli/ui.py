@@ -1925,7 +1925,11 @@ class TerminalInterface:
         """Anchor the transcript viewport to its final rendered line."""
         if self._selection is not None and not self._selection.inline:
             return Point(x=0, y=self._output_cursor_line)
-        if self._follow_latest:
+        # A resize or composer redraw can shorten the viewport without a new message.
+        # Preserve bottom anchoring across those frames unless the reader scrolled up.
+        info = self.output.render_info
+        if self._follow_latest or (info is not None and info.bottom_visible
+                                   and self.output.vertical_scroll >= info.vertical_scroll):
             self._follow_latest = False
             return Point(x=0, y=last_line)
         return Point(x=0, y=min(last_line, self.output.vertical_scroll))
