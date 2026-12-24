@@ -30,8 +30,11 @@ def _summary(root, name):
             "failures": sum(len(turn["failures"]) for turn in turns),
         }
         totals.update(counts)
-        rows[key] = {**counts, "status": score["status"],
-                     "failed_checks": [k for k, ok in score["checks"].items() if not ok]}
+        rows[key] = {
+            **counts, "status": score["status"],
+            "failed_checks": [k for k, ok in score["checks"].items() if not ok],
+            "failed_process_checks": [k for k, ok in score["process_checks"].items() if not ok],
+        }
     if len(models) != 1:
         raise ValueError("A comparison requires one model configuration throughout the trial")
     model = models.pop()

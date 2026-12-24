@@ -33,6 +33,8 @@ python -m evals coordinator grade --root "$root"
 
 [六项任务](coordinator/cases.py)分别检查只读回答 `quick`、并行汇总 `join`、重启续改 `reuse`、选择性记忆 `memory`、拒绝写入 `denied` 和受限交接 `handoff`。仅放行题目允许的文件编辑，禁止命令。每题在同一目录中只能运行一次。
 
+`checks` 检查交付及题目明示的限制，全部满足才算 `passed`。`process_checks` 单独记录会话复用、选择性回忆、预先登记依赖等过程信息，不影响退出码。交接题要求只有排障者读日志，有报告记录，且排障者完成后整理者才请求写入。提前登记依赖和收到报告后再派工都可以。并行汇总题明确要求一次安排三人，仍检查依赖和启动顺序。
+
 `run` 会自动评分。选中的任务有失败、未完成或缺失时，`run` 和 `grade` 返回非零。整组结果见 `grades.json`。只跑一题时将 `--all` 换成 `--case reuse`，复评时也带上 `--case reuse`，结果见 `reuse/grade.json`。
 
 ### 受阻交付与重启
@@ -67,6 +69,6 @@ python -m evals fixed grade --root "$root"
 python -m evals coordinator compare --baseline "$before" --root "$after"
 ```
 
-`compare` 核对输入清单与模型配置，重新评分后输出 JSON，不改写原结果。可加 `--case handoff` 单独比较一题。查看 `passed` 和 `failed_checks` 判断是否通过，`delta` 为新版减基线。实际输入用量看 `input_tokens`，原始读取结果的长度估算仅供排查重复读取。
+`compare` 核对输入清单与模型配置，重新评分后输出 JSON，不改写原结果。可加 `--case handoff` 单独比较一题。查看 `passed` 和 `failed_checks` 判断是否通过，查看 `failed_process_checks` 定位过程差异。`delta` 为新版减基线。实际输入用量看 `input_tokens`，原始读取结果的长度估算仅供排查重复读取。
 
-2026-12-24 的一次对照使用 DeepSeek Flash、推理强度 `high`、种子 1。基线 `2f95425` 通过 5/6，改进版 `2423660` 通过 6/6。基线在受限交接中没有预先登记依赖。总输入从 333,042 降至 320,037 token，主要来自重启续改题，单轮结果不足以推断长期趋势。历史报告和原始统计可用 `git ls-tree -r --name-only 23d5604 docs/evaluations` 查找。
+2026-12-24 的一次对照使用 DeepSeek Flash、推理强度 `high`、种子 1。按当时的评分规则，基线 `2f95425` 通过 5/6，改进版 `2423660` 通过 6/6。唯一分差来自基线在受限交接中没有预先登记依赖，两版均正确交付。总输入从 333,042 降至 320,037 token，主要来自重启续改题，单轮结果不足以推断长期趋势。历史报告和原始统计可用 `git ls-tree -r --name-only 23d5604 docs/evaluations` 查找。

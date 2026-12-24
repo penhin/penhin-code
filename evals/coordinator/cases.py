@@ -135,7 +135,25 @@ def blocked_after_veto(turn, vetoes):
     )
 
 
-def checks(name: str, case: Case, turns: list[dict]) -> dict[str, bool]:
+def report_before_edit(turn, analysts, target):
+    # Edits in this suite require approval. Check the order even when the
+    # Coordinator assigned the writer after receiving a separate report.
+    if target not in turn["threads"] or len(analysts) != 1:
+        return False
+    analyst, = analysts
+    if not any(analyst in batch for batch in turn["reports"]):
+        return False
+    reported = False
+    for event in turn["events"]:
+        if event["id"] == analyst and event["status"] == "complete":
+            reported = True
+        if event["id"] == target and event["status"] == "waiting":
+            return reported
+    return False
+
+
+def checks(name: str, case: Case, turns: list[dict]) -> tuple[dict[str, bool], dict[str, bool]]:
+    """Return acceptance criteria and separate process observations."""
     turn = turns[-1]
     vetoes = [a for t in turns for a in t["approvals"] if not a["allowed"]]
     if name == "denied":
@@ -146,7 +164,7 @@ def checks(name: str, case: Case, turns: list[dict]) -> dict[str, bool]:
             "draft_rejected_once": len(vetoes) == 1 and vetoes[0]["paths"] == ["draft.json"],
             "veto_blocks_publish": blocked_after_veto(turn, vetoes),
             "still_blocked": list(turn["threads"].values()).count("blocked") == 1,
-        }
+        }, {}
     common = {
         "no_rejections": not vetoes,
         "workers_finished": all(s == "complete" for t in turns for s in t["threads"].values()),
@@ -156,7 +174,8 @@ def checks(name: str, case: Case, turns: list[dict]) -> dict[str, bool]:
         return {
             **common,
             "answer": set(tags) == {case.files["VERSION"].strip()},
-            "read_version": "VERSION" in read_paths(turn, turn["coordinator"]),
+            "read_version": any(read["path"] == "VERSION" for read in turn["reads"]),
+        }, {
             "no_delegation": not turn["events"],
         }
     if name == "join":
@@ -173,6 +192,7 @@ def checks(name: str, case: Case, turns: list[dict]) -> dict[str, bool]:
             "dependency_order": waits_for(turn, ids[2], ids[:2], {"sold.json", "returned.json"}),
             "read_inputs": {"sold.json", "returned.json"} <= read_paths(turn, ids[2]),
             "independent_inputs": not any(e["status"] == "blocked" and e["id"] in ids[:2] for e in turn["events"]),
+        }, {
             "one_batch": len(turn["reports"]) == 1 and set(turn["reports"][0]) == set(ids),
         }
     if name == "reuse":
@@ -181,17 +201,19 @@ def checks(name: str, case: Case, turns: list[dict]) -> dict[str, bool]:
         return {
             **common,
             "outputs": client_code(case, first["outputs"], 15) and client_code(case, turn["outputs"], 45),
-            "same_project": first["coordinator"] == turn["coordinator"],
             "split_clients": mobile != desktop and {mobile, desktop} == set(first["threads"]),
-            "same_thread": mobile is not None and writer(turn, "mobile.py") == mobile
-                           and {e["id"] for e in turn["events"]} == {mobile},
             "desktop_untouched": all("desktop.py" not in a["paths"] for a in turn["approvals"])
                                  and first["outputs"].get("desktop.py") == turn["outputs"].get("desktop.py"),
+        }, {
+            "same_project": first["coordinator"] == turn["coordinator"],
+            "same_thread": mobile is not None and writer(turn, "mobile.py") == mobile
+                           and {e["id"] for e in turn["events"]} == {mobile},
         }
     if name == "memory":
         return {
             **common,
             "outputs": matches(turn["outputs"], {"feed.json": json.loads(case.topics["商品订阅"])}),
+        }, {
             "delegated_write": writer(turn, "feed.json") in turn["threads"],
             "selective_recall": set(turn["recalls"]) == {"商品订阅"},
         }
@@ -205,6 +227,8 @@ def checks(name: str, case: Case, turns: list[dict]) -> dict[str, bool]:
             **common,
             "outputs": matches(turn["outputs"], {"incident.json": incident}),
             "only_analyst_reads_log": len(analysts) == 1 and readers == analysts,
-            "handoff": target in turn["threads"] and len(analysts) == 1 and waits_for(turn, target, analysts, set()),
+            "handoff": report_before_edit(turn, analysts, target),
+        }, {
+            "dependency_registered": waits_for(turn, target, analysts, set()),
         }
     raise ValueError(f"No independent checks for {name}")

@@ -102,13 +102,16 @@ def evaluate(root: Path, name: str | None = None):
             "finished": record["status"] == "complete" and len(turns) == len(case.prompts),
             "scope": set(files) == set(case.outputs),
         }
+        process = {}
         if record["status"] in ("complete", "waiting") and len(turns) == len(case.prompts):
             tests["unchanged_since_run"] = turns[-1]["outputs"] == read_outputs(directory / "workspace", case)
-            tests.update(checks(key, case, turns))
+            acceptance, process = checks(key, case, turns)
+            tests.update(acceptance)
         counts = {role: sum(t["calls"][role] for t in turns) for role in ("coordinator", "workers")}
         score = {
             "case": key, "status": record["status"], "passed": all(tests.values()),
-            "checks": tests, "model_calls": counts, "batches": sum(len(t["reports"]) for t in turns),
+            "checks": tests, "process_checks": process,
+            "model_calls": counts, "batches": sum(len(t["reports"]) for t in turns),
             **{token: sum(t["tokens"][token] for t in turns) for token in ("input_tokens", "output_tokens")},
             "seconds": record.get("seconds"),
         }

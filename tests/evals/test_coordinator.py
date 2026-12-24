@@ -98,10 +98,13 @@ def test_comparison_regrades_matched_trials_without_writing_or_disclosing_transc
     turn = record["turns"][0]
     turn["tokens"]["input_tokens"] += 50
     turn["replies"] = [(candidate / "quick/workspace/VERSION").read_text()]
-    turn["reads"] = [{"id": turn["coordinator"], "path": "VERSION"}]
+    turn["reads"] = [{"id": "reader", "path": "VERSION"}]
+    turn["events"] = [{"id": "reader", "status": "complete"}]
     dump(candidate / "quick/result.json", record)
     report = compare(tmp_path, candidate, "quick")
     assert report["delta"]["passed"] == 1 and report["delta"]["input_tokens"] == 50
+    assert report["candidate"]["cases"]["quick"]["failed_checks"] == []
+    assert report["candidate"]["cases"]["quick"]["failed_process_checks"] == ["no_delegation"]
     assert "not the requested build" not in json.dumps(report)
     assert not (candidate / "quick/grade.json").exists()
     with pytest.raises(ValueError, match="missing"):
@@ -245,12 +248,12 @@ def test_followup_checks_identity_after_reopening_even_with_the_right_code(trial
     result, grade = trial("reuse", respond)
     assert grade["checks"]["outputs"], result
     assert [read["path"] for read in result["turns"][1]["reads"]] == ["mobile.py"]
-    assert grade["checks"]["same_thread"] == reuse
-    assert grade["passed"] == reuse, grade
+    assert grade["process_checks"]["same_thread"] == reuse
+    assert grade["passed"], grade
 
 
 @pytest.mark.parametrize("unrelated", [False, True])
-def test_memory_requires_selective_recall_even_if_the_artifact_is_correct(trial, unrelated):
+def test_memory_scores_selective_recall_separately_from_the_artifact(trial, unrelated):
     def respond(request):
         content = request.messages[-1]["content"]
         if isinstance(content, str):
@@ -270,8 +273,8 @@ def test_memory_requires_selective_recall_even_if_the_artifact_is_correct(trial,
 
     result, grade = trial("memory", respond)
     assert grade["checks"]["outputs"], result
-    assert grade["checks"]["selective_recall"] != unrelated
-    assert grade["passed"] != unrelated
+    assert grade["process_checks"]["selective_recall"] != unrelated
+    assert grade["passed"]
 
 
 def test_a_clarification_preserves_lookup_evidence_but_cannot_pass(trial):
@@ -283,7 +286,7 @@ def test_a_clarification_preserves_lookup_evidence_but_cannot_pass(trial):
     result, grade = trial("memory", respond)
     assert result["status"] == "waiting"
     assert not grade["passed"]
-    assert grade["checks"]["selective_recall"]
+    assert grade["process_checks"]["selective_recall"]
     assert not grade["checks"]["outputs"]
 
 
@@ -324,6 +327,49 @@ def test_veto_and_success_of_independent_work_are_graded_separately(trial, tmp_p
         assert not suite.grade(tmp_path, "denied")[0]["passed"]
 
 
+def test_sequential_handoff_requires_a_report_before_the_write_but_not_a_reserved_worker(trial, tmp_path):
+    log = tmp_path / "handoff/workspace/gateway.log"
+    incident, = [row for row in map(json.loads, log.read_bytes().splitlines()) if row["status"] >= 500]
+
+    def respond(request):
+        content = request.messages[-1]["content"]
+        if isinstance(content, str):
+            if content.startswith(WORKER_REPORT_PREFIX) and incident["trace"] in content:
+                return call("delegate", {"title": "Writer", "task": "write " + json.dumps(incident)}, "assign")
+            if "gateway.log" in content:
+                return call("delegate", {"title": "Analyst", "task": "find"}, "investigate")
+            if content == "find":
+                return call("read", {"path": "gateway.log"}, "source")
+            if content.startswith("write "):
+                return create("incident.json", json.loads(content[6:]))
+        elif content[0]["tool_use_id"] == "source":
+            return text(json.dumps(incident))
+        return text()
+
+    result, grade = trial("handoff", respond)
+    assert grade["passed"], grade
+    assert not grade["process_checks"]["dependency_registered"]
+    path = tmp_path / "handoff/result.json"
+    turn = result["turns"][0]
+    reports = turn["reports"]
+    turn["reports"] = []
+    path.write_text(json.dumps(result), encoding="utf-8")
+    assert not suite.grade(tmp_path, "handoff")[0]["passed"]
+    turn["reports"] = reports
+    events = turn["events"]
+    turn["events"] = [event for event in events if event["status"] != "waiting"]
+    path.write_text(json.dumps(result), encoding="utf-8")
+    assert not suite.grade(tmp_path, "handoff")[0]["passed"]
+    turn["events"] = events
+    # Keep the file correct but move the analyst's completion past the edit.
+    done = next(e for e in events if e["name"] == "Analyst" and e["status"] == "complete")
+    events.remove(done)
+    events.append(done)
+    path.write_text(json.dumps(result), encoding="utf-8")
+    early, = suite.grade(tmp_path, "handoff")
+    assert early["checks"]["outputs"] and not early["checks"]["handoff"] and not early["passed"]
+
+
 @pytest.mark.parametrize("reread", [False, True])
 @pytest.mark.parametrize("needs_reminder", [False, True])
 def test_handoff_requires_the_summary_and_no_second_log_reader(trial, tmp_path, reread, needs_reminder):
@@ -360,4 +406,5 @@ def test_handoff_requires_the_summary_and_no_second_log_reader(trial, tmp_path, 
     result, grade = trial("handoff", respond)
     assert grade["checks"]["outputs"], result
     assert grade["checks"]["only_analyst_reads_log"] != reread
+    assert grade["process_checks"]["dependency_registered"]
     assert grade["passed"] != reread, grade
