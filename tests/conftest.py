@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 import sys
 
 import pytest
@@ -32,10 +31,11 @@ def isolated_preferences(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def isolated_tool_workspace():
+def isolated_tool_workspace(tmp_path):
+    """The command running pytest may already hold the project workspace's write lock."""
     from penhin_code.tools.workspace import Workspace, using_workspace
 
-    with using_workspace(Workspace(Path.cwd().resolve())):
+    with using_workspace(Workspace(tmp_path)):
         yield
 
 

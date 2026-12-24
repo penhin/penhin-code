@@ -1,8 +1,10 @@
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from penhin_code.result import Result
 from penhin_code.agent.session import CODING_TOOLS
+from penhin_code.tools.workspace import Workspace, using_workspace
 from penhin import ToolContext, CancellationToken
 import asyncio
 
@@ -114,19 +116,17 @@ def call_expected_tool(runtime, expected_tool: str):
     return tool_use, response, messages
 
 
-def restore_handler_state() -> None:
-    for path in (Path(".llm_tool_test.txt"), Path(".llm_tool_test_edit.txt")):
-        path.unlink(missing_ok=True)
-
-def execute_handler(tool_use) -> Result:
+def execute_handler(tool_use, tmp_path: Path) -> Result:
     tool_name = dict.get(tool_use, "name")
-    if tool_name == "edit":
-        Path(".llm_tool_test_edit.txt").write_text("old", encoding="utf-8")
+    if tool_name == "read":
+        (tmp_path / "README.md").write_text("# Test workspace\n", encoding="utf-8")
+    elif tool_name == "edit":
+        (tmp_path / ".llm_tool_test_edit.txt").write_text("old", encoding="utf-8")
 
     return run_spec_handler(tool_name, **dict.get(tool_use, "input", {}))
 
 
-def test_llm_calls_requested_tool() -> None:
+def test_llm_calls_requested_tool(tmp_path) -> None:
     if not require_real_llm_enabled():
         return
 
@@ -142,15 +142,14 @@ def test_llm_calls_requested_tool() -> None:
             tool_use, _, _ = call_expected_tool(runtime, expected_tool)
             tool_name = dict.get(tool_use, "name")
             if tool_name in EXECUTE_HANDLER_TOOLS:
-                handler_result = execute_handler(tool_use)
+                handler_result = execute_handler(tool_use, tmp_path)
                 if handler_result.ok is False:
                     raise AssertionError(f"{tool_name} handler failed: {handler_result.to_json()}")
     finally:
         runtime_manager.close()
-        restore_handler_state()
 
 
-def test_llm_calls_requested_tool_and_finishes() -> None:
+def test_llm_calls_requested_tool_and_finishes(tmp_path) -> None:
     if not require_real_llm_enabled():
         return
     if os.getenv("RUN_LLM_TOOL_FINAL_TEST") != "1":
@@ -165,7 +164,7 @@ def test_llm_calls_requested_tool_and_finishes() -> None:
     try:
         expected_tool = os.getenv("LLM_TOOL_TEST_NAME", "read")
         tool_use, response, messages = call_expected_tool(runtime, expected_tool)
-        handler_result = run_spec_handler(tool_use["name"], **tool_use["input"])
+        handler_result = execute_handler(tool_use, tmp_path)
         messages.append({"role": "assistant", "content": response.content})
         messages.append(
             {
@@ -196,9 +195,9 @@ def test_llm_calls_requested_tool_and_finishes() -> None:
         runtime_manager.close()
 
 
-
 def main() -> None:
-    test_llm_calls_requested_tool()
+    with TemporaryDirectory() as directory, using_workspace(Workspace(Path(directory))) as workspace:
+        test_llm_calls_requested_tool(workspace.root)
     print("ok")
 
 

@@ -1,4 +1,3 @@
-from penhin_code.tools.workspace import current_workspace
 """Workspace inspection through the model's public read invocation."""
 import pytest
 
@@ -6,14 +5,8 @@ from penhin_code.tools.files import run_read
 
 
 @pytest.fixture
-def inspect(tmp_path, monkeypatch):
-    for module in ("files", "workspace"):
-        monkeypatch.setattr(current_workspace(), "root", tmp_path)
-
-    def invoke(**arguments):
-        return run_read(**arguments)
-
-    return invoke
+def inspect():
+    return run_read
 
 
 def test_directory_pages_are_sorted_and_discover_new_files(tmp_path, inspect):
