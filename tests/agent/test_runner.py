@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from pathlib import Path
 import sys
 from types import ModuleType
 
@@ -65,6 +66,35 @@ def test_rejected_command_distinguishes_user_decision_from_policy(make_runner):
     assert "did not run" in projected["value"]
     assert results(runner)[0]["value"] is None
     assert runner.report.summary()["commands"] == []
+
+
+@pytest.mark.parametrize("mode", ["default", "full-access"])
+def test_updating_an_obsolete_expectation_keeps_evidence_and_ends_the_turn(make_runner, tmp_path, mode):
+    (tmp_path / "report.py").write_text('label = "Turn ended"\n')
+    (tmp_path / "test_report.py").write_text(
+        'from report import label\n\ndef test_label():\n    assert label == "Success"\n'
+    )
+    command = {"command": f'"{Path(sys.executable).as_posix()}" -m pytest -q --color=no test_report.py'}
+    runner, provider = make_runner(
+        call("bash", command, "before"),
+        call("edit", {"path": "test_report.py", "old": "Success", "new": "Turn ended"}, "update"),
+        call("bash", command, "after"),
+        text("Updated the expectation."),
+        mode=mode,
+    )
+    result = runner.run("Update the stale test for the new neutral end-of-turn message.")
+    if mode == "default":
+        for _ in range(3):
+            assert result.status == "waiting"
+            result = runner.resume(runner.input_request.id, "1")
+
+    assert result.status == "complete" and result.text == "Updated the expectation."
+    assert len(provider.requests) == 4
+    report = runner.report.summary()
+    assert [item["returncode"] for item in report["commands"]] == [1, 0]
+    failure, = report["failures"]
+    assert failure["error"] == "command_failed"
+    assert "test_report.py::test_label" in failure["detail"]["message"]
 
 
 def test_identical_tool_failures_require_investigation_before_another_execution(make_runner):
