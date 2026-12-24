@@ -49,6 +49,15 @@ def install_plugin(runner, monkeypatch, plugin):
     runner.activate_plugin(f"{module.__name__}:create")
 
 
+def test_compaction_receives_the_same_single_directory_listing_as_the_agent(tmp_path, make_runner):
+    (tmp_path / "module_123.py").touch()
+    runner, provider = make_runner(call("read", {"path": "."}), text("Inspected"), text("Summary"))
+    runner.run("List files")
+    runner.compact()
+    transcript = provider.requests[-1].messages[0]["content"]
+    assert transcript.count("module_123.py") == 1
+
+
 def test_compact_command_summarizes_one_completed_turn(make_runner, monkeypatch):
     from penhin_code.cli.commands import handle_compact_command
     from penhin_code.cli import ui

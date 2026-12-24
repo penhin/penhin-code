@@ -24,6 +24,50 @@ def test_offline_model_identifies_unexpected_requests_before_crossing_async_boun
         provider.create_message(provider.requests[0])
 
 
+def test_directory_page_reaches_model_once_and_history_retains_paths(make_runner, tmp_path):
+    paths = [f"module_{index:03}.py" for index in range(201)]
+    for path in paths:
+        (tmp_path / path).touch()
+    runner, provider = make_runner(call("read", {"path": ".", "limit": 200}), text(), text())
+    runner.run("List files")
+    runner.run("Check again")
+    raw = provider.requests[1].messages[-1]["content"][0]["content"]
+    page = json.loads(raw)["value"]
+    assert page["message"].splitlines() == paths[:200]
+    assert raw.count(paths[123]) == 1
+    assert page["data"]["next_offset"] == 201 and page["data"]["total_count"] == 201
+    assert not page["data"]["complete"]
+    assert results(runner)[0]["value"]["data"]["paths"] == paths[:200]
+    assert provider.requests[2].messages[:len(provider.requests[1].messages)] == provider.requests[1].messages
+
+
+def test_read_preview_keeps_snapshot_and_continuation_without_host_bookkeeping(make_runner, tmp_path):
+    (tmp_path / "note").write_text("first\nlast")
+    runner, provider = make_runner(call("read", {"path": "note", "limit": 1}), text())
+    runner.run("Read the first line")
+    stored = results(runner)[0]["value"]
+    visible = json.loads(provider.requests[-1].messages[-1]["content"][0]["content"])["value"]
+    assert visible["message"] == "1: first"
+    assert visible["data"]["snapshot_id"] == stored["data"]["snapshot_id"]
+    assert visible["data"]["next_offset"] == 2 and not visible["data"]["complete"]
+    assert stored["data"]["evidence_ref"] and stored["data"]["omitted_ranges"]
+    assert {"evidence_ref", "omitted_ranges"}.isdisjoint(visible["data"])
+    assert "ok" not in visible and "error" not in visible
+
+
+def test_rereading_a_page_with_line_numbers_shows_the_requested_format(make_runner, tmp_path):
+    line = "Hello world, one line here"
+    (tmp_path / "notes").write_text((line + "\n") * 16)
+    runner, provider = make_runner(
+        call("read", {"path": "notes", "line_numbers": False}, "plain"),
+        call("read", {"path": "notes", "line_numbers": True}, "numbered"),
+        text(),
+    )
+    assert runner.run("Read the notes again with line numbers.").status == "complete"
+    visible = json.loads(provider.requests[-1].messages[-1]["content"][0]["content"])
+    assert visible["value"]["message"].splitlines() == [f"{i}: {line}" for i in range(1, 17)]
+
+
 def test_invalid_edit_gives_model_the_exact_fields_without_changing_history(make_runner):
     runner, provider = make_runner(
         call("edit", {"path": "note.txt", "old": "a", "new_string": "b"}), text(),
@@ -121,7 +165,7 @@ def test_declined_command_cannot_prompt_again_in_the_same_turn(make_runner):
     assert runner.run("now run it").status == "waiting"
 
 
-def test_timeout_guidance_preserves_output_and_does_not_replay_the_command(make_runner):
+def test_timeout_preserves_output_without_prescribing_or_replaying_a_retry(make_runner):
     runner, provider = make_runner(
         call("bash", {"command": f'"{sys.executable}" -c "import time; time.sleep(2)"', "timeout_seconds": 0.05}), text(),
     )
@@ -130,8 +174,9 @@ def test_timeout_guidance_preserves_output_and_does_not_replay_the_command(make_
     recorded, = results(runner)
     projected = json.loads(provider.requests[-1].messages[-1]["content"][0]["content"])
     assert projected["error"] == "timeout"
-    assert "verbose output" in projected["value"].pop("hint")
-    assert projected == recorded
+    assert "Timeout" in projected["value"]["stderr"]
+    assert projected["value"]["returncode"] == recorded["value"]["data"]["returncode"]
+    assert "verbose output" not in str(projected)
     assert len(runner.report.summary()["commands"]) == 1
 
 
@@ -229,6 +274,11 @@ def test_search_edit_and_follow_up_reuse_current_snapshots_without_rereading(tmp
     assert runner.resume(runner.input_request.id, "1").status == "waiting"
     assert runner.resume(runner.input_request.id, "1").status == "complete"
     assert len(set(snapshots)) == 2 and source.read_text() == "after\nsecond\n"
+    stored = results(runner)[-1]["value"]
+    updated = json.loads(provider.requests[-1].messages[-1]["content"][0]["content"])["value"]
+    assert stored["data"]["base_snapshots"][0]["snapshot_id"] == snapshots[-1]
+    assert "base_snapshots" not in updated["data"]
+    assert updated["data"]["change_set"] == stored["data"]["change_set"]
     assert len(provider.requests) == 4 and not runner.report.summary()["failures"]
 
 

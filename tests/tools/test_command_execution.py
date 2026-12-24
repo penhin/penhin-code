@@ -31,7 +31,7 @@ def test_tail_lines_limits_each_preview_without_changing_exit_or_logs(tmp_path, 
         "sys.exit(7)\n", encoding="utf-8",
     )
     command = f"{PYTHON} finish.py"
-    runner, _ = make_runner(call("bash", {"command": command, "tail_lines": 2}), text(), mode="full-access")
+    runner, provider = make_runner(call("bash", {"command": command, "tail_lines": 2}), text(), mode="full-access")
     assert runner.run("check").status == "complete"
     result, = results(runner)
     assert result["error"] == "command_failed"
@@ -39,11 +39,29 @@ def test_tail_lines_limits_each_preview_without_changing_exit_or_logs(tmp_path, 
     assert value["data"]["returncode"] == 7
     assert value["message"].splitlines() == value["error"].splitlines() == ["第二行", "last"]
     assert value["meta"]["truncated"]
+    result = json.loads(provider.requests[-1].messages[-1]["content"][0]["content"])
+    assert result["error"] == "command_failed"
+    visible = result["value"]
+    assert visible["stdout"] == value["message"] and visible["stderr"] == value["error"]
+    assert visible["returncode"] == 7 and visible["truncated"]
+    for stream in ("stdout_output", "stderr_output"):
+        assert visible[stream] == value["data"][stream]
     record, = runner.snapshot()["report"]["commands"]
     assert record["command"] == command and record["returncode"] == 7
     for output in record["outputs"]:
         assert not output["storage_truncated"]
         assert runner.workspace.outputs.read(output["output"]).message.splitlines() == ["first", "第二行", "last"]
+
+
+def test_short_command_result_shows_only_output_and_exit_to_the_model(make_runner):
+    runner, provider = make_runner(call("bash", {"command": "echo done"}), text(), mode="full-access")
+    runner.run("check")
+    result = json.loads(provider.requests[-1].messages[-1]["content"][0]["content"])
+    assert result["error"] is None
+    assert result["value"]["stdout"].strip() == "done"
+    assert result["value"]["returncode"] == 0 and not result["value"]["stderr"]
+    assert "command" not in result["value"] and "stdout_output" not in result["value"]
+    assert results(runner)[0]["value"]["data"]["stdout_output"]["output"].startswith("output:")
 
 
 def test_tail_lines_counts_trailing_empty_lines_once_even_after_long_output(tmp_path):
@@ -74,7 +92,7 @@ def test_piped_pytest_zero_is_not_evidence_of_a_passing_test(tmp_path, make_runn
     # The reader consumes the whole stream and succeeds even when pytest fails.
     (tmp_path / "reader.py").write_text("import sys\nprint(sys.stdin.read().strip())\n")
     piped = f"{command} 2>&1 | {PYTHON} reader.py"
-    runner, _ = make_runner(
+    runner, provider = make_runner(
         call("bash", {"command": piped}, "pipeline"),
         call("bash", {"command": command, "tail_lines": 1}, "direct"),
         text(), mode="auto-review",
@@ -86,6 +104,9 @@ def test_piped_pytest_zero_is_not_evidence_of_a_passing_test(tmp_path, make_runn
     assert pipeline["value"]["data"]["returncode"] == 0
     assert pipeline["error"] == "unverified_test_exit"
     assert "tail_lines" in pipeline["value"]["meta"]["next_step"]
+    visible = json.loads(provider.requests[1].messages[-1]["content"][0]["content"])
+    assert visible["error"] == "unverified_test_exit"
+    assert visible["value"]["next_step"] == pipeline["value"]["meta"]["next_step"]
     assert direct["error"] == "command_failed"
     assert direct["value"]["data"]["returncode"] == 1
     assert "1 failed" in direct["value"]["message"]

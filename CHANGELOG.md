@@ -16,7 +16,7 @@
 - Pending `edit` and `bash` approvals from earlier versions expire when their tool descriptions change. Review the new request before continuing.
 - Use `/settings` for language, theme and permissions, and `/chat` for history, restore, fork, rename and compaction. Ctrl+T switches work modes. Shift+Tab cycles permissions.
 - Use `/memory --accept` or `/memory --reject` for suggested project decisions in every permission mode. Workers can receive selected topics directly.
-- File reads support multiple search terms and reusable snapshots. Repeated reads are shortened in model requests.
+- File reads support multiple search terms and reusable snapshots. Rereading a page preserves the requested line numbering.
 - Shell commands run in the foreground. Select an interpreter with `shell_path` and limit output previews with `tail_lines`. Recognized test pipelines with uncertain results are flagged.
 
 ### Removed

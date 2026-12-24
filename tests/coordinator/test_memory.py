@@ -83,7 +83,7 @@ def test_explicit_project_topics_focus_the_index_without_removing_discovery(open
     assert "Private detail" not in str(result)
 
 
-def test_only_matching_memory_and_file_repeats_are_shortened_in_the_model_view(open_project, tmp_path):
+def test_only_matching_memory_is_shortened_in_the_model_view(open_project, tmp_path):
     state = tmp_path / "config"
     state.write_text("payload-12345" * 100)
     model = Provider(call("recall_project", {"topic": "Delivery"}, "first"),
@@ -97,7 +97,7 @@ def test_only_matching_memory_and_file_repeats_are_shortened_in_the_model_view(o
     session.project.state.remember("Release only on Fridays", topic="Delivery")
     session.run("Check Delivery")
     view = str(model.requests[-1].messages)
-    assert view.count("Release only on Fridays") == 1 and view.count("payload-12345") == 100
+    assert view.count("Release only on Fridays") == 1 and view.count("payload-12345") == 200
     assert str(session.messages).count("Release only on Fridays") == 2
     state.write_text("updated")
     session.project.state.remember("Release on Mondays", topic="Delivery")

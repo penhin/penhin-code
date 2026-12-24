@@ -13,6 +13,7 @@ from penhin.auth.secrets import registered_secrets, sensitive_name
 from penhin_code.result import Result
 
 
+MAX_TOOL_RESULT_BYTES = 64 * 1024
 MAX_TOOL_OUTPUT_BYTES = 50_000
 MAX_TOOL_OUTPUT_LINES = 2_000
 

@@ -31,7 +31,7 @@ from penhin_code.interaction import Choice, InputRequest
 from penhin_code.result import Result
 from penhin_code.modules import EnhancementManager
 from penhin_code.tools import files, shell
-from penhin_code.tools.outputs import bound_text
+from penhin_code.tools.outputs import MAX_TOOL_RESULT_BYTES, bound_text
 from penhin_code.tools.workspace import Workspace, using_workspace
 
 if TYPE_CHECKING:
@@ -1116,7 +1116,7 @@ class Session:
         self.agent.budget = ResourceBudget(
             context_tokens=self.model.context_window,
             reserve_output_tokens=self.model.max_tokens,
-            tool_result_bytes=64 * 1024,
+            tool_result_bytes=MAX_TOOL_RESULT_BYTES,
         )
 
     def resume(self, request_id: str, reply: str) -> RunResult:
