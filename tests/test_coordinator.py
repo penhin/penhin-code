@@ -17,6 +17,14 @@ from penhin_code.tools.workspace import Workspace
 from tests.helpers import Provider, call, text
 
 
+def submission(summary, identifier="submit"):
+    return call("submit_report", {"summary": summary}, identifier)
+
+
+def delivered(summary, identifier="submit"):
+    return submission(summary, identifier), text(summary)
+
+
 @pytest.fixture
 def open_project(tmp_path):
     from penhin_code.config import set_credential_backend
@@ -275,10 +283,10 @@ def test_plan_runs_independent_tasks_then_releases_the_join_once(open_project, m
         started.put(task)
         if task == "Trace the API":
             assert release.wait(5)
-        return text(f"Result for {task}")
+        return text("Reviewed") if task == "Check both" else submission(f"Result for {task}")
 
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
-        lambda provider, model, **kw: ModelClient(Provider(respond), model, provider_id=provider)
+        lambda provider, model, **kw: ModelClient(Provider(respond, text("Submitted")), model, provider_id=provider)
     ))
     primary = Provider(call("delegate_plan", {"tasks": [
         {"title": "Review", "task": "Check both", "depends_on": ["API", "UI"]},
@@ -324,10 +332,10 @@ def test_shuffled_plans_deliver_exactly_the_declared_inputs(open_project, monkey
         assert {p["name"]: p["report"] for p in data["prerequisites"]} == {
             parent: f"result {parent}" for parent in graph[name]
         }
-        return text(f"result {name}")
+        return submission(f"result {name}") if any(name in parents for parents in graph.values()) else text(f"result {name}")
 
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
-        lambda provider, model, **kw: ModelClient(Provider(respond), model, provider_id=provider)
+        lambda provider, model, **kw: ModelClient(Provider(respond, text("Submitted")), model, provider_id=provider)
     ))
     primary = Provider(call("delegate_plan", {"tasks": tasks}), text("Started"))
     session = open_project(provider=primary, notify=finished.put)
@@ -353,11 +361,11 @@ def test_plan_context_limits_sharing_to_direct_public_results(open_project, monk
         task = request.messages[-1]["content"]
         requests[task] = request
         if task == "Find the format":
-            return [{"type": "reasoning", "text": "private trace"}, *text("Use JSON " + "x" * 8000 + "tail")]
-        return text("Exported to out.json")
+            return [{"type": "reasoning", "text": "private trace"}, *submission("Use JSON " + "x" * 8000 + "tail")]
+        return submission("Exported to out.json") if task == "Write export" else text("Ready")
 
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
-        lambda provider, model, **kw: ModelClient(Provider(respond), model, provider_id=provider)
+        lambda provider, model, **kw: ModelClient(Provider(respond, text("Submitted")), model, provider_id=provider)
     ))
     primary = Provider(call("delegate_plan", {
         "shared_context": "Keep old clients compatible",
@@ -391,7 +399,7 @@ def test_plan_can_continue_one_conversation_without_copying_it_to_peers(open_pro
     old.run("Investigate the format")
     original = old.status().session_id
     old.close()
-    worker = Provider(text("The format is JSON"), text("Checked"))
+    worker = Provider(*delivered("The format is JSON"), text("Checked"))
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
         lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
     ))
@@ -406,8 +414,8 @@ def test_plan_can_continue_one_conversation_without_copying_it_to_peers(open_pro
     results = {result.name: result for result in (finished.get(timeout=5), finished.get(timeout=5))}
     assert results["Format"].id == original
     assert "Earlier detailed findings" in str(worker.requests[0].messages)
-    assert "Earlier detailed findings" not in str(worker.requests[1].messages)
-    assert "The format is JSON" in str(worker.requests[1].messages)
+    assert "Earlier detailed findings" not in str(worker.requests[-1].messages)
+    assert "The format is JSON" in str(worker.requests[-1].messages)
 
 
 def test_coordinator_routes_followups_to_current_threads_before_releasing_dependents(
@@ -421,7 +429,7 @@ def test_coordinator_routes_followups_to_current_threads_before_releasing_depend
         assert release.wait(5)
         return text("Initial finding")
 
-    worker = Provider(first, text("Updated finding"), text("Reviewed"))
+    worker = Provider(first, *delivered("Updated finding"), text("Reviewed"))
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
         lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
     ))
@@ -445,11 +453,12 @@ def test_coordinator_routes_followups_to_current_threads_before_releasing_depend
     finally:
         release.set()
     assert {finished.get(timeout=5).summary, finished.get(timeout=5).summary} == {"Updated finding", "Reviewed"}
-    assert [m["content"] for m in session.project.conversation(ids["Login"]) if m["role"] == "user"] == [
+    assert [m["content"] for m in session.project.conversation(ids["Login"]) if m["role"] == "user"
+            and isinstance(m["content"], str)] == [
         "Inspect login", "Include cookies",
     ]
     assert "Initial finding" in str(worker.requests[1].messages)
-    review = str(worker.requests[2].messages)
+    review = str(worker.requests[-1].messages)
     assert "Updated finding" in review and "Initial finding" not in review
     assert "Check findings" in review and "Check Safari" in review
     assert len([item for item in session.project.sessions() if item.managed]) == 2
@@ -495,9 +504,9 @@ def test_reusing_a_completed_thread_does_not_change_an_earlier_handoff(open_proj
     def respond(_):
         started.set()
         assert release.wait(5)
-        return text("Original result")
+        return submission("Original result")
 
-    worker = Provider(respond, text("Unrelated new result"), text("Reviewed"))
+    worker = Provider(respond, text("Submitted"), text("Unrelated new result"), text("Reviewed"))
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
         lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
     ))
@@ -519,11 +528,11 @@ def test_reusing_a_completed_thread_does_not_change_an_earlier_handoff(open_proj
     source = finished.get(timeout=5)
     project.delegate("New request", session_id=source.id)
     assert finished.get(timeout=5).id == source.id
-    assert "send_message" not in {item["name"] for item in worker.requests[1].tools}
+    assert "send_message" not in {item["name"] for item in worker.requests[-1].tools}
     project.resume(review.id)
     assert finished.get(timeout=5).name == "Review"
-    assert "Original result" in str(worker.requests[2].messages)
-    assert "Unrelated new result" not in str(worker.requests[2].messages)
+    assert "Original result" in str(worker.requests[-1].messages)
+    assert "Unrelated new result" not in str(worker.requests[-1].messages)
     session.switch_mode("solo", review.id)
     fork = session.fork_session()
     session.switch_mode("coordinator")
@@ -536,7 +545,7 @@ def test_provider_failure_never_runs_a_dependent_or_blocks_unrelated_work(open_p
     def fail(_):
         raise RuntimeError("Provider unavailable")
 
-    worker = Provider(fail, text("Other result"), text("Recovered"), text("Verified"))
+    worker = Provider(fail, text("Other result"), *delivered("Recovered"), text("Verified"))
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
         lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
     ))
@@ -549,13 +558,13 @@ def test_provider_failure_never_runs_a_dependent_or_blocks_unrelated_work(open_p
     session.run("Run tests")
     failed = finished.get(timeout=5)
     project = session.project
-    assert failed.status == "failed" and "Provider unavailable" in failed.summary
+    assert failed.status == "failed" and failed.delivery is None and "Provider unavailable" in failed.summary
     assert project.active_count == 0
     project.delegate("Other work")
     assert finished.get(timeout=5).summary == "Other result"
     project.resume(failed.id)
     assert {finished.get(timeout=5).summary, finished.get(timeout=5).summary} == {"Recovered", "Verified"}
-    assert "Recovered" in str(worker.requests[3].messages)
+    assert "Recovered" in str(worker.requests[-1].messages)
 
 
 def test_teammate_message_reaches_only_its_recipient_and_cannot_settle_an_approval(
@@ -585,10 +594,10 @@ def test_teammate_message_reaches_only_its_recipient_and_cannot_settle_an_approv
     def sent(request):
         invalid, valid = request.messages[-1]["content"]
         assert invalid["is_error"] and not valid["is_error"]
-        return text("Schema ready")
+        return submission("Schema ready")
 
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
-        lambda provider, model, **kw: ModelClient(Provider(first, route, sent), model, provider_id=provider)
+        lambda provider, model, **kw: ModelClient(Provider(first, route, sent, text("Schema ready")), model, provider_id=provider)
     ))
     primary = Provider(call("delegate_plan", {"tasks": [
         {"title": "Writer", "task": "Create note"},
@@ -609,7 +618,7 @@ def test_teammate_message_reaches_only_its_recipient_and_cannot_settle_an_approv
     assert not (tmp_path / "note").exists()
     session.close()
 
-    worker = Provider(text("Written"), text("Reviewed"))
+    worker = Provider(*delivered("Written"), text("Reviewed"))
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
         lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
     ))
@@ -622,8 +631,8 @@ def test_teammate_message_reaches_only_its_recipient_and_cannot_settle_an_approv
     assert {finished.get(timeout=5).summary, finished.get(timeout=5).summary} == {"Written", "Reviewed"}
     assert (tmp_path / "note").read_text() == "ok"
     assert note in str(worker.requests[0].messages) and "private-token" not in str(worker.requests[0].messages)
-    assert note not in str(worker.requests[1].messages)
-    assert "Schema ready" in str(worker.requests[1].messages)
+    assert note not in str(worker.requests[-1].messages)
+    assert "Schema ready" in str(worker.requests[-1].messages)
 
 
 @pytest.mark.parametrize("declined", [True, False], ids=["declined-edit", "reported-blocker"])
@@ -633,7 +642,7 @@ def test_unfinished_prerequisite_keeps_dependents_blocked_until_corrected(
     finished = Queue()
     first = (call("edit", {"creates": [{"path": "note", "content": "temp"}]}) if declined else
              call("report_blocker", {"reason": "Missing input"}))
-    worker = Provider(first, text("Done"), text("Used the existing file"), text("Verified"))
+    worker = Provider(first, text("Done"), *delivered("Used the existing file"), text("Verified"))
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
         lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
     ))
@@ -681,7 +690,7 @@ def test_plan_requires_a_failed_edit_to_be_resolved_on_its_own_target(
         (call("edit", {"path": "./lib/cost.py", "old": "RATE = 7", "new": "RATE = 8"}, "fix")
          if correct_target else call("edit", {"creates": [{"path": "notes", "content": "ok"}]}, "other")),
         call("read", {"path": target}, "inspect"),
-        text("Everything is ready"),
+        *delivered("Everything is ready"),
         text("Review completed"),
     )
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
@@ -717,7 +726,7 @@ def test_plan_requires_a_failed_edit_to_be_resolved_on_its_own_target(
 def test_worker_report_cannot_pause_the_queue_or_retry_a_declined_assignment(open_project, monkeypatch):
     done = Queue()
     worker = Provider(call("edit", {"creates": [{"path": "core.cfg", "content": "ok"}]}),
-                      text("Not approved"), text("Use defaults"), text("Ready"))
+                      *delivered("Not approved"), *delivered("Use defaults", "updated"), text("Ready"))
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
         lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
     ))
@@ -772,10 +781,12 @@ def test_shared_workspace_changes_cannot_fulfil_a_workers_promised_edit(open_pro
             return call("edit", {"path": relative, "old": "bonjour", "new": "salut"}, "correction")
         if isinstance(prompt, list):
             written.set()
+            if prompt[0]["tool_use_id"] == "correction":
+                return submission("Corrected")
         return text("Delivered")
 
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
-        lambda provider, model, **kw: ModelClient(Provider(respond, respond), model, provider_id=provider)
+        lambda provider, model, **kw: ModelClient(Provider(respond, respond, text("Corrected")), model, provider_id=provider)
     ))
     primary = Provider(call("delegate_plan", {"tasks": [
         {"title": "Language", "task": "Translate", "required_edits": [relative]},
@@ -812,7 +823,7 @@ def test_a_queued_followup_keeps_edits_already_delivered_by_its_owner(open_proje
         return call("edit", {"creates": [{"path": "guide.md", "content": "guide"}]})
 
     owner = Provider(draft, text("Saved"),
-                     text("Verified the heading"), text("Published"))
+                     *delivered("Verified the heading"), text("Published"))
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
         lambda provider, model, **kw: ModelClient(owner, model, provider_id=provider)
     ))
@@ -853,7 +864,7 @@ def test_required_check_waits_for_the_owner_to_verify_current_edits(
         if problem == "overwritten":
             # Another writer lands between the real check and the owner's final reply.
             status.write_text("draft")
-        return text("Check passed")
+        return submission("Check passed")
 
     initial = "ready" if problem in {"stale", "overwritten"} else "draft"
     actions = [call("edit", {"creates": [{"path": status.name, "content": initial}]}, "write")]
@@ -863,9 +874,9 @@ def test_required_check_waits_for_the_owner_to_verify_current_edits(
     if problem == "stale":
         actions.append(call("edit", {"path": status.name, "old": "ready", "new": "draft"}, "revise"))
     worker = Provider(
-        *actions, claim_success,
+        *actions, claim_success, text("Check passed"),
         call("edit", {"path": status.name, "old": "draft", "new": "ready"}, "fix"),
-        call("bash", {"command": command}, "fixed"), text("Check passed"),
+        call("bash", {"command": command}, "fixed"), *delivered("Check passed", "recheck"),
         text("Used status"),
     )
     primary = Provider(call("delegate_plan", {"tasks": [
@@ -908,8 +919,8 @@ def test_required_check_waits_for_the_owner_to_verify_current_edits(
         project.delegate("User requested a correction and recheck", session_id=failed.id)
     decide()
     decide()
-    delivered = [finished.get(timeout=5), finished.get(timeout=5)]
-    assert {item.id: item.status for item in delivered} == {failed.id: "complete", consumer.id: "complete"}
+    results = [finished.get(timeout=5), finished.get(timeout=5)]
+    assert {item.id: item.status for item in results} == {failed.id: "complete", consumer.id: "complete"}
     assert status.read_text() == "ready"
     assert sum(r.messages[-1]["content"] == "Use status" for r in worker.requests) == 1
 
@@ -1410,3 +1421,50 @@ def test_report_cannot_answer_approval_even_with_its_real_request_id(open_projec
     assert primary.requests[-1].messages[-1]["content"][0]["is_error"]
     assert project.input_request(waiting.id).id == approval.id
     assert not (tmp_path / "note").exists()
+
+
+def test_dependent_work_needs_an_explicit_handoff_not_a_plain_reply(open_project, monkeypatch):
+    finished = Queue()
+    worker = Provider(
+        text("I could not change the rehearsal call. It is still 11:00."),
+        submission("Provisional call"),
+        call("report_blocker", {"reason": "No venue"}, "blocked"), text("Not ready"),
+        text("It is still 11:00"),
+        call("submit_report", {"summary": "The call is now 14:00"}),
+        text("Submitted"),
+        text("Noted the 14:00 call"),
+    )
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_plan", {"tasks": [
+        {"title": "Scheduler", "task": "Change the rehearsal call in time.txt"},
+        {"title": "Check", "task": "Check the rehearsal call", "depends_on": ["Scheduler"]},
+    ]}), text("Started"))
+    session = open_project(provider=primary, notify=finished.put)
+    session.switch_mode("coordinator")
+    session.run("Move the rehearsal to 14:00 and check it")
+    project = session.project
+    first = finished.get(timeout=5)
+    assert first.name == "Scheduler" and first.status == "failed"
+    assert first.delivery == project.thread(first.id).delivery == "incomplete"
+    assert "No result was submitted" in first.summary
+    assert "I could not change the rehearsal call" in project.thread(first.id).summary
+    check = next(item for item in project.sessions() if item.name == "Check")
+    assert check.status == "blocked" and check.blocked_by == ("Scheduler",)
+    assert project.conversation(check.id) == []
+    project.delegate("Confirm the slot", session_id=first.id)
+    blocked = finished.get(timeout=5)
+    assert blocked.status == "failed" and "No venue" in blocked.summary
+
+    # A mere claim to have finished is still not a submitted result.
+    project.delegate("Report the new call time", session_id=first.id)
+    assert finished.get(timeout=5).status == "failed"
+    assert project.thread(check.id).status == "blocked"
+
+    # Submitting the result is what releases the dependent work.
+    project.delegate("Submit the result", session_id=first.id)
+    results = {item.name: item.status for item in (finished.get(timeout=5), finished.get(timeout=5))}
+    assert results == {"Scheduler": "complete", "Check": "complete"}
+    assert project.thread(first.id).delivery == "delivered"
+    assert "The call is now 14:00" in str(worker.requests[-1].messages)

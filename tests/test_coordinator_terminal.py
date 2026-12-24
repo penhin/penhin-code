@@ -160,7 +160,7 @@ def test_dependent_work_shows_what_it_waits_for_and_reports_together(tmp_path, m
 
     def prepare(_):
         assert allow_first.wait(5)
-        return text("Contract ready")
+        return call("submit_report", {"summary": "Contract ready"})
 
     def check(request):
         assert "Contract ready" in str(request.messages)
@@ -171,7 +171,7 @@ def test_dependent_work_shows_what_it_waits_for_and_reports_together(tmp_path, m
         {"title": "Contract", "task": "Review spec"},
         {"title": "Tests", "task": "Test the contract", "depends_on": ["Contract"]},
     ]}), text("Dispatched"), text("Joint summary"))
-    worker = Provider(prepare, check)
+    worker = Provider(prepare, text("Submitted"), check)
 
     async def scenario(terminal, pipe):
         try:
@@ -180,7 +180,7 @@ def test_dependent_work_shows_what_it_waits_for_and_reports_together(tmp_path, m
             transcript = to_plain_text(terminal.transcript.formatted(90))
             assert "Tests" in transcript and "Waiting for Contract" in transcript
             allow_first.set()
-            await until(lambda: len(worker.requests) == 2)
+            await until(lambda: len(worker.requests) == 3)
             assert "Waiting for Contract" not in to_plain_text(terminal.transcript.formatted(90))
             assert len(primary.requests) == 2
             allow_second.set()

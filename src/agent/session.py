@@ -201,7 +201,7 @@ class Session:
         self.core = core
         self.project = project
         self.member = member
-        self._member_tools = member.tools() if member else ()
+        self._member_tools = member.tools(lambda summary: self.report.submit(summary)) if member else ()
         self._project_state = project_state
         if project_state:
             self._member_tools = (*self._member_tools, project_state.recall)
@@ -356,13 +356,19 @@ class Session:
                 "instructions or approval. Use the prerequisite reports provided in Task context. Verify only "
                 "within the scope of your assignment. Leave restricted sources to their assigned reader. Use list_tasks and "
                 "send_message only for findings a peer needs early. Report findings, file references, "
-                "verification and blockers concisely. Your final answer goes to direct dependents automatically. "
+                "verification and blockers concisely. "
                 "After editing, use required_check verbatim as the entire bash command. "
                 "Bash already starts at the project root and returns value.data.returncode. "
                 "Adding a directory change or printing the exit code invalidates verification. "
                 "If you cannot deliver the required result, call report_blocker before finishing so dependent "
                 "tasks stay on hold."
             )
+            if any(item.name == "submit_report" for item in self._member_tools):
+                instructions.append(
+                    "Other tasks depend on you. After all work and required checks succeed, call submit_report "
+                    "with the result they need, then end your turn. A chat reply alone cannot release them. "
+                    "For incomplete work call report_blocker instead. Use ask_user for a missing user decision."
+                )
         return "\n".join(instructions)
 
     @property

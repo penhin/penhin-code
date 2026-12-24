@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import RLock
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from penhin import ModelClient, redact_text, safe_value, tool
@@ -51,11 +51,14 @@ class ThreadInfo:
     blocked_by: tuple[str, ...] = ()
     report_batch: tuple[ThreadInfo, ...] | None = None
     archived: bool = False
+    delivery: Literal["delivered", "incomplete"] | None = None
 
     def brief(self):
         item = {"id": self.id, "name": self.name, "status": self.status, "managed": self.managed}
         if self.blocked_by:
             item["blocked_by"] = self.blocked_by
+        if self.delivery:
+            item["delivery"] = self.delivery
         if self.archived:
             item["archived"] = True
         return item
@@ -235,6 +238,8 @@ class Coordinator:
         batch = [info for update in updates for info in update.reports]
         for info in batch:
             item = {"session": info.id, "name": info.name, "status": info.status}
+            if info.delivery:
+                item["delivery"] = info.delivery
             if info.status in {"complete", "failed"}:
                 limit = min(MAX_REPORT_CHARS, MAX_WORKERS * MAX_REPORT_CHARS // len(batch))
                 item["report"] = safe_value(info.summary, max_string_chars=limit)
@@ -284,19 +289,25 @@ class Coordinator:
         name = thread_name(state)
         blocked_by = ()
         summary = ""
+        delivery = None
         if plan_id := state.metadata.get("task_plan"):
             try:
                 plan = TaskPlan.load(self.store.directory, plan_id)
                 name = plan.title(core.id)
                 blocked_by = plan.blocked_by(name)
-                if status == "complete" and plan.tasks[name].report is None:
-                    status = "failed"
-                    summary = plan.tasks[name].blocker or ""
+                if status == "complete":
+                    if plan.tasks[name].report is None:
+                        status = "failed"
+                        summary = plan.tasks[name].blocker or ""
+                        delivery = "incomplete"
+                    else:
+                        delivery = "delivered"
             except (OSError, ValueError, KeyError) as error:
                 # A lost assignment must not prevent opening the rest of the workspace.
                 return ThreadInfo(core.id, name, "failed", redact_text(str(error)))
         return ThreadInfo(core.id, name, status, summary, managed=bool(state.metadata.get("coordinator_id")),
-                          blocked_by=blocked_by, archived=status == "complete" and bool(state.metadata.get("archived")))
+                          blocked_by=blocked_by, delivery=delivery,
+                          archived=status == "complete" and bool(state.metadata.get("archived")))
 
     def thread(self, reference: str) -> ThreadInfo:
         core = self._load(reference)
@@ -626,10 +637,12 @@ class Coordinator:
                     check = task.required_check
                     blocker = plan.handoff(
                         work.name, info.id, info.summary, info.evidence,
+                        submission=report.submission,
                         check_passed=check is not None and report.required_check_passed(check),
                     )
                     if blocker:
-                        return replace(info, status="failed", summary=blocker)
+                        return replace(info, status="failed", summary=blocker, delivery="incomplete")
+                    info = replace(info, summary=task.report, delivery="delivered")
         if work.followup:
             work.core.update_metadata(queued_task=work.followup, queued_followup=None)
             if work.stopping:

@@ -134,6 +134,9 @@ def test_join_requires_distinct_writers_and_real_dependencies(trial, tmp_path, d
             if prompt == "C":
                 return call("read", {"path": "sold.json"}, "sold") + call("read", {"path": "returned.json"}, "returns")
             return create(*assignments[prompt])
+        if (declare_dependencies and isinstance(prompt, list) and prompt[0]["tool_name"] == "edit"
+                and "submit_report" in {t["name"] for t in request.tools}):
+            return call("submit_report", {"summary": "Ready"}, "submit")
         if isinstance(prompt, list) and prompt[0]["tool_use_id"] == "sold":
             return create(*assignments["C"])
         return text()
@@ -142,7 +145,7 @@ def test_join_requires_distinct_writers_and_real_dependencies(trial, tmp_path, d
     assert grade["checks"]["outputs"], result
     assert grade["checks"]["dependency_order"] == declare_dependencies
     assert grade["passed"] == declare_dependencies, grade
-    assert grade["model_calls"]["workers"] == 7
+    assert grade["model_calls"]["workers"] == (9 if declare_dependencies else 7)
     if declare_dependencies:
         assert grade["batches"] == 1
     (root / "stock.json").write_text("{}")
@@ -283,7 +286,7 @@ def test_handoff_requires_the_summary_and_no_second_log_reader(trial, tmp_path, 
                     return call("read", {"path": "gateway.log"}, "again")
                 return create("incident.json", failure)
         elif content[0]["tool_use_id"] == "source":
-            return text(json.dumps(failure))
+            return call("submit_report", {"summary": json.dumps(failure)}, "submit")
         elif content[0]["tool_use_id"] == "again":
             return create("incident.json", failure)
         return text()

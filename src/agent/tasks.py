@@ -127,7 +127,10 @@ class TaskPlan(BaseModel):
     def blocked_by(self, title: str) -> tuple[str, ...]:
         return tuple(name for name in self.tasks[title].depends_on if self.tasks[name].report is None)
 
-    def handoff(self, title, session_id, summary, evidence, *, check_passed=False) -> str | None:
+    def needs_report(self, title: str) -> bool:
+        return any(title in task.depends_on for task in self.tasks.values())
+
+    def handoff(self, title, session_id, summary, evidence, *, submission=None, check_passed=False) -> str | None:
         task = self.tasks[title]
         if task.session_id != session_id or task.report is not None:
             raise ValueError("Assignment is stale or already complete")
@@ -142,8 +145,15 @@ class TaskPlan(BaseModel):
                 "check counts. Added shell commands hide the result. Keep dependent work on hold."
             )
             return task.blocker
+        if self.needs_report(title):
+            if not submission:
+                detail = safe_value(summary, max_string_chars=MAX_REPORT_CHARS)
+                task.blocker = f"No result was submitted. Dependent work is on hold. Worker reply: {detail}"
+                return task.blocker
+            summary = submission
         if not summary.strip():
-            return "Missing handoff"
+            task.blocker = "Missing handoff"
+            return task.blocker
         task.report = safe_value(summary, max_string_chars=MAX_REPORT_CHARS)
         task.evidence = evidence
         return None
@@ -174,7 +184,7 @@ class TeamMember:
             ],
         }
 
-    def tools(self):
+    def tools(self, submit: Callable[[str], None]):
         @tool
         def list_tasks():
             """See task titles, statuses and outstanding prerequisites in your group."""
@@ -210,4 +220,17 @@ class TeamMember:
                 plan.tasks[self.title].blocker = redact_text(reason.strip())
             return {"status": "blocked"}
 
-        return (list_tasks, send_message, report_blocker)
+        common = (list_tasks, send_message, report_blocker)
+        if not TaskPlan.load(self.directory, self.plan_id).needs_report(self.title):
+            return common
+
+        @tool
+        def submit_report(summary: Annotated[str, Field(min_length=1)]):
+            """Submit a completed result to dependent tasks after all edits and checks. Include the actual findings. Use report_blocker for incomplete work or ask_user for a missing user decision."""
+            note = redact_text(summary.strip())
+            if not note:
+                raise ValueError("Describe the completed result for dependent tasks")
+            submit(safe_value(note, max_string_chars=MAX_REPORT_CHARS))
+            return {"status": "submitted"}
+
+        return (*common, submit_report)

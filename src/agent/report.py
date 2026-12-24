@@ -121,10 +121,23 @@ class CodingReport:
     def record(self, field, value):
         with self.lock:
             if self.state:
-                if field == "commands" and self.state.get("required_check"):
-                    self._record_check(value)
+                if field == "commands":
+                    self.state.pop("submission", None)
+                    if self.state.get("required_check"):
+                        self._record_check(value)
                 self.state.setdefault(field, []).append(safe_value(value))
                 self._save()
+
+    def submit(self, summary: str):
+        # Approvals reopen the same report. A follow-up starts a fresh one.
+        with self.lock:
+            self.state["submission"] = summary
+            self._save()
+
+    @property
+    def submission(self) -> str | None:
+        with self.lock:
+            return self.state.get("submission")
 
     def _record_check(self, run):
         if run["command"] != self.state["required_check"]:
@@ -153,6 +166,7 @@ class CodingReport:
         with self.lock:
             if not self.state:
                 return
+            self.state.pop("submission", None)
             items = [arguments]
             if isinstance(arguments, dict):
                 for key in ("creates", "edits"):
@@ -240,5 +254,6 @@ class CodingReport:
     def summary(self):
         with self.lock:
             return deepcopy({
-                key: value for key, value in self.state.items() if key not in {"baseline", "required_check", "checked_files"}
+                key: value for key, value in self.state.items()
+                if key not in {"baseline", "required_check", "checked_files", "submission"}
             })
