@@ -2,52 +2,14 @@
 
 import json
 
-from penhin import ModelClient
-from penhin_code import config
-from penhin_code.cli import main, ui
+from penhin_code.cli import ui
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.formatted_text import to_plain_text
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 from tests.helpers import Provider, call, text
-from tests.terminal import until
-
-
-def run_project(tmp_path, monkeypatch, primary, worker, scenario):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("LLM_PROVIDER", "openai")
-    monkeypatch.setenv("MODEL_ID", "offline")
-    config.set_credential_backend("file")
-    providers = iter([primary])
-
-    def connect(provider, model, **kw):
-        return ModelClient(next(providers, worker), model, provider_id=provider)
-
-    monkeypatch.setattr(ModelClient, "connect", staticmethod(connect))
-    errors = []
-
-    class Terminal(ui.TerminalInterface):
-        def run(self, *, on_start=None):
-            async def exercise():
-                try:
-                    await scenario(self, pipe)
-                except BaseException as exc:  # noqa: BLE001 - re-raise outside the terminal event loop
-                    errors.append(exc)
-                finally:
-                    self.app.exit()
-
-            def start():
-                on_start()
-                self.app.create_background_task(exercise())
-
-            super().run(on_start=start)
-
-    monkeypatch.setattr(ui, "TerminalInterface", Terminal)
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-        main.main(["--mode", "coordinator", "--provider", "openai", "--model", "offline"])
-    if errors:
-        raise errors[0]
+from tests.terminal import run_project, until
 
 
 def test_footer_shortcuts_switch_modes_without_submitting_the_draft(tmp_path, monkeypatch):

@@ -7,7 +7,8 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from penhin import Session as CoreSession
+from penhin import ModelClient, Session as CoreSession
+from penhin_code import config
 from penhin_code.agent.session import Session
 from penhin_code.cli import main, ui
 
@@ -26,9 +27,22 @@ def screen_lines(terminal):
     return ["".join(row[x].char for x in sorted(row)) for _, row in sorted(screen.data_buffer.items())]
 
 
+def run_project(tmp_path, monkeypatch, primary, worker, scenario, *, mode="coordinator"):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("MODEL_ID", "offline")
+    config.set_credential_backend("file")
+    providers = iter([primary])
+
+    def connect(provider, model, **kw):
+        return ModelClient(next(providers, worker), model, provider_id=provider)
+
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(connect))
+    return _run_cli(monkeypatch, scenario, ["--mode", mode, "--provider", "openai", "--model", "offline"])
+
+
 def run_terminal(tmp_path, monkeypatch, plugin, scenario, *, use_capability=False):
     sessions = []
-    failures, terminals = [], []
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(main.ModelManager, "initialize", lambda _self, **_: None)
     monkeypatch.setattr(main.ModelManager, "available", lambda _self: False)
@@ -48,6 +62,16 @@ def run_terminal(tmp_path, monkeypatch, plugin, scenario, *, use_capability=Fals
             "penhin.plugins.entry_points",
             lambda *, group, name=None: (point,) if name in (None, point.name) else (),
         )
+
+    selection = ["--enable", "workflows"] if use_capability else ["--plugin", "fixture"]
+    try:
+        return _run_cli(monkeypatch, scenario, ["--workspace", str(tmp_path), *selection])
+    finally:
+        assert sessions[0].messages == []
+
+
+def _run_cli(monkeypatch, scenario, args):
+    failures, terminals = [], []
 
     class Terminal(ui.TerminalInterface):
         def run(self, *, on_start=None):
@@ -70,13 +94,11 @@ def run_terminal(tmp_path, monkeypatch, plugin, scenario, *, use_capability=Fals
     monkeypatch.setattr(ui, "TerminalInterface", Terminal)
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         try:
-            selection = ["--enable", "workflows"] if use_capability else ["--plugin", "fixture"]
-            main.main(["--workspace", str(tmp_path), *selection])
+            main.main(args)
         finally:
             assert ui.active_terminal is None
             assert ui.restore_queued_prompts is None
             assert all(item._closed for item in terminals)
-            assert sessions[0].messages == []
             if failures:
                 raise failures[0]
     return terminals[0]
