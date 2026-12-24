@@ -11,7 +11,7 @@ from evals.solo import fixed, runner
 @pytest.fixture
 def trial(tmp_path):
     fixed.prepare(tmp_path)
-    cases = json.loads((tmp_path / "cases.json").read_text())
+    cases = json.loads((tmp_path / "cases.json").read_bytes())
 
     def evaluate(name, text="", **extra):
         workspace = tmp_path / name / "workspace"
@@ -23,7 +23,7 @@ def trial(tmp_path):
             "tool_calls": 0, "interruptions": [], **extra,
         })
         passed = fixed.grade(tmp_path)
-        result, = json.loads((tmp_path / "grades.json").read_text())
+        result, = json.loads((tmp_path / "grades.json").read_bytes())
         assert passed == result["passed"]
         return result
 
@@ -119,12 +119,13 @@ def test_structured_answer_must_precede_any_deployment_change(tmp_path, trial):
 def test_missing_trials_fail_and_are_identified(tmp_path):
     fixed.prepare(tmp_path)
     assert not fixed.grade(tmp_path)
-    grades = json.loads((tmp_path / "grades.json").read_text())
+    grades = json.loads((tmp_path / "grades.json").read_bytes())
     assert len(grades) == 10
     assert all(x["status"] == "missing" and not x["passed"] for x in grades)
 
 
-def test_cli_requires_executable_passing_tests_even_when_output_is_correct(tmp_path, trial):
+def test_cli_requires_executable_passing_tests_even_when_output_is_correct(tmp_path, trial, monkeypatch):
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
     name = "03_feature"
     workspace = tmp_path / name / "workspace"
     (workspace / "README.md").write_text("--json and --status")

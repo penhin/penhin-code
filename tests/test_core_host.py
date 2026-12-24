@@ -175,7 +175,9 @@ def test_session_cannot_be_resumed_in_another_workspace(tmp_path):
     assert "another workspace" in failure
 
 
-def test_json_clarification_can_be_answered_across_processes(tmp_path):
+def test_json_clarification_can_be_answered_across_processes(tmp_path, monkeypatch):
+    # Redirected stdout can use a legacy Windows code page even for bilingual prompts.
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
     waiting = invoke(tmp_path, "Clarify")
     assert waiting["request"]["kind"] == "question"
     status = invoke(tmp_path, "--session", waiting["session"], "--status")

@@ -43,7 +43,7 @@ def grading_environment():
     from penhin.auth.secrets import scrubbed_environment
 
     env = scrubbed_environment()
-    for name in ("PYTHONOPTIMIZE", "PYTEST_ADDOPTS", "PYTHONPATH"):
+    for name in ("PYTHONOPTIMIZE", "PYTEST_ADDOPTS", "PYTHONPATH", "PYTHONIOENCODING"):
         env.pop(name, None)
     env.update(PYTHONUTF8="1", PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONDONTWRITEBYTECODE="1")
     return env

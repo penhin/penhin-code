@@ -122,8 +122,8 @@ def grade(root):
         text = "\n".join(turn["text"] for turn in record["turns"])
 
         def subprocess_check(program):
-            result = subprocess.run([sys.executable, "-c", program], cwd=workspace, env=grading_environment(),
-                                    text=True, capture_output=True, timeout=30)
+            result = subprocess.run([sys.executable, "-"], input=program, cwd=workspace, env=grading_environment(),
+                                    encoding="utf-8", capture_output=True, timeout=30)
             details.setdefault("verification", []).append({"returncode": result.returncode, "stdout": result.stdout[-3000:], "stderr": result.stderr[-3000:]})
             return result.returncode == 0
 

@@ -49,7 +49,7 @@ def main(argv=None, *, connect=None) -> int:
     )
     args = parser.parse_args(argv)
     if args.list_capabilities:
-        print(json.dumps({"capabilities": list(discover_enhancements())}, ensure_ascii=False))
+        print(json.dumps({"capabilities": list(discover_enhancements())}))
         return 0
     action = args.status or args.reply or args.resolve
     if action and (not args.session or args.query is not None):
@@ -69,7 +69,7 @@ def main(argv=None, *, connect=None) -> int:
         session = CodingSession(core, workspace=Workspace(workspace))
         try:
             snapshot = session.snapshot()
-            print(json.dumps(snapshot, ensure_ascii=False))
+            print(json.dumps(snapshot))
         finally:
             session.close()
         return 0
@@ -126,7 +126,7 @@ def main(argv=None, *, connect=None) -> int:
             else:
                 result = session.run(args.query)
             snapshot = session.snapshot(result)
-            print(json.dumps(snapshot, ensure_ascii=False))
+            print(json.dumps(snapshot))
         finally:
             session.close()
 

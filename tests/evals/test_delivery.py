@@ -60,10 +60,10 @@ def test_restart_reuses_checked_owner_and_hands_off_the_revision(tmp_path, monke
     monkeypatch.setattr(ModelClient, "connect", staticmethod(connect))
     root = tmp_path / "trial"
     suite.run(root, "export", "start", timeout=20)
-    first = json.loads((root / "start.json").read_text())
+    first = json.loads((root / "start.json").read_bytes())
     assert all(suite.grade(root, "export").values()), first
     suite.run(root, "export", "resume", timeout=20)
-    second = json.loads((root / "resume.json").read_text())
+    second = json.loads((root / "resume.json").read_bytes())
     results = suite.grade(root, "export")
     assert results.get("delivery") and all(results.values()), (results, second)
     assert first["trace"] and owner in first["threads"]
