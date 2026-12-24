@@ -6,7 +6,6 @@ import pytest
 from penhin.context import estimate_text_tokens
 
 from penhin_code.agent.session import CODING_TOOLS
-from penhin_code.tools import files, shell
 from tests.helpers import text
 
 
@@ -16,18 +15,17 @@ def test_normal_prompt_keeps_tool_descriptions_in_the_native_catalog(make_runner
     request = provider.requests[0]
 
     assert str(tmp_path) in request.system
-    assert estimate_text_tokens(request.system) <= 800
+    assert estimate_text_tokens(request.system) <= 350
     assert request.tools == [tool.descriptor() for tool in CODING_TOOLS]
     assert all(tool.description not in request.system for tool in CODING_TOOLS)
-    for tag in ("identity", "task_workflow", "tool_usage", "permissions"):
+    for tag in ("identity", "task_workflow", "permissions"):
         assert f"<{tag}>" in request.system and f"</{tag}>" in request.system
     for tag in ("available_tools", "available_skills", "planning_state"):
         assert f"<{tag}>" not in request.system
     assert "/plan" not in request.system
-    assert "snapshot_id" in request.system
-    assert "python -m pytest -q" in request.system
-    assert "tail_lines" in request.system
-    assert "exit code" in request.system
+    for term in ("<tool_usage>", "snapshot_id", "python -m pytest", "tail_lines", "2>&1", "tmux"):
+        assert term not in request.system
+    assert "snapshot_id" in json.dumps(request.tools)
 
 
 @pytest.mark.parametrize("release,signal", [
@@ -56,15 +54,15 @@ def test_wsl_browser_guidance_uses_only_host_capabilities(make_runner, monkeypat
         assert "wslpath" not in system and "explorer.exe" not in system
 
 
-def test_tool_modules_supply_their_own_guidance(make_runner, monkeypatch):
-    monkeypatch.setattr(files, "USAGE_INSTRUCTIONS", "File workflow changed here.")
-    monkeypatch.setattr(shell, "USAGE_INSTRUCTIONS", "Shell workflow changed here.")
-    session, provider = make_runner(text())
+def test_planning_omits_unused_shell_and_implementation_advice(make_runner, monkeypatch):
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Linux")
+    session, provider = make_runner(text('{"content":"Inspect files"}'))
+    session.start_planning()
     session.run("Inspect the project")
-
     system = provider.requests[0].system
-    assert system.count(files.USAGE_INSTRUCTIONS) == 1
-    assert system.count(shell.USAGE_INSTRUCTIONS) == 1
+    assert "wslpath" not in system
+    assert "snapshot_id" not in system
+    assert "python -m pytest" not in system
 
 
 def test_model_knows_the_selected_shell(make_runner):
@@ -119,7 +117,7 @@ def test_permission_guidance_follows_current_mode(make_runner):
     assert "permission mode: auto-review" in review
     assert "permission mode: full-access" in full
     assert "diffs for approval" in review and "diffs for approval" not in default + full
-    assert all("permission_denied" in system for system in (default, review, full))
+    assert all("permission_denied" not in system for system in (default, review, full))
 
 
 def test_planning_protocol_only_applies_until_approval(make_runner):

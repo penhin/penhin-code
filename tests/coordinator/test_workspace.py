@@ -109,7 +109,10 @@ def test_private_reader_is_read_only_and_only_reports_reach_the_team(open_projec
     assert {done.get(timeout=5).status, done.get(timeout=5).status} == {"complete"}
     session.run("Check")
     assert "private123" in str(reader.requests[-1].messages)
-    assert not {"edit", "bash"} & {t["name"] for t in reader.requests[0].tools}
+    assert not {"edit", "write", "bash"} & {t["name"] for t in reader.requests[0].tools}
+    assert "write" in {t["name"] for t in writer.requests[0].tools}
+    assert "inspect_session" not in {t["name"] for t in primary.requests[-1].tools}
+    assert "delegate_delivery" not in str(primary.requests[-1].tools) + primary.requests[-1].system
     assert "bash" not in {t["name"] for t in writer.requests[0].tools}
     assert writer.requests[-1].messages[-1]["content"][0]["is_error"]
     assert "One incident" in str(writer.requests[0].messages)

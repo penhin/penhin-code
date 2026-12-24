@@ -186,7 +186,7 @@ class Coordinator:
                      memory_topics: Annotated[list[str], Field(max_length=4)] | None = None,
                      worktree: bool = False, required_edits: list[str] | None = None,
                      required_check: str | None = None, read_only: bool = False, private_inputs: list[str] | None = None):
-            """Delegate coding. Use memory_topics to share decisions. For requested Git isolation set worktree and list required_edits. Use only session_id and task to follow up on an existing assignment."""
+            """Assign one job. For a follow-up use only session_id and task. Use memory_topics for decisions, read_only for review and private_inputs for its reserved files. For requested Git isolation set worktree and list required_edits."""
             if worktree or required_edits or required_check is not None or read_only or private_inputs:
                 job = PlanTask(title=title or task[:MAX_TITLE_CHARS], task=task, session_id=session_id,
                                memory_topics=memory_topics or [], worktree=worktree, required_edits=required_edits or [],
@@ -220,7 +220,7 @@ class Coordinator:
             tasks: Annotated[list[PlanTask], Field(min_length=2, max_length=MAX_PLAN_TASKS)],
             shared_context: Annotated[str, Field(max_length=MAX_SHARED_CHARS)] = "",
         ):
-            """Dispatch multiple coding sessions with built-in read and edit. Use delegate_delivery for a checked change with a separate file delivery. Each consumer must list its producers' titles in depends_on. Put common constraints in shared_context. Use session_id to reuse a relevant idle conversation."""
+            """Dispatch a group of related assignments. List each consumer's producers by title in depends_on. Put common constraints in shared_context. Use session_id to reuse an idle conversation."""
             return self.delegate_plan(tasks, shared_context)
 
         @tool

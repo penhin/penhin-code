@@ -314,6 +314,10 @@ def test_worker_question_waits_for_coordinator_and_preserves_the_draft(tmp_path,
             pipe.send_text("/mode coordinator\rnew draft")
             await until(lambda: terminal._input_request is not None)
             assert "Which project should I use?" in terminal.transcript.render()
+            assert {tool["name"] for tool in primary.requests[2].tools} == {
+                "answer_worker", "read", "list_sessions", "inspect_session", "recall_project",
+            }
+            assert "delegate_plan" not in primary.requests[2].system
             pipe.send_text("Dashboard\r")
             await until(lambda: "Finished export" in terminal.transcript.render())
             assert "Dashboard" in str(worker.requests[-1].messages)

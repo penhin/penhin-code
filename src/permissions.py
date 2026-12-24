@@ -65,10 +65,7 @@ class ApprovalFlow:
         }[mode]
         return (
             f"Current permission mode: {mode}. {policy}\n"
-            "Leave approvals to the host. Clarification never grants permission.\n"
-            "Respect workspace restrictions. For policy failures, follow value.meta.next_step when provided.\n"
-            "A permission_denied result without details means the user declined. Never retry or bypass a rejection. "
-            "If blocked, explain what remains and the next step."
+            "The host handles approvals. Respect refusals and workspace boundaries."
         )
 
     def approve(self, tool: Tool, arguments: dict) -> None:

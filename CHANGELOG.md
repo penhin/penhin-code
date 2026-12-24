@@ -12,6 +12,8 @@
 
 ### Changed
 
+- The model receives tools for the current task and a shorter system prompt. Planning exposes only `read` and `ask_user`. Shell results show the exit code, both output streams and references for truncated logs.
+- Pending `edit` and `bash` approvals from earlier versions expire when their tool descriptions change. Review the new request before continuing.
 - Use `/settings` for language, theme and permissions, and `/chat` for history, restore, fork, rename and compaction. Ctrl+T switches work modes. Shift+Tab cycles permissions.
 - Use `/memory --accept` or `/memory --reject` for suggested project decisions in every permission mode. Workers can receive selected topics directly.
 - File reads support multiple search terms and reusable snapshots. Repeated reads are shortened in model requests.

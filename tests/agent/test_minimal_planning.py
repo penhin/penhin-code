@@ -22,10 +22,13 @@ def test_plan_gate_survives_permission_changes_until_final_approval(
     assert runner.run("plan a change").status == "waiting"
     assert runner.input_request.kind == "plan_review"
     assert (tmp_path / "note.txt").read_text() == "before"
-    assert results(runner)[0]["error"] == "permission_denied"
+    assert results(runner)[0]["error"]
+    for request in provider.requests:
+        assert {item["name"] for item in request.tools} == {"read", "ask_user"}
     assert runner.resume(runner.input_request.id, "1").status == "complete"
     assert (tmp_path / "note.txt").read_text() == "after"
     assert runner.planning.approved
+    assert {"edit", "bash"} <= {item["name"] for item in provider.requests[-1].tools}
     assert "user approved" in provider.requests[-1].system.lower()
 
 
@@ -61,6 +64,7 @@ def test_planning_feedback_and_review_survive_restart(make_runner):
     assert restored.planning.feedback == ["Keep the public API"]
     assert not restored.planning.approved
     assert "Keep the public API" in provider.requests[0].system
+    assert {item["name"] for item in provider.requests[0].tools} == {"read", "ask_user"}
 
 
 def test_clarification_other_and_multiple_answers_are_durable(make_runner):

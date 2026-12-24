@@ -72,7 +72,9 @@ def test_explicit_project_topics_focus_the_index_without_removing_discovery(open
     with session.project.worker_reports([info]) as reports:
         session.run(WORKER_REPORT_PREFIX + json.dumps(reports))
     assert set(topics(primary.requests[-1])) == {"UI theme", "字体大小"}
+    assert "remember_project" not in {tool["name"] for tool in primary.requests[-1].tools}
     session.run("Which conventions exist?")
+    assert "remember_project" in {tool["name"] for tool in primary.requests[-1].tools}
     assert len(topics(primary.requests[-1])) == 4
     session.run("Compare CI with the other decisions")
     assert topics(primary.requests[-2]) == ["CI"]
@@ -289,5 +291,8 @@ def test_a_worker_report_cannot_add_permanent_instructions_or_archive_work(
         result = session.run(json.dumps(reports))
     assert result.status == "complete"
     assert all(block["is_error"] for block in primary.requests[1].messages[-1]["content"])
+    assert not {tool["name"] for tool in primary.requests[0].tools} & {
+        "remember_project", "archive_session", "stop_session", "resume_session",
+    }
     assert not session.project_memory
     assert not session.project.thread(info.id).archived

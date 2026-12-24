@@ -381,6 +381,9 @@ def test_failed_delivery_check_cannot_substitute_a_different_value(open_project,
         project.reply(info.id, info.request_id, "permission.allow_once")
     failed = done.get(timeout=5)
     assert failed.delivery == "incomplete" and failed.evidence["commands"] == 1
+    blocked = {tool["name"] for tool in worker.requests[2].tools}
+    assert {"ask_user", "report_blocker"} <= blocked
+    assert blocked.isdisjoint({"edit", "write", "run_required_check", "submit_report"})
     assert (tmp_path / "source").read_text() == "420"
     with project.worker_reports([failed]):
         with pytest.raises(ValueError, match="user"):

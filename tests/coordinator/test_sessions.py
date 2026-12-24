@@ -114,7 +114,7 @@ def test_coordinator_delegates_in_parallel_and_remains_responsive(open_project, 
     assert all(r.status == "complete" for r in results)
     assert all("Review two areas" not in str(w.requests[0].messages) for w in workers)
     assert all("delegate" not in {t["name"] for t in w.requests[0].tools} for w in workers)
-    assert "edit" not in {item["name"] for item in primary.requests[0].tools}
+    assert not {"edit", "write", "bash", "show_session"} & {item["name"] for item in primary.requests[0].tools}
     assert "delegate" not in {item.name for item in session.tools}
 
 

@@ -31,11 +31,6 @@ EDIT_GUIDANCE = (
     "Use edit(path, snapshot_id, old, new) for an exact replacement. "
     "For a whole file use write(path, content) to create or include snapshot_id to replace."
 )
-USAGE_INSTRUCTIONS = (
-    "Send independent read calls together in one response. Search with query=[\"symbol1\",\"symbol2\"] "
-    "before reading large files. Reuse results and follow next_offset only as needed.\n"
-    + EDIT_GUIDANCE
-)
 
 
 class Edit(ToolInput):

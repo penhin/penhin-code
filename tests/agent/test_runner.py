@@ -447,6 +447,17 @@ def test_native_plugin_lifecycle_and_context_use_the_same_event_loop(
     assert not runner.plugins.active
 
 
+def test_planning_hides_plugin_tools_until_approval(make_runner, monkeypatch):
+    runner, provider = make_runner(text('{"content":"Inspect the counter"}'), text())
+    runner.activate_plugin(install_plugin(monkeypatch))
+    runner.start_planning()
+    runner.run("plan")
+    assert {tool["name"] for tool in provider.requests[0].tools} == {"read", "ask_user"}
+    assert "Native plugin context" in provider.requests[0].system
+    runner.resume(runner.input_request.id, "1")
+    assert "counter__count" in {tool["name"] for tool in provider.requests[1].tools}
+
+
 def test_deactivation_prevents_a_waiting_plugin_call(make_runner, monkeypatch):
     events = []
     runner, _ = make_runner(call("counter__count", {}), text())

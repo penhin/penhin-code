@@ -19,19 +19,6 @@ from penhin_code.tools.workspace import (
 )
 
 
-USAGE_INSTRUCTIONS = (
-    "Shell commands start in the workspace root and run without an OS sandbox.\n"
-    'Run tests directly, e.g. bash(command="python -m pytest -q tests/test_example.py", tail_lines=20). '
-    "Avoid 2>&1, pipes to head/tail and trailing commands that can hide failures or change the exit code. "
-    "Bash returns stdout in value.message and stderr in value.error. If truncated, use read on "
-    "value.data.stdout_output.output or value.data.stderr_output.output before rerunning. "
-    "Only say you opened a saved log if you actually called read on it.\n"
-    "For a service check, start, probe and stop the service in one script with cleanup in finally. "
-    "Check optional tools when needed. For services across calls, look for tmux or PowerShell Start-Process. "
-    "Use unique names or saved process IDs. Probe readiness and clean up only your own jobs."
-)
-
-
 TIMEOUT_GUIDANCE = (
     "The command may have partially completed. Inspect its effects before retrying. "
     "Narrow the check and run it directly with verbose output and a short timeout. "
@@ -150,9 +137,9 @@ def _command_paths(command: str) -> list[str]:
 
 # Bind saved approvals to the interpreter without publishing its full path to the model.
 @tool(version=f"5/{SHELL_PATH}", description=(
-    f"Run a foreground command with {SHELL_NAME} in the workspace and wait for exit "
-    "(default 300s, maximum 86400s). Use tail_lines to limit each returned stream without piping. "
-    "Read saved logs via output: references, up to 32 MiB per stream."
+    f"Run a foreground command with {SHELL_NAME} in the workspace root without an OS sandbox. "
+    "Returns stdout, stderr and returncode. tail_lines limits each preview. "
+    "Use read on output: references for truncated logs."
 ))
 def bash(
     command: str,
