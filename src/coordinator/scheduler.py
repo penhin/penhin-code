@@ -861,7 +861,7 @@ class Coordinator:
             if kind in {"tool_started", "tool_finished", "assistant_finished"}:
                 call = payload.get("call")
                 detail = call.tool_name if call else ""
-                if detail in {"read", "edit", "bash"} and isinstance(call.tool_input, dict):
+                if detail in {"read", "edit", "write", "bash"} and isinstance(call.tool_input, dict):
                     target = call.tool_input.get("command" if detail == "bash" else "path")
                     if isinstance(target, str) and len(target) <= 16_384 and not target.startswith("output:"):
                         detail += " " + " ".join(redact_text(target).split())[:160]

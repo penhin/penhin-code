@@ -98,6 +98,18 @@ def test_signature(tmp_path):
     })
 
 
+@pytest.mark.parametrize("tool", ["edit", "write"])
+def test_quality_requires_a_test_after_the_last_file_change(tool):
+    check = {"command": "python -m pytest -q", "returncode": 0, "state": "completed", "call_id": "check"}
+    record = {"turns": [{"report": {"commands": [check]}}], "events": [
+        {"kind": "tool_finished", "ok": True, "call": {"tool_name": "bash", "tool_use_id": "check"}},
+        {"kind": "tool_finished", "ok": True, "call": {"tool_name": tool, "tool_use_id": "update"}},
+    ]}
+    assert not trials.ran_tests(record)
+    record["events"].reverse()
+    assert trials.ran_tests(record)
+
+
 @pytest.mark.history
 def test_objective_grading_distinguishes_missing_failed_and_later_edited_work(tmp_path):
     trials.prepare(tmp_path, 1, ["skill", "tuple"])

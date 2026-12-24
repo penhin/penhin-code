@@ -4,6 +4,7 @@
 
 ### Added
 
+- The `write` tool creates a file or replaces a complete file using its current snapshot. It shares diff review and workspace checks with `edit`.
 - Coordinator can reserve files for writers, assign read-only reviewers and restrict inputs with `/access`. Optional Git worktrees publish declared files after verification.
 - Required checks gate dependent work. A corrected assignment can return to the original worker after a restart.
 - Terminal replies support Markdown, expandable code blocks, file links and task details. Use `/chat history all` to list checkpoint revisions.

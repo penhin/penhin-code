@@ -304,14 +304,15 @@ def test_file_delivery_only_offers_the_agreed_check_and_keeps_tool_approval(open
     done = Queue()
     command = "echo verified"
     worker = Provider(
-        call("edit", {"creates": [{"path": "source", "content": "ready"}]}, "write"),
+        call("write", {"path": "source", "content": "ready"}, "write"),
         call("run_required_check", {"command": command + "; echo ok"}, "masked"),
         call("run_required_check", {}, "verify"),
         text("It passed"),
         submission("Verified source"), text("Done"),
         call("edit", {"creates": [{"path": "manifest", "content": "early"},
                                   {"path": "unassigned", "content": "wrong"}]}, "mixed"),
-        call("edit", {"creates": [{"path": "manifest", "content": "sent"}]}, "send"),
+        call("write", {"path": "unassigned", "content": "wrong"}, "outside"),
+        call("write", {"path": "manifest", "content": "sent"}, "send"),
         text("Sent"),
     )
     monkeypatch.setattr(ModelClient, "connect", staticmethod(
@@ -335,6 +336,7 @@ def test_file_delivery_only_offers_the_agreed_check_and_keeps_tool_approval(open
     approve("Change")
     available = {item["name"] for item in worker.requests[0].tools}
     assert "run_required_check" in available and "bash" not in available
+    assert "write" in available
     waiting = done.get(timeout=5)
     with project.review(waiting.id) as owner:
         assert owner.snapshot()["waiting"]["payload"]["arguments"]["command"] == command
@@ -345,7 +347,8 @@ def test_file_delivery_only_offers_the_agreed_check_and_keeps_tool_approval(open
     approve("Ship")
     sent = done.get(timeout=5)
     assert (sent.summary, sent.delivery) == ("Sent", "delivered")
-    assert sent.evidence["tool_failures"] == 1
+    assert sent.evidence["tool_failures"] == 2
+    assert sent.evidence["edited_files"] == 1
     assert (project.root / "manifest").read_text() == "sent" and not (project.root / "unassigned").exists()
     assert {"bash", "run_required_check"}.isdisjoint(tool["name"] for tool in worker.requests[-1].tools)
     assert "producer alone owns" in worker.requests[-1].system
@@ -585,6 +588,7 @@ def test_decision_after_a_failed_check_reopens_only_the_requested_revision(open_
     first, second = done.get(timeout=5), done.get(timeout=5)
     owner, shipment = sorted((first, second), key=lambda item: item.id != waiting.id)
     assert owner.delivery == "delivered" and owner.evidence["commands"] == 2
+    assert {"edit", "write", "run_required_check"} <= {tool["name"] for tool in worker.requests[3].tools}
     assert owner.evidence["nonzero_exits"] == 1 and shipment.name == "Doors"
     assert (tmp_path / "time").read_text() == "10:35"
     reopened.project.reply(shipment.id, shipment.request_id, "permission.allow_once")

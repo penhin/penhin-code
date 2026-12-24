@@ -251,9 +251,6 @@ def command_preflight(command: str) -> Result | None:
     return None
 
 
-TOOLS = (bash,)
-
-
 def _runs_tests(words: list[str]) -> bool:
     index = 0
     while index < len(words) and re.match(r"\w+=", words[index]):

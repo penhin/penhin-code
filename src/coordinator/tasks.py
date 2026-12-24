@@ -35,7 +35,7 @@ class WorkItem(ToolInput):
     task: str = Field(min_length=1)
     required_edits: list[Annotated[str, Field(min_length=1)]] = Field(
         default_factory=list,
-        description="Files this owner must write with edit. Omit for analysis, optional edits and command outputs.",
+        description="Files this owner must change with edit or write. Omit for analysis, optional edits and command outputs.",
     )
     session_id: str = ""
 

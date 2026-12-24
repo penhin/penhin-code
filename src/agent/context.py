@@ -16,7 +16,7 @@ from penhin import Compactor, Context, ResourceBudget, ToolResult
 from penhin.context import estimate_text_tokens
 from penhin_code.coordinator.project import mentioned_topics
 from penhin_code.skills import load_skill
-from penhin_code.tools.files import EDIT_GUIDANCE
+from penhin_code.tools.files import EDIT_GUIDANCE, FILE_CHANGES
 from penhin_code.tools.shell import TIMEOUT_GUIDANCE
 from penhin_code.tools.workspace import workspace_root
 
@@ -158,7 +158,7 @@ def _explain_tool_error(block: dict) -> None:
     """Project the same recovery result and guidance into every request, preserving the core record."""
     result = ToolResult.model_validate_json(block["content"])
     if (
-        result.error == "permission_denied" and block.get("tool_name") == "edit"
+        result.error == "permission_denied" and block.get("tool_name") in FILE_CHANGES
         and isinstance(result.value, dict) and (result.value.get("meta") or {}).get("origin") == "edit_preflight"
     ):
         # Penhin rejects the invocation at the permission boundary, before any user decision.
@@ -169,7 +169,7 @@ def _explain_tool_error(block: dict) -> None:
             "The user declined this request before execution. This tool did not run or change anything. "
             "Do not retry, rephrase the action or request approval again. Continue independent work."
         )
-    elif result.error == "invalid_arguments" and block.get("tool_name") == "edit":
+    elif result.error == "invalid_arguments" and block.get("tool_name") in FILE_CHANGES:
         hint = f"{result.value}\nNo edit ran. {EDIT_GUIDANCE}"
     elif result.error == "timeout" and block.get("tool_name") == "bash" and isinstance(result.value, dict):
         hint = {**result.value, "hint": TIMEOUT_GUIDANCE}

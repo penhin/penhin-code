@@ -41,7 +41,7 @@ def test_restart_reuses_checked_owner_and_hands_off_the_revision(tmp_path, monke
         if isinstance(message, str) and "Ship only the original 420" in message:
             assert "verified_revision" in str(request.messages) and "approved 280" in str(request.messages)
             assert message.index("Updated assignment") > message.index("Ship only the original 420")
-            return call("edit", {"creates": [{"path": output, "content": scenario.result}]}, "shipped")
+            return call("write", {"path": output, "content": scenario.result}, "shipped")
         if isinstance(message, list):
             invocation = message[0]["tool_use_id"]
             if invocation == "group":

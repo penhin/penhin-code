@@ -49,6 +49,7 @@ from rich.text import Text
 
 from penhin_code.cli.tool_preview import MAX_TOOL_CARD_LINES, ToolOutcome, terminal_text, tool_preview
 from penhin_code.cli import reply
+from penhin_code.tools.files import FILE_CHANGES
 
 
 def tr(english: str, chinese: str, **values) -> str:
@@ -293,7 +294,7 @@ class TurnActivity:
             return activity
         paths, activity.commands = report
         activity.changed = len(paths)
-        edits = [step.outcome for step in tools if step.name == "edit" and step.status == "done"]
+        edits = [step.outcome for step in tools if step.name in FILE_CHANGES and step.status == "done"]
         targets = [path for edit in edits for path in edit.edit_paths]
         # Count each edited path once and require agreement with the workspace report.
         if paths and len(paths) == len(targets) and paths == set(targets) and all(edit.line_counts for edit in edits):
@@ -841,11 +842,11 @@ def _format_tool(card: MessageCard, content: str, width: int, action, *, reviewi
     failed = card.status == "failed"
     running = card.status == "running"
     show_all = card.expanded or reviewing
-    if card.name in {"read", "edit"}:
+    if card.name == "read" or card.name in FILE_CHANGES:
         content = content.removeprefix("path: ")
         if outcome.edit_paths:
             content = ", ".join(outcome.edit_paths)
-        elif card.name == "edit":
+        elif card.name in FILE_CHANGES:
             content = ", ".join(
                 line.removeprefix("  - path: ") for line in content.splitlines() if line not in {"edits", "creates"}
             )
@@ -874,7 +875,7 @@ def _format_tool(card: MessageCard, content: str, width: int, action, *, reviewi
         marker = "○" if shell_exit else "✓"
         if running:
             marker = "◉"
-        name = {"read": "Read", "edit": "Edit", "bash": "Bash"}.get(card.name, card.name)
+        name = {"read": "Read", "edit": "Edit", "write": "Write", "bash": "Bash"}.get(card.name, card.name)
         marker_style = "class:prompt-label" if shell_exit or running else "class:success"
         header = [(marker_style, "  " + marker + " "), ("class:prompt-label", name)]
         suffix = []

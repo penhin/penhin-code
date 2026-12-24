@@ -24,10 +24,11 @@ TOOL_PROMPTS = {
     "bash": "Call bash with command exactly `printf llm_tool_test`.",
     "read": "Call read with path exactly `README.md` and limit 1.",
     "edit": "Call edit with path `.llm_tool_test_edit.txt`, old `old`, and new `new`.",
+    "write": "Call write to create note.txt with content hello.",
     "ask_user": 'Call ask_user with questions [{"question":"Target?","options":["A","B","C"]}].',
 }
 
-EXECUTE_HANDLER_TOOLS = {"bash", "read", "edit"}
+EXECUTE_HANDLER_TOOLS = {"bash", "read", "edit", "write"}
 
 
 def text_blocks(content) -> str:

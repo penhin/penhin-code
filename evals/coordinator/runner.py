@@ -43,7 +43,7 @@ def decide(project, info, case, turn, allow_check=None):
         payload = worker.snapshot()["waiting"]["payload"]
     tool, args = payload["tool"], payload["arguments"]
     paths = []
-    if tool == "edit":
+    if tool in {"edit", "write"}:
         if args.get("path") is not None:
             paths.append(args["path"])
         for field in ("creates", "edits"):

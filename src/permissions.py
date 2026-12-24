@@ -9,6 +9,7 @@ from enum import Enum
 
 from penhin import Permission, Tool, safe_value
 from penhin_code.interaction import Choice
+from penhin_code.tools.files import FILE_CHANGES, edit_approval_preview
 from penhin_code.tools.shell import (
     ALLOW, bash_prefix_matches, command_preflight, review_bash, suggest_bash_prefix,
 )
@@ -104,7 +105,7 @@ class ApprovalFlow:
             or self.is_approved(tool, arguments)
         ):
             return Permission()
-        reason = "edit" if tool.name == "edit" else "plugin"
+        reason = "edit" if tool.name in FILE_CHANGES else "plugin"
         if tool.name == "bash":
             reason = "bash.default"
             if mode == "auto-review":
@@ -113,9 +114,7 @@ class ApprovalFlow:
                     return Permission()
                 reason = f"bash.{review.evidence}"
         preview = ""
-        if tool.name == "edit":
-            from penhin_code.tools.files import edit_approval_preview
-
+        if tool.name in FILE_CHANGES:
             outcome = edit_approval_preview(arguments, workspace.outputs)
             if not outcome.ok:
                 return Permission("deny", outcome.to_tool_result().value)

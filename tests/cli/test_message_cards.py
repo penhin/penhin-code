@@ -196,8 +196,8 @@ def test_failed_command_pages_saved_log_without_rerunning_it(tmp_path, monkeypat
 def test_repeated_edits_do_not_inflate_the_turn_diff_or_imply_passing_tests():
     history = ui.Transcript()
     history.begin_turn()
-    for _ in range(2):
-        edit = history.add_tool_call("edit", {"path": "same.py"})
+    for name in ("write", "edit"):
+        edit = history.add_tool_call(name, {"path": "same.py", "content": "file-body", "snapshot_id": "internal"})
         history.finish_tool_call(edit, ok=True, detail={
             "data": {"path": "same.py"}, "meta": {"lines_added": 4, "lines_removed": 1},
         })
@@ -211,6 +211,7 @@ def test_repeated_edits_do_not_inflate_the_turn_diff_or_imply_passing_tests():
     assert "+8" not in closed and "passed" not in closed
     answer.activity.expanded = True
     assert history.render().count("+4 -1") == 2
+    assert "file-body" not in history.render() and "internal" not in history.render()
 
 
 def test_worker_elapsed_stops_while_waiting_and_when_complete(monkeypatch):

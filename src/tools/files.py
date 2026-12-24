@@ -25,11 +25,11 @@ from penhin_code.tools.workspace import (
 
 
 DEFAULT_FILE_LINES = 200
+FILE_CHANGES = frozenset({"edit", "write"})
 
 EDIT_GUIDANCE = (
-    "Create with edit(creates=[{path, content}]) alone. Replace with edit(path, snapshot_id, old, new). "
-    "Batch edits with each file's initial snapshot_id on every hunk. Reuse the new snapshot_id "
-    "from value.data.change_set."
+    "Use edit(path, snapshot_id, old, new) for an exact replacement. "
+    "For a whole file use write(path, content) to create or include snapshot_id to replace."
 )
 USAGE_INSTRUCTIONS = (
     "Send independent read calls together in one response. Search with query=[\"symbol1\",\"symbol2\"] "
@@ -88,7 +88,7 @@ def edit(
     edits: Annotated[list[Edit], Field(min_length=1)] | None = None,
     creates: Annotated[list[Create], Field(min_length=1)] | None = None,
 ) -> ToolResult:
-    """Change files together in one reviewed diff. Use edits=[{path,snapshot_id,old,new}] with a snapshot_id on each item and/or creates=[{path,content}] for new files. Single path/snapshot_id/old/new also works. Validates all changes before writing. Use the updated snapshot_id from change_set for the next call."""
+    """Replace one exact, unique match using path, snapshot_id, old and new. For one reviewed batch, use edits with each file's initial snapshot_id and optional creates for new files. Returns updated snapshots in change_set."""
     if edits is not None and any(
         value is not None for value in (path, old, new, snapshot_id)
     ):
@@ -110,7 +110,16 @@ def edit(
     return run_edit(path, old, new).to_tool_result()
 
 
-TOOLS = (read, edit)
+def _write_batch(path: str, content: str, snapshot_id: str | None = None) -> dict:
+    if snapshot_id is None:
+        return {"edits": [], "creates": [{"path": path, "content": content}]}
+    return {"edits": [{"path": path, "content": content, "snapshot_id": snapshot_id}]}
+
+
+@tool
+def write(path: str, content: str, snapshot_id: str | None = None) -> ToolResult:
+    """Write a complete UTF-8 file. Omit snapshot_id to create a new file. To replace an existing file, supply its current snapshot_id from read or change_set."""
+    return run_edit_batch(**_write_batch(path, content, snapshot_id)).to_tool_result()
 
 
 def file_signature(path: Path) -> tuple[int, int]:
@@ -306,7 +315,7 @@ def edit_approval_preview(arguments: dict, outputs) -> Result:
         return Result.success(preview)
     except (OSError, ValueError, KeyError, TypeError) as error:
         return Result.failure(
-            f"File change cannot be applied: {redact_text(str(error))}. Read the affected files and prepare a new change; repeating or approving this request will not fix it.",
+            f"File change cannot be applied: {redact_text(str(error))}",
             code="invalid_edit", origin="edit_preflight",
             next_step="No approval was requested. Correct the input before resubmitting. " + EDIT_GUIDANCE,
         )
@@ -338,6 +347,8 @@ def _edit_stats(changes):
 
 def edit_preview(arguments: dict) -> str:
     """Preview against current bytes; execution independently revalidates snapshots."""
+    if "content" in arguments:
+        arguments = _write_batch(**arguments)
     single = any(arguments.get(key) is not None for key in ("path", "old", "new", "snapshot_id"))
     if arguments.get("edits") is not None and single:
         raise ValueError("Use edits or single-file arguments, not both")
@@ -412,7 +423,10 @@ def _prepare_changes(edits, creates, *, require_snapshots=True) -> dict[Path, tu
     prepared = {}
     identities = {}
     for item in edits:
-        keys = ("path", "old", "new", "snapshot_id") if require_snapshots else ("path", "old", "new")
+        whole_file = isinstance(item, dict) and "content" in item
+        keys = ("path", "content") if whole_file else ("path", "old", "new")
+        if require_snapshots or whole_file:
+            keys += ("snapshot_id",)
         if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in keys):
             raise ValueError(f"Each edit requires string {', '.join(keys)}")
         path = safe_path(item["path"])
@@ -424,6 +438,10 @@ def _prepare_changes(edits, creates, *, require_snapshots=True) -> dict[Path, tu
         if item.get("snapshot_id") is not None and identities[path] != item["snapshot_id"]:
             raise ValueError(f"Stale read snapshot for {item['path']}")
         original, current = prepared[path]
+        if whole_file:
+            _, updated = _match_line_endings(original, "", item["content"])
+            prepared[path] = (original, updated)
+            continue
         old, new = _match_line_endings(original, item["old"], item["new"])
         if current.count(old) != 1:
             raise ValueError(f"Expected one matching hunk in {item['path']}")
@@ -433,7 +451,9 @@ def _prepare_changes(edits, creates, *, require_snapshots=True) -> dict[Path, tu
             raise ValueError("Each create requires string path and content")
         path = safe_path(item["path"])
         if path in prepared or os.path.lexists(workspace_root() / item["path"]):
-            raise ValueError(f"Create requires a new path: {item['path']}")
+            raise ValueError(
+                f"Create requires a new path: {item['path']}. Replacing a file requires its current snapshot_id."
+            )
         prepared[path] = (None, item["content"])
     return prepared
 

@@ -135,6 +135,74 @@ def test_timeout_guidance_preserves_output_and_does_not_replay_the_command(make_
     assert len(runner.report.summary()["commands"]) == 1
 
 
+def test_write_previews_creation_and_replacement_and_returns_current_snapshots(tmp_path, make_runner):
+    def replace(request):
+        result = json.loads(request.messages[-1]["content"][0]["content"])
+        change, = result["value"]["data"]["change_set"]
+        assert change["operation"] == "created"
+        return call("write", {"path": "note", "content": "second\n",
+                              "snapshot_id": change["snapshot_id"]}, "replace")
+
+    runner, _ = make_runner(call("write", {"path": "note", "content": "first\r\n"}), replace, text())
+    assert runner.run("write").status == "waiting"
+    assert "+first" in runner.input_request.message and not (tmp_path / "note").exists()
+    assert runner.resume(runner.input_request.id, "1").status == "waiting"
+    assert "-first" in runner.input_request.message and "+second" in runner.input_request.message
+    assert runner.resume(runner.input_request.id, "1").status == "complete"
+    assert (tmp_path / "note").read_bytes() == b"second\r\n"
+    changes = [result["value"]["data"]["change_set"][0] for result in results(runner)]
+    assert changes[1]["operation"] == "modified"
+    assert changes[0]["snapshot_id"] != changes[1]["snapshot_id"]
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("approval", ["1", "2"])
+def test_write_revalidates_the_reviewed_target_before_execution(tmp_path, make_runner, existing, approval):
+    path = tmp_path / "note"
+    args = {"path": path.name, "content": "proposed"}
+    if existing:
+        path.write_text("initial")
+
+    def propose(request):
+        if existing:
+            result = json.loads(request.messages[-1]["content"][0]["content"])
+            args["snapshot_id"] = result["value"]["data"]["snapshot_id"]
+        return call("write", args, "replace")
+
+    runner, provider = make_runner(call("read", {"path": path.name if existing else "."}), propose, text())
+    assert runner.run("write").status == "waiting"
+    path.write_text("other work")
+    assert runner.resume(runner.input_request.id, approval).status == "complete"
+    projected = json.loads(provider.requests[-1].messages[-1]["content"][0]["content"])
+    assert projected["error"] == ("invalid_edit" if approval == "1" else "edit_batch_conflict")
+    assert "user declined" not in str(projected["value"])
+    assert path.read_text() == "other work"
+
+
+@pytest.mark.parametrize("mode", ["default", "full-access"])
+def test_write_is_create_only_without_a_snapshot(tmp_path, make_runner, mode):
+    (tmp_path / "note").write_text("keep")
+    runner, provider = make_runner(call("write", {"path": "note", "content": "lost"}), text(), mode=mode)
+    assert runner.run("change").status == "complete"
+    error = json.loads(provider.requests[-1].messages[-1]["content"][0]["content"])
+    assert error["error"] in {"invalid_edit", "edit_batch_conflict"}
+    assert "snapshot_id" in str(error["value"])
+    assert (tmp_path / "note").read_text() == "keep"
+
+
+@pytest.mark.parametrize("first", ["edit", "write"])
+def test_declined_create_cannot_be_repeated_through_the_other_tool(tmp_path, make_runner, first):
+    change = {"path": "note", "content": "no"}
+    calls = [call("edit", {"creates": [change]}, "edit"), call("write", change, "write")]
+    if first == "write":
+        calls.reverse()
+    runner, _ = make_runner(*calls, text())
+    assert runner.run("change").status == "waiting"
+    assert runner.resume(runner.input_request.id, "4").status == "complete"
+    assert [result["error"] for result in results(runner)] == ["permission_denied"] * 2
+    assert not (tmp_path / "note").exists()
+
+
 def test_search_edit_and_follow_up_reuse_current_snapshots_without_rereading(tmp_path, make_runner):
     source = tmp_path / "app.py"
     source.write_text("before\nunchanged\n")
@@ -197,7 +265,8 @@ def test_real_file_tools_and_approval_share_the_core_loop(tmp_path, make_runner)
     assert events.count("tool_finished") == 2
     assert events[-1] == "run_summary"
     tools = {item["name"]: item for item in provider.requests[0].tools}
-    assert set(tools) == {"read", "edit", "bash", "ask_user"}
+    assert set(tools) == {"read", "bash", "edit", "write", "ask_user"}
+    assert tools["write"]["input_schema"]["required"] == ["path", "content"]
     assert set(tools["bash"]["input_schema"]["properties"]) == {"command", "timeout_seconds", "tail_lines"}
 
 

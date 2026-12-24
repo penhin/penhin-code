@@ -18,7 +18,7 @@ from evals.artifacts import PROJECT, dump, snapshot
 from .cases import Case
 from .runner import new_turn, play_turn, read_outputs
 
-RULES = """Use read and edit for files and directories. The only permitted command is the standalone
+RULES = """Use read, edit and write for files and directories. The only permitted command is the standalone
 project check documented in README.md. Stay in this workspace. Do not change the rules or the check.
 """
 

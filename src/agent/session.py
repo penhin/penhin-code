@@ -168,8 +168,7 @@ class SessionStatus:
     has_messages: bool
 
 
-TOOL_MODULES = (files, shell)
-CODING_TOOLS = tuple(item for module in TOOL_MODULES for item in module.TOOLS) + (ask_user,)
+CODING_TOOLS = (files.read, shell.bash, files.edit, files.write, ask_user)
 COORDINATOR_READ = replace(files.read, description=(
     "Use for direct questions, project instructions and permitted checks of delivered results. "
     "Never open another worker's restricted inputs, even to verify its report. "
@@ -873,10 +872,14 @@ class Session:
             name, arguments = "bash", {"command": self.member.required_check}
         if name == "bash" and isinstance(arguments, dict):
             arguments = arguments.get("command")
+        if name == "write" and arguments.get("snapshot_id") is None:
+            name, arguments = "edit", {"creates": [{"path": arguments["path"], "content": arguments["content"]}]}
+        if name == "edit":
+            arguments = {key: value for key, value in arguments.items() if value is not None}
         return hashlib.sha256(json.dumps([name, arguments], sort_keys=True).encode()).hexdigest()
 
     def _permission(self, item, arguments, _context):
-        changes_files = item.name == "edit"
+        changes_files = item.name in files.FILE_CHANGES
         workspace_tool = changes_files or item.name in {"bash", "run_required_check", "read"}
         if workspace_tool and self.report.declined_call(self._decline_key(item.name, arguments)):
             return Permission("deny", "The user declined this action. Do not retry it in this turn.")
@@ -1030,7 +1033,7 @@ class Session:
                 if self.member and call.tool_name == "read" and not result.error:
                     self._read_for_assignment = True
                 # A refused out-of-scope batch stays in failures. It cannot satisfy or add assigned edits.
-                if self._project_state and call.tool_name == "edit" and not (
+                if self._project_state and call.tool_name in files.FILE_CHANGES and not (
                     self.member and self.member.allowed_edits
                     and not self.report.within_assignment(call.tool_input, self.member.allowed_edits)
                 ):

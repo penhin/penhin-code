@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from penhin import redact_text
 from penhin.auth.secrets import sensitive_name
+from penhin_code.tools.files import FILE_CHANGES
 
 
 MAX_TOOL_CARD_CHARS = 1_200
@@ -46,7 +47,7 @@ class ToolOutcome:
 
         if ok and name == "read" and data.get("snapshot_id"):
             return cls(read_path=plain(data.get("path")))
-        if ok and name == "edit":
+        if ok and name in FILE_CHANGES:
             changes = data.get("change_set") or [data]
             paths = tuple(plain(item["path"]) for item in changes if type(item) is dict and "path" in item)
             counts = meta.get("lines_added"), meta.get("lines_removed")
@@ -99,9 +100,9 @@ def tool_preview(value: object, *, name: str = "") -> str:
                     raise ValueError
                 # Show edit targets in the activity log. The approval surface
                 # already presents the diff, and snapshot IDs are internal.
-                if name in {"read", "edit"} and key == "snapshot_id":
+                if key == "snapshot_id" and (name == "read" or name in FILE_CHANGES):
                     continue
-                if name == "edit" and key in {"old", "new", "content"}:
+                if name in FILE_CHANGES and key in {"old", "new", "content"}:
                     continue
                 label = " ".join(plain(key).split())
                 if sensitive_name(key):

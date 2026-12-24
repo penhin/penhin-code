@@ -236,7 +236,7 @@ def test_workspace_tool(tmp_path) -> None:
     data = workspace_info([tool.name for tool in CODING_TOOLS])
     assert data["cwd"] == str(tmp_path.resolve())
     assert data["has_agents_md"] is True
-    assert data["tools"] == ["read", "edit", "bash", "ask_user"]
+    assert data["tools"] == ["read", "bash", "edit", "write", "ask_user"]
 
 
 def test_workspace_suggests_only_an_existing_local_interpreter(tmp_path):

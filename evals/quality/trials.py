@@ -142,7 +142,7 @@ def ran_tests(record):
         if event["kind"] != "tool_finished":
             continue
         call = event["call"]
-        if call["tool_name"] == "edit" and event["ok"]:
+        if call["tool_name"] in {"edit", "write"} and event["ok"]:
             after_edit = set()
         if after_edit is not None and call["tool_name"] == "bash":
             after_edit.add(call["tool_use_id"])
