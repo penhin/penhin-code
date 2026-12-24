@@ -18,7 +18,7 @@ from unittest.mock import patch
 from evals.artifacts import PROJECT, changed, dump, snapshot
 
 
-def run(root, name, mode, *, resume=False, gates=False, message=None, use_trial_sources=False):
+def run(root, name, mode, *, resume=False, gates=False, message=None, use_trial_sources=False, host=None):
     """Run one prepared case without leaking its import path or working directory."""
     from penhin_code.models import load_environment
 
@@ -34,10 +34,10 @@ def run(root, name, mode, *, resume=False, gates=False, message=None, use_trial_
     with patch.dict(os.environ, env):
         load_environment(PROJECT)
         with chdir(workspace):
-            return _play(directory, cases[name], mode, resume, gates, message)
+            return _play(directory, cases[name], mode, resume, gates, message, host)
 
 
-def _play(directory, case, mode, resume, gates, message):
+def _play(directory, case, mode, resume, gates, message, host):
     from penhin import RunResult, redact_text
     from penhin_code.agent.session import Session, open_session
     from penhin_code.models import ModelManager
@@ -49,6 +49,8 @@ def _play(directory, case, mode, resume, gates, message):
         raise ValueError("Use a new prepared artifact root for a fresh trial")
     started = time.monotonic()
     record = json.loads((directory / "result.json").read_text(encoding="utf-8")) if resume else {"case": name, "title": case["title"], "mode": mode, "turns": [], "interruptions": [], "events": []}
+    if host:
+        record["host"] = host
     prior_seconds = record.get("seconds", 0)
     if resume and not (directory / "first_stop.json").exists():
         dump(directory / "first_stop.json", record)
@@ -118,10 +120,18 @@ def _play(directory, case, mode, resume, gates, message):
                 break
         return result
 
-    try:
+    def connect():
         runtime.initialize()
         model = runtime.current()
-        record.update(provider=model.provider_id, model=model.model, thinking_level=model.thinking_level, context_window=model.context_window)
+        profile = dict(provider=model.provider_id, model=model.model, thinking_level=model.thinking_level,
+                       context_window=model.context_window)
+        if host and "provider" in record and any(record[k] != v for k, v in profile.items()):
+            raise ValueError("Model configuration changed during the trial")
+        record.update(profile)
+        return model
+
+    try:
+        model = connect()
         core = open_session(workspace, record["session"] if resume else None)
         runner = Session(core, model, permission_mode=mode, workspace=Workspace(workspace), on_event=observe)
         record["session"] = core.id
@@ -152,12 +162,15 @@ def _play(directory, case, mode, resume, gates, message):
             reference = core.id
             runner.close()
             runtime.close()
-            runtime.initialize()
+            model = connect()
             core = open_session(workspace, reference)
-            runner = Session(core, runtime.current(), permission_mode=mode, workspace=Workspace(workspace), on_event=observe)
+            runner = Session(core, model, permission_mode=mode, workspace=Workspace(workspace), on_event=observe)
             result = settle(runner.run(case["followup"]))
             record["turns"].append({"prompt": case["followup"], "status": result.status, "text": result.text, "report": runner.report.summary()})
         record["status"] = result.status
+        if host and result.status == "waiting" and runner.input_request and runner.input_request.kind != "tool_approval":
+            # No extra hints in the first-submission protocol. Keep the question as evidence.
+            record["status"] = "needs_input"
         record.pop("error", None)
         record.pop("traceback", None)
     except BaseException as error:
@@ -189,6 +202,14 @@ def _play(directory, case, mode, resume, gates, message):
     return record
 
 
+PYTEST_COMMAND = (
+    r"(?:^|&&|[;\n])\s*(?:\w+=\S+\s+)*(?:timeout\s+\d+\s+)?"
+    r"(?:(?:uv|poetry)\s+run\s+)?"
+    r"(?:(?:\S*[/\\])?(?:python[.\d]*|py)(?:\.exe)?\s+-m\s+)?"
+    r"(?:\S*[/\\])?py\.?test(?:\.exe)?(?=[\s;&|]|$)"
+)
+
+
 def metrics(record):
     interruptions = record.get("interruptions", [])
     approvals = [item for item in interruptions if item["request"]["kind"] == "tool_approval"]
@@ -208,19 +229,13 @@ def metrics(record):
     finished = [event for event in record.get("events", []) if event["kind"] == "tool_finished"]
     # Diagnostic counts only. A command can contain the expected pre-fix
     # failure, or additional commands after the test process exits.
-    pytest_command = (
-        r"(?:^|&&|[;\n])\s*(?:\w+=\S+\s+)*(?:timeout\s+\d+\s+)?"
-        r"(?:(?:uv|poetry)\s+run\s+)?"
-        r"(?:(?:\S*[/\\])?(?:python[.\d]*|py)(?:\.exe)?\s+-m\s+)?"
-        r"(?:\S*[/\\])?py\.?test(?:\.exe)?(?=[\s;&|]|$)"
-    )
     tests = pipelines = exits = zero_with_failures = tail_lines = unverified = 0
     for event in finished:
         call = event["call"]
         if call["tool_name"] != "bash":
             continue
         command = call["tool_input"].get("command")
-        if not isinstance(command, str) or not re.search(pytest_command, command):
+        if not isinstance(command, str) or not re.search(PYTEST_COMMAND, command):
             continue
         tests += 1
         tail_lines += "tail_lines" in call["tool_input"]
@@ -231,7 +246,7 @@ def metrics(record):
         exits += code is not None
         pipeline = detail.get("meta", {}).get("test_pipeline")
         if pipeline is None:
-            pipeline = re.search(pytest_command + r"[^;|\n]*\|(?!\|)", command)
+            pipeline = re.search(PYTEST_COMMAND + r"[^;|\n]*\|(?!\|)", command)
         if pipeline:
             pipelines += 1
             unverified += code == 0

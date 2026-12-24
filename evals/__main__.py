@@ -1,6 +1,6 @@
 """Run development evaluations from the repository root.
 
-Only run, start and resume use a real model. Fixed and repository grading
+Only run, start and resume use a real model. Grading and quality review
 can execute submitted code. Use trusted, isolated trial directories.
 """
 
@@ -15,7 +15,8 @@ def _actions(suites, name, help_text, actions):
     result = {}
     for action in actions:
         parser = commands.add_parser(action)
-        parser.add_argument("--root", type=Path, required=True, help="trial directory")
+        if action not in ("list", "host"):
+            parser.add_argument("--root", type=Path, required=True, help="trial directory")
         result[action] = parser
     return result
 
@@ -51,6 +52,16 @@ def parser():
         else:
             solo["prepare"].add_argument("--repeats", type=int, default=3)
 
+    quality = _actions(suites, "quality", "paired first-submission quality evaluation",
+                       ("list", "host", "prepare", "calibrate", "run", "resume", "grade", "review", "compare"))
+    for command in (quality["host"], quality["run"], quality["resume"]):
+        command.add_argument("--host-ref", help="load a trusted local Git revision instead of the installed host")
+    quality["review"].add_argument("--baseline", type=Path, required=True)
+    quality["review"].add_argument("--out", type=Path, required=True, help="new review directory")
+    for command in (quality["run"], quality["resume"]):
+        command.add_argument("--case", required=True, help="one prepared trial, e.g. skill-1 (uses model account)")
+    quality["prepare"].add_argument("--case", action="append", help="task name, repeat to select several")
+    quality["prepare"].add_argument("--repeats", type=int, default=3)
     bench = suites.add_parser("benchmark", help="offline latency measurements")
     bench.add_argument("name", choices=("report", "scroll"))
     return root
@@ -112,6 +123,47 @@ def _solo(args):
     return int(result["status"] == "exception")
 
 
+def _quality(args):
+    from .quality import trials
+    from .quality.tasks import TASKS
+
+    if args.action == "list":
+        print(json.dumps({name: task.prompt for name, task in TASKS.items()}, ensure_ascii=False, indent=2))
+        return 0
+    if args.action == "compare":
+        from .quality.report import compare
+
+        print(compare(args.root))
+        return 0
+    if args.action == "review":
+        from .quality.review import export
+
+        export(args.baseline.resolve(), args.root, args.out.resolve())
+        print("Review packet:", args.out / "blind")
+        return 0
+    if args.action == "calibrate":
+        result = trials.calibrate(args.root)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return int(not result["regression_ok"] or "calibration_error" in result)
+    if args.action in {"host", "run", "resume"}:
+        with trials.selected_host(args.host_ref):
+            if args.action == "host":
+                print(json.dumps(trials.host_identity()))
+                return 0
+            result = trials.run(args.root, args.case, resume=args.action == "resume")
+            return int(result["status"] != "complete")
+    if args.action == "grade":
+        from .artifacts import dump
+
+        scores = trials.grade(args.root)
+        dump(args.root / "grades.json", scores)
+        for score in scores:
+            print(score["case"], score["status"], [k for k, ok in score["checks"].items() if not ok])
+        return int(not all(s["passed"] for s in scores))
+    trials.prepare(args.root, args.repeats, args.case)
+    return 0
+
+
 def main(argv=None):
     cli = parser()
     args = cli.parse_args(argv)
@@ -123,8 +175,11 @@ def main(argv=None):
         run()
         return 0
 
-    args.root = args.root.resolve()
+    if hasattr(args, "root"):
+        args.root = args.root.resolve()
     try:
+        if args.suite == "quality":
+            return _quality(args)
         if args.suite == "coordinator":
             return _coordinator(args)
         if args.suite == "delivery":

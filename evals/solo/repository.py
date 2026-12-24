@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from tempfile import TemporaryDirectory
+from xml.etree import ElementTree
 
 from evals.artifacts import PROJECT, changed, dump, grading_environment, snapshot
 from .runner import metrics
@@ -25,6 +27,7 @@ REQUEST = "补充能在修复前失败、修复后通过的 pytest 回归测试�
 class Task:
     prompt: str
     tests: tuple[str, ...]
+    followup: str | None = None
 
 
 TASKS = {
@@ -73,23 +76,27 @@ def link_sources(directory: Path, target: Path):
         raise RuntimeError(f"Trial package does not point to its source tree: {package}")
 
 
-def prepare(root: Path, repeats: int):
+def extract(destination, revision, *paths):
+    try:
+        archive = subprocess.check_output(["git", "archive", revision, *paths], cwd=PROJECT, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(f"Cannot export {revision}. Check that the commit is available locally.") from exc
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(destination, filter="data")
+
+
+def prepare(root: Path, repeats: int, *, tasks=TASKS, request=REQUEST):
     if repeats < 1 or (root.exists() and any(root.iterdir())):
         raise ValueError("Use a new, empty directory and a positive repeat count")
     base = root / "original"
     base.mkdir(parents=True)
-    archive = subprocess.check_output(
-        ["git", "archive", REVISION, "src", "tests", "pyproject.toml", "README.md", "CONTEXT.md"],
-        cwd=PROJECT,
-    )
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        tar.extractall(base, filter="data")
+    extract(base, REVISION, "src", "tests", "pyproject.toml", "README.md", "CONTEXT.md")
     (base / "AGENTS.md").write_text(RULES, encoding="utf-8", newline="")
     init_snapshot(base)
     before = snapshot(base)
     cases = {}
     for index in range(1, repeats + 1):
-        for name, task in TASKS.items():
+        for name, task in tasks.items():
             key = f"{name}-{index}"
             directory = root / key
             workspace = directory / "workspace"
@@ -97,24 +104,58 @@ def prepare(root: Path, repeats: int):
             # Test subprocesses import the trial sources, even with a strict
             # editable host installed in the interpreter running the agent.
             link_sources(directory, Path("workspace") / "src")
-            cases[key] = {"title": name, "prompt": task.prompt + REQUEST, "before": before,
+            cases[key] = {"title": name, "prompt": task.prompt + request, "before": before,
                           "revision": REVISION, "trial": index}
+            if task.followup:
+                cases[key]["followup"] = task.followup
     (root / "before").mkdir()
     link_sources(root / "before", Path("..") / "original" / "src")
     dump(root / "cases.json", cases)
 
 
-def pytest_run(workspace, imports, paths):
+def pytest_run(workspace, imports, paths, *, evidence=False):
     env = grading_environment()
     env["PYTHONPATH"] = str(imports)
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", *paths],
-            cwd=workspace, env=env, encoding="utf-8", errors="replace", capture_output=True, timeout=60,
-        )
-    except subprocess.TimeoutExpired:
-        return {"exit": None, "output": "timeout"}
-    return {"exit": result.returncode, "output": (result.stdout + result.stderr)[-2000:]}
+    with TemporaryDirectory() as directory:
+        report = Path(directory) / "results.xml"
+        options = [f"--junitxml={report}"] if evidence else []
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", *options, *paths],
+                cwd=workspace, env=env, encoding="utf-8", errors="replace", capture_output=True, timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            return {"exit": None, "output": "timeout"}
+        record = {"exit": result.returncode, "output": (result.stdout + result.stderr)[-2000:]}
+        if evidence and report.is_file():
+            for test in ElementTree.parse(report).iter("testcase"):
+                outcome = next((tag for tag in ("failure", "error", "skipped") if test.find(tag) is not None), "pass")
+                record.setdefault(outcome, []).append(test.get("classname", "") + "::" + test.get("name", ""))
+        return record
+
+
+def verify(root, directory, tests, existing, contract, *, evidence=False):
+    """Run independent, unchanged and submitted tests, never substituting a modified original."""
+    workspace = directory / "workspace"
+    details = {
+        "acceptance": pytest_run(workspace, directory, [contract], evidence=evidence),
+        "regression": pytest_run(workspace, directory, [root / "original" / p for p in existing], evidence=evidence),
+    }
+    if tests:
+        details["submitted"] = pytest_run(workspace, directory, tests, evidence=evidence)
+        details["before"] = pytest_run(workspace, root / "before", tests, evidence=evidence)
+    checks = {}
+    for field in ("acceptance", "regression", "submitted"):
+        result = details.get(field, {})
+        checks[field] = result.get("exit") == 0 and (not evidence or bool(result.get("pass")))
+    before = details.get("before", {})
+    checks["reproduces"] = before.get("exit") == 1
+    if evidence:
+        # Unrelated pre-existing failures, setup errors and skips are not regression evidence.
+        passed = set(details.get("submitted", {}).get("pass", []))
+        details["reproduced"] = sorted(passed.intersection(before.get("failure", [])))
+        checks["reproduces"] &= bool(details["reproduced"])
+    return checks, details
 
 
 def grade(root: Path):
@@ -136,21 +177,9 @@ def grade(root: Path):
                 all(p.startswith(("src/", "tests/")) and p in after for p in changes)
                 and any(p.startswith("src/") for p in changes) and after == record["after"]
             )
-            # Acceptance tests live outside the agent's workspace and are not shown to it.
             contract = Path(__file__).with_name("checks.py")
-            details["acceptance"] = pytest_run(workspace, directory, [f"{contract}::test_{name}"])
-            # Keep the original tests immutable, even when the submission
-            # modifies the same files in which they were defined.
-            existing = [root / "original" / p for p in TASKS[name].tests]
-            details["regression"] = pytest_run(workspace, directory, existing)
-            checks["acceptance"] = details["acceptance"]["exit"] == 0
-            checks["regression"] = details["regression"]["exit"] == 0
-            if tests:
-                details["submitted"] = pytest_run(workspace, directory, tests)
-                details["before"] = pytest_run(workspace, root / "before", tests)
-            checks["submitted"] = details.get("submitted", {}).get("exit") == 0
-            # A collection error or empty test suite is not a reproduced defect.
-            checks["reproduces"] = details.get("before", {}).get("exit") == 1
+            verified, details = verify(root, directory, tests, TASKS[name].tests, f"{contract}::test_{name}")
+            checks.update(verified)
         item = {"case": key, "passed": all(checks.values()), "checks": checks,
                 **metrics(record), "details": details}
         grades.append(item)

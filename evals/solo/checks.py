@@ -18,8 +18,9 @@ def test_skill(tmp_path):
             assert loader.list_skills() == {"demo": "说明"}
             assert loader.metadata() == [{"name": "demo", "description": "说明", "location": str(path.resolve())}]
             assert loader.get_content("demo").message == '<skill name="demo">\n正文\n</skill>'
-        path.write_bytes("无头部\ufeff正文".encode("utf-8-sig"))
-        assert loader.get_content("folder").message == '<skill name="folder">\n无头部\ufeff正文\n</skill>'
+        for body in ("无头部\ufeff正文", "\ufeff正文"):
+            path.write_bytes(body.encode("utf-8-sig"))
+            assert loader.get_content("folder").message == f'<skill name="folder">\n{body}\n</skill>'
 
 
 def test_bounds():
