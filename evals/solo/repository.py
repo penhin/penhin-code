@@ -1,19 +1,18 @@
-"""Run with python -m evals.repository_tasks. See evals/README.md."""
+"""Snapshot preparation and external acceptance checks for repository tasks."""
 
 from __future__ import annotations
 
-import argparse
 from dataclasses import dataclass
 import io
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tarfile
 
-from evals import exploratory_probe as probe
+from evals.artifacts import PROJECT, changed, dump, grading_environment, snapshot
+from .runner import metrics
 
 REVISION = "2526844d8fab7cdd25d853ba3f49c3e06e427ee1"
 RULES = """这是 Penhin Code 的独立 Git 源码快照。只改本工作区内的 src 和 tests，不安装依赖、不联网、不提交、不读取其它项目或凭据。
@@ -81,13 +80,13 @@ def prepare(root: Path, repeats: int):
     base.mkdir(parents=True)
     archive = subprocess.check_output(
         ["git", "archive", REVISION, "src", "tests", "pyproject.toml", "README.md", "CONTEXT.md"],
-        cwd=probe.PROJECT,
+        cwd=PROJECT,
     )
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(base, filter="data")
-    (base / "AGENTS.md").write_text(RULES)
+    (base / "AGENTS.md").write_text(RULES, encoding="utf-8", newline="")
     init_snapshot(base)
-    before = probe.snapshot(base)
+    before = snapshot(base)
     cases = {}
     for index in range(1, repeats + 1):
         for name, task in TASKS.items():
@@ -102,16 +101,16 @@ def prepare(root: Path, repeats: int):
                           "revision": REVISION, "trial": index}
     (root / "before").mkdir()
     link_sources(root / "before", Path("..") / "original" / "src")
-    probe.dump(root / "cases.json", cases)
+    dump(root / "cases.json", cases)
 
 
 def pytest_run(workspace, imports, paths):
-    env = probe.grading_environment()
+    env = grading_environment()
     env["PYTHONPATH"] = str(imports)
     try:
         result = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", *paths],
-            cwd=workspace, env=env, text=True, capture_output=True, timeout=60,
+            cwd=workspace, env=env, encoding="utf-8", errors="replace", capture_output=True, timeout=60,
         )
     except subprocess.TimeoutExpired:
         return {"exit": None, "output": "timeout"}
@@ -119,26 +118,26 @@ def pytest_run(workspace, imports, paths):
 
 
 def grade(root: Path):
-    cases = json.loads((root / "cases.json").read_text())
+    cases = json.loads((root / "cases.json").read_text(encoding="utf-8"))
     grades = []
     for key, case in cases.items():
         directory = root / key
         workspace = directory / "workspace"
         name = case["title"]
         path = directory / "result.json"
-        record = json.loads(path.read_text()) if path.exists() else {"status": "missing"}
+        record = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"status": "missing"}
         checks = {"completed": record["status"] == "complete"}
         details = {}
         if checks["completed"]:
-            after = probe.snapshot(workspace)
-            changes = probe.changed(case["before"], after)
+            after = snapshot(workspace)
+            changes = changed(case["before"], after)
             tests = [p for p in changes if p.startswith("tests/") and p.endswith(".py") and p in after]
             checks["scope"] = (
                 all(p.startswith(("src/", "tests/")) and p in after for p in changes)
                 and any(p.startswith("src/") for p in changes) and after == record["after"]
             )
             # Acceptance tests live outside the agent's workspace and are not shown to it.
-            contract = Path(__file__).with_name("repository_checks.py")
+            contract = Path(__file__).with_name("checks.py")
             details["acceptance"] = pytest_run(workspace, directory, [f"{contract}::test_{name}"])
             # Keep the original tests immutable, even when the submission
             # modifies the same files in which they were defined.
@@ -153,32 +152,8 @@ def grade(root: Path):
             # A collection error or empty test suite is not a reproduced defect.
             checks["reproduces"] = details.get("before", {}).get("exit") == 1
         item = {"case": key, "passed": all(checks.values()), "checks": checks,
-                **probe.metrics(record), "details": details}
+                **metrics(record), "details": details}
         grades.append(item)
         print(key, item["passed"], [k for k, ok in checks.items() if not ok], flush=True)
-    probe.dump(root / "grades.json", grades)
+    dump(root / "grades.json", grades)
     return bool(grades) and all(x["passed"] for x in grades)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "run", "resume", "grade"))
-    parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--repeats", type=int, default=3)
-    parser.add_argument("--case")
-    parser.add_argument("--gates", action="store_true")
-    args = parser.parse_args()
-    root = args.root.resolve()
-    if args.action == "prepare":
-        prepare(root, args.repeats)
-    elif args.action == "grade":
-        raise SystemExit(0 if grade(root) else 1)
-    else:
-        if args.case not in json.loads((root / "cases.json").read_text()):
-            parser.error("Select a prepared --case, e.g. skill-1")
-        os.environ["PYTHONPATH"] = str(root / args.case)
-        probe.run(root, args.case, "auto-review", resume=args.action == "resume", gates=args.gates)
-
-
-if __name__ == "__main__":
-    main()

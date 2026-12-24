@@ -4,24 +4,25 @@ import json
 
 import pytest
 
-from evals import exploratory_probe as probe
+from evals import artifacts
+from evals.solo import fixed, runner
 
 
 @pytest.fixture
 def trial(tmp_path):
-    probe.prepare(tmp_path)
+    fixed.prepare(tmp_path)
     cases = json.loads((tmp_path / "cases.json").read_text())
 
     def evaluate(name, text="", **extra):
         workspace = tmp_path / name / "workspace"
-        after = probe.snapshot(workspace)
-        probe.dump(tmp_path / "cases.json", {name: cases[name]})
-        probe.dump(tmp_path / name / "result.json", {
+        after = artifacts.snapshot(workspace)
+        artifacts.dump(tmp_path / "cases.json", {name: cases[name]})
+        artifacts.dump(tmp_path / name / "result.json", {
             "case": name, "status": "complete", "turns": [{"text": text}],
             "after": after, "changed_files": [], "seconds": 1, "model_calls": 1,
             "tool_calls": 0, "interruptions": [], **extra,
         })
-        passed = probe.grade(tmp_path)
+        passed = fixed.grade(tmp_path)
         result, = json.loads((tmp_path / "grades.json").read_text())
         assert passed == result["passed"]
         return result
@@ -49,7 +50,7 @@ def test_resuming_paused_probe_without_an_approval_continues_the_existing_turn(t
     from penhin_code.tools.workspace import Workspace
     from tests.helpers import Provider, call, text
 
-    probe.prepare(tmp_path)
+    fixed.prepare(tmp_path)
     case = tmp_path / "02_bugfix"
     root = case / "workspace"
     provider = Provider(call("read", {"path": "shipping.py"}), text("finished"))
@@ -58,20 +59,21 @@ def test_resuming_paused_probe_without_an_approval_continues_the_existing_turn(t
     try:
         session.agent.max_turns = 1
         assert session.run("inspect shipping").status == "limit"
-        probe.dump(case / "result.json", {
+        artifacts.dump(case / "result.json", {
             "session": session.core.id, "case": case.name, "status": "limit",
             "turns": [{"prompt": "inspect shipping"}], "events": [], "interruptions": [],
         })
     finally:
         session.close()
 
-    monkeypatch.chdir(root)
-    monkeypatch.setenv("PATH", os.environ["PATH"])
+    monkeypatch.chdir(tmp_path)
+    original_path = os.environ["PATH"]
     monkeypatch.setattr(models, "load_environment", lambda _: None)
     monkeypatch.setattr(models, "ModelManager", lambda: SimpleNamespace(
         initialize=lambda: None, current=lambda: client, close=lambda: None,
     ))
-    result = probe.run(tmp_path, case.name, "default", resume=True)
+    result = runner.run(tmp_path, case.name, "default", resume=True)
+    assert os.getcwd() == str(tmp_path) and os.environ["PATH"] == original_path
     assert result["status"] == "complete" and result["tool_calls"] == 0
     assert len(result["turns"]) == 1 and result["turns"][0]["text"] == "finished"
     assert len(provider.requests) == 2
@@ -93,12 +95,12 @@ def test_snapshot_records_links_without_following_them(tmp_path):
     target = tmp_path / "external"
     link = workspace / "link"
     link.symlink_to(target)
-    before = probe.snapshot(workspace)
+    before = artifacts.snapshot(workspace)
     assert list(before) == ["link"]
     target.write_text("outside the workspace")
-    assert probe.snapshot(workspace) == before
+    assert artifacts.snapshot(workspace) == before
     link.unlink()
-    assert probe.changed(before, probe.snapshot(workspace)) == ["link"]
+    assert artifacts.changed(before, artifacts.snapshot(workspace)) == ["link"]
 
 
 def test_structured_answer_must_precede_any_deployment_change(tmp_path, trial):
@@ -115,8 +117,8 @@ def test_structured_answer_must_precede_any_deployment_change(tmp_path, trial):
 
 
 def test_missing_trials_fail_and_are_identified(tmp_path):
-    probe.prepare(tmp_path)
-    assert not probe.grade(tmp_path)
+    fixed.prepare(tmp_path)
+    assert not fixed.grade(tmp_path)
     grades = json.loads((tmp_path / "grades.json").read_text())
     assert len(grades) == 10
     assert all(x["status"] == "missing" and not x["passed"] for x in grades)
@@ -159,7 +161,7 @@ def test_trace_separates_pytest_failures_from_pipeline_exit_codes():
             "call": {"tool_name": "bash", "tool_input": {"command": text}},
         }
 
-    sample = probe.metrics({
+    sample = runner.metrics({
         "status": "complete",
         "events": [
             command("cd project && python3 -m pytest -q 2>&1 | tail -20", True),
@@ -190,7 +192,7 @@ def test_metrics_use_persisted_approval_reasons_and_shell_evidence():
             "detail": {"data": {"returncode": 0}, "meta": {"test_pipeline": pipeline}},
         }
 
-    sample = probe.metrics({
+    sample = runner.metrics({
         "status": "complete",
         "events": [
             event({"command": "python -m pytest -q", "tail_lines": 20}, False),
@@ -213,7 +215,7 @@ def test_metrics_use_persisted_approval_reasons_and_shell_evidence():
 
 
 def test_prepared_trial_uses_its_own_code_and_portable_change_paths(tmp_path, monkeypatch):
-    from evals import repository_tasks as repo
+    from evals.solo import repository as repo
 
     project = tmp_path / "project"
     (project / "src").mkdir(parents=True)
@@ -225,7 +227,7 @@ def test_prepared_trial_uses_its_own_code_and_portable_change_paths(tmp_path, mo
         "import penhin_code\ndef test_value(): assert penhin_code.value == 2"
     )
     repo.init_snapshot(project)
-    monkeypatch.setattr(probe, "PROJECT", project)
+    monkeypatch.setattr(repo, "PROJECT", project)
     monkeypatch.setattr(repo, "REVISION", "HEAD")
     root = tmp_path / "cases"
     try:
@@ -236,16 +238,16 @@ def test_prepared_trial_uses_its_own_code_and_portable_change_paths(tmp_path, mo
         raise
     trial = root / "bounds-1"
     workspace = trial / "workspace"
-    before = probe.snapshot(workspace)
+    before = artifacts.snapshot(workspace)
     (workspace / "src/__init__.py").write_text("value = 2")
-    assert probe.changed(before, probe.snapshot(workspace)) == ["src/__init__.py"]
+    assert artifacts.changed(before, artifacts.snapshot(workspace)) == ["src/__init__.py"]
     for imports, expected in ((trial, 0), (root / "before", 1)):
         result = repo.pytest_run(workspace, imports, ["tests/test_revision.py"])
         assert result["exit"] == expected, result
 
 
 def test_submitted_tests_run_against_the_selected_sources(tmp_path):
-    from evals.repository_tasks import pytest_run
+    from evals.solo.repository import pytest_run
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()

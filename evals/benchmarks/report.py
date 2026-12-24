@@ -21,24 +21,20 @@ def measure(count):
                 group.mkdir()
             (group / f"file-{index % 100:02}.txt").write_bytes(b"x" * 1024)
         subprocess.run(["git", "add", "-f", "."], cwd=root, check=True)
-        workspace = Workspace(root)
-        try:
-            with using_workspace(workspace):
-                report = CodingReport(root, "benchmark")
-                report.start()
-                assert len(report.state["baseline"]) == count
-                report.finish("waiting")
-                samples = []
-                for _ in range(5):
-                    start = perf_counter()
-                    summary = report.finish("waiting")
-                    samples.append(round(1000 * (perf_counter() - start), 1))
-                    assert not summary["changes"]
-                return {"files": count, "milliseconds": samples, "median": median(samples)}
-        finally:
-            workspace.close()
+        with using_workspace(Workspace(root)):
+            report = CodingReport(root, "benchmark")
+            report.start()
+            assert len(report.state["baseline"]) == count
+            report.finish("waiting")
+            samples = []
+            for _ in range(5):
+                start = perf_counter()
+                summary = report.finish("waiting")
+                samples.append(round(1000 * (perf_counter() - start), 1))
+                assert not summary["changes"]
+            return {"files": count, "milliseconds": samples, "median": median(samples)}
 
 
-if __name__ == "__main__":
+def run():
     for size in (1000, 10000):
         print(json.dumps(measure(size)), flush=True)

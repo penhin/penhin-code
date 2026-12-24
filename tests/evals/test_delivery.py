@@ -7,7 +7,7 @@ import pytest
 from penhin import ModelClient
 from penhin_code.config import set_credential_backend
 
-from evals import coordinator_delivery as suite
+from evals.coordinator import delivery as suite
 from tests.helpers import Provider, call, text
 
 

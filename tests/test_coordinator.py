@@ -27,26 +27,6 @@ def delivered(summary, identifier="submit"):
     return submission(summary, identifier), text(summary)
 
 
-@pytest.fixture
-def open_project(tmp_path):
-    from penhin_code.config import set_credential_backend
-    set_credential_backend("file")
-    opened = []
-
-    def create(*, root=tmp_path, provider=None, **options):
-        model = ModelClient(provider, "offline", provider_id="openai") if provider else None
-        project = Coordinator(root, **options)
-        session = Session(project.open(), model, project=project, workspace=Workspace(root))
-        opened.append(session)
-        return session
-
-    yield create
-    for session in opened:
-        session.close()
-        if session.model:
-            session.model.close()
-
-
 def test_mode_switch_returns_to_each_conversation_and_remembers_workspace(open_project, tmp_path):
     router = CommandRouter()
     session = open_project()
@@ -1319,8 +1299,6 @@ def test_explicit_project_topics_focus_the_index_without_removing_discovery(open
 
 
 def test_only_matching_memory_and_file_repeats_are_shortened_in_the_model_view(open_project, tmp_path):
-    from evals.coordinator_tasks import collect_reads, new_turn
-
     state = tmp_path / "config"
     state.write_text("payload-12345" * 100)
     model = Provider(call("recall_project", {"topic": "Delivery"}, "first"),
@@ -1341,14 +1319,6 @@ def test_only_matching_memory_and_file_repeats_are_shortened_in_the_model_view(o
     session.run("Check Delivery again")
     view = str(model.requests[-1].messages)
     assert "updated" in view and "Release on Mondays" in view and "Fridays" not in view
-    turn = new_turn("Check Delivery")
-    collect_reads(turn, session.core.id, session.messages, tmp_path)
-    records = turn["recall_details"]
-    assert len(records) == 3 and all(r["id"] == session.core.id and r["tokens"] for r in records)
-    assert records[0]["version"] == records[1]["version"] != records[2]["version"]
-    first, second, updated = turn["reads"]
-    assert first["version"] == second["version"] != updated["version"]
-    assert first["tokens"] > updated["tokens"] > 0
 
 
 def test_delegated_memory_is_selected_by_topic_and_refreshed_without_a_second_lookup(open_project, monkeypatch):

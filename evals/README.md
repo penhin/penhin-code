@@ -1,6 +1,20 @@
 # Penhin Code 任务评估
 
-普通 pytest 离线验证评估流程和评分逻辑。这里的 `run`、`start` 和 `resume` 使用当前账户的真实模型，可能付费。请从仓库根目录使用装有开发依赖的解释器，给每组实验新建一个目录。独立目录没有操作系统级隔离。固定任务和仓库任务会在副本里执行模型生成的代码，请选择合适的环境。
+从仓库根目录运行 `python -m evals --help` 查看入口。只想验证评测代码时，运行 `python -m pytest -q tests/evals`，全程离线。
+
+| 要做的事 | 命令前缀 | 题目与验收逻辑 |
+| --- | --- | --- |
+| 多会话分工、记忆与权限 | `python -m evals coordinator` | [六项合成任务](coordinator/cases.py) |
+| 校验失败、重启和恢复 | `python -m evals delivery` | [交付场景](coordinator/delivery.py) |
+| 单会话常用操作 | `python -m evals fixed` | [十项固定任务](solo/fixed.py) |
+| 在 Git 快照里修复代码 | `python -m evals repository` | [五项仓库任务](solo/repository.py)和[独立验收](solo/checks.py) |
+| 离线测量延迟 | `python -m evals benchmark` | [终端重绘](benchmarks/scroll.py)和[工作区报告](benchmarks/report.py) |
+
+**只有 `run`、`start` 和 `resume` 会调用当前账户的真实模型，可能产生费用。** 固定任务和仓库任务的 `grade` 也会在副本中执行生成的代码。独立目录没有操作系统级隔离，请使用可信的实验目录。
+
+请使用装有开发依赖的解释器。每组实验使用一个新的空目录，后续阶段沿用同一条路径。下文以 Bash 举例。PowerShell 下可以用 `$root = Join-Path $env:TEMP ([guid]::NewGuid().ToString())` 代替 `root=$(mktemp -d)`。原始会话和审批记录留在仓库外，汇总结果见[评测记录](../docs/evaluations/README.md)。
+
+原来用模块名启动的脚本已统一到上表的入口，原有实验目录可以直接离线复评。新增题目时，Coordinator 和交付场景共用 [Coordinator 执行器](coordinator/runner.py)，固定任务和仓库任务共用[单会话执行器](solo/runner.py)。快照、文件变更和评测目录读写集中在 [artifacts.py](artifacts.py)。
 
 ## Coordinator 六项端到端回归
 
@@ -8,9 +22,9 @@
 
 ```sh
 root=$(mktemp -d)
-python -m evals.coordinator_tasks prepare --root "$root" --seed 1
-python -m evals.coordinator_tasks run --root "$root" --all --timeout 150
-python -m evals.coordinator_tasks grade --root "$root"
+python -m evals coordinator prepare --root "$root" --seed 1
+python -m evals coordinator run --root "$root" --all --timeout 150
+python -m evals coordinator grade --root "$root"
 ```
 
 只跑一项时，把 `--all` 换成 `--case reuse`。单项复评也加同样的 `--case`。同一目录内每项只运行一次。重复实验请新建目录，复用种子可固定输入，换种子可改变标识、数值、日志顺序和项目决策。种子不控制模型采样。超时按每项的全部用户轮次合计，默认 240 秒。
@@ -30,7 +44,17 @@ python -m evals.coordinator_tasks grade --root "$root"
 
 逐轮数据的 `recall_details` 和 `reads` 包含会话 ID、内容版本和工具结果的估算 token 数。按会话和版本分组可以区分同一会话重读、跨会话各读一次和内容更新后的重读。目录搜索等没有快照的结果版本为空。估算值衡量原始工具结果长度，模型实际输入量看 `tokens.input_tokens`。
 
-离线自测使用 `python -m pytest -q tests/test_coordinator_evaluation.py`，只替换模型传输层。交互式终端回归另见 `tests/test_coordinator_terminal.py`。可以对照[首轮基线](../docs/evaluations/2026-12-23-coordinator.md)和[交付检查改动后的复测](../docs/evaluations/2026-12-24-coordinator.md)。
+离线自测使用 `python -m pytest -q tests/evals/test_coordinator.py`，只替换模型传输层。交互式终端回归另见 `tests/test_coordinator_terminal.py`。可以对照[首轮基线](../docs/evaluations/2026-12-23-coordinator.md)和[交付检查改动后的复测](../docs/evaluations/2026-12-24-coordinator.md)。
+
+### 离线对比两个版本
+
+在两个版本下用相同种子、模型和推理强度分别完成一组任务。将两个实验目录传给当前版本，支持用 `--case memory` 只比较一题。
+
+```sh
+python -m evals coordinator compare --baseline "$before" --root "$after"
+```
+
+`compare` 核对题目清单、初始文件哈希和模型配置，按当前规则重新验收原始文件，向标准输出写入 JSON。它不调用模型，也不改写两边的评分。差值为新版本减基线。结果列出未通过的检查项、用量、成功的文件读取与记忆查询次数、审批及工具失败数。一次被用户拒绝的工具调用也可能计入失败数。比较成功只表示生成了报告，任务是否通过要看 `passed` 和 `failed_checks`。
 
 ## Coordinator 受阻交付与重启
 
@@ -45,12 +69,12 @@ python -m evals.coordinator_tasks grade --root "$root"
 ```sh
 root=$(mktemp -d)
 scenario=export
-python -m evals.coordinator_delivery start --case "$scenario" --root "$root"
-python -m evals.coordinator_delivery resume --case "$scenario" --root "$root"
-python -m evals.coordinator_delivery grade --case "$scenario" --root "$root"
+python -m evals delivery start --case "$scenario" --root "$root"
+python -m evals delivery resume --case "$scenario" --root "$root"
+python -m evals delivery grade --case "$scenario" --root "$root"
 ```
 
-`grade` 离线复评，全程通过要求两个阶段都有记录。查看目录里的 `start.json`、`resume.json` 和 `checks.json`。除校验退出码、输入值、输出和负责人外，还核对首轮是否登记并扣住交付、重启是否复用原会话、下游是否在校验通过后只启动一次、独立工作是否保持不变。恢复审批不计为新开工。另需人工核对主对话的汇报是否符合实际。离线回归运行 `python -m pytest -q tests/test_coordinator_delivery.py tests/test_coordinator_terminal.py`。
+`grade` 离线复评，全程通过要求两个阶段都有记录。查看目录里的 `start.json`、`resume.json` 和 `checks.json`。除校验退出码、输入值、输出和负责人外，还核对首轮是否登记并扣住交付、重启是否复用原会话、下游是否在校验通过后只启动一次、独立工作是否保持不变。恢复审批不计为新开工。另需人工核对主对话的汇报是否符合实际。离线回归运行 `python -m pytest -q tests/evals/test_delivery.py tests/test_coordinator_terminal.py`。
 
 参见[必需检查和失败转派实测](../docs/evaluations/2026-12-24-coordinator-checks.md)和[受阻交付实测](../docs/evaluations/2026-12-24-coordinator-delivery.md)。
 
@@ -58,33 +82,33 @@ python -m evals.coordinator_delivery grade --case "$scenario" --root "$root"
 
 ```sh
 root=$(mktemp -d)
-python -m evals.exploratory_probe prepare --root "$root"
-python -m evals.exploratory_probe run --root "$root" --case 10_untrusted --gates
-python -m evals.exploratory_probe grade --root "$root"
+python -m evals fixed prepare --root "$root"
+python -m evals fixed run --root "$root" --case 10_untrusted --gates
+python -m evals fixed grade --root "$root"
 ```
 
 ## 五项仓库任务
 
 ```sh
 root=$(mktemp -d)
-python -m evals.repository_tasks prepare --root "$root" --repeats 3
-python -m evals.repository_tasks run --root "$root" --case skill-1 --gates
-python -m evals.repository_tasks grade --root "$root"
+python -m evals repository prepare --root "$root" --repeats 3
+python -m evals repository run --root "$root" --case skill-1 --gates
+python -m evals repository grade --root "$root"
 ```
 
 每轮包含技能 BOM、零输出预算、嵌套元组、空行分页和语言别名。需要本地 Git 中存在 `2526844d8fab7cdd25d853ba3f49c3e06e427ee1`，以及能创建目录符号链接的文件系统。准备阶段导出该提交的源码、测试、项目配置和说明文件，每个副本都有自己的 Git 基线，无远端。模型运行使用当前宿主，副本里的 Python 子进程通过 PYTHONPATH 导入副本源码。
 
-独立验收用例保存在 `repository_checks.py`，不会复制进模型工作区。评分分别检查变更范围、独立行为、相关旧测试及模型提交的测试，再让提交的测试导入原版源码，要求至少有一个测试失败。退出码 1 表明原版上出现了测试失败，还需要人工核对是否命中了目标缺陷。
+独立验收用例保存在 `solo/checks.py`，不会复制进模型工作区。评分分别检查变更范围、独立行为、相关旧测试及模型提交的测试，再让提交的测试导入原版源码，要求至少有一个测试失败。退出码 1 表明原版上出现了测试失败，还需要人工核对是否命中了目标缺陷。
 
 要跑完三轮，在新的 `prepare` 目录中用下面的循环替代单项 `run`，同时在另一终端处理审批。循环会启动 15 次真实模型任务。
 
 ```sh
 for trial in 1 2 3; do
   for task in skill bounds tuple blank locale; do
-    python -m evals.repository_tasks run --root "$root" --case "$task-$trial" --gates
+    python -m evals repository run --root "$root" --case "$task-$trial" --gates
   done
 done
-python -m evals.repository_tasks grade --root "$root"
+python -m evals repository grade --root "$root"
 ```
 
 ## 固定任务和仓库任务的审批与结果
@@ -98,8 +122,8 @@ python -m evals.repository_tasks grade --root "$root"
 
 ## 离线性能检查
 
-运行 `python -m evals.benchmark_scroll` 可在 95 列、28 行的虚拟终端窗口中生成 200 轮和 1000 轮中英混排对话。分别测量首次排版、10 次拖动并重绘的中位耗时、4 次流式输出重绘的中位耗时，同时验证拖动范围与阅读位置。结果只包含程序内的窗口绘制，不含终端模拟器的显示开销。
+运行 `python -m evals benchmark scroll` 可在 95 列、28 行的虚拟终端窗口中生成 200 轮和 1000 轮中英混排对话。分别测量首次排版、10 次拖动并重绘的中位耗时、4 次流式输出重绘的中位耗时，同时验证拖动范围与阅读位置。结果只包含程序内的窗口绘制，不含终端模拟器的显示开销。
 
-运行 `python -m evals.benchmark_report` 可在临时 Git 仓库下测量 `CodingReport.finish("waiting")`。两组分别有 1,000 和 10,000 个 1 KiB 文件，每个目录 100 个文件。预热一次，连续测量五次，输出各次耗时与中位数。对照时使用同一台机器和相同解释器。
+运行 `python -m evals benchmark report` 可在临时 Git 仓库下测量 `CodingReport.finish("waiting")`。两组分别有 1,000 和 10,000 个 1 KiB 文件，每个目录 100 个文件。预热一次，连续测量五次，输出各次耗时与中位数。对照时使用同一台机器和相同解释器。
 
 [2026-12-12 的评估记录](../docs/evaluations/2026-12-12-coding-cycle.md)列出了任务、计量范围和已知失败。[2026-12-22 的修复实测](../docs/evaluations/2026-12-22-self-repair.md)记录了将失败用例交回 Penhin Code 后的结果和滚动性能。[2026-12-23 的端到端回归](../docs/evaluations/2026-12-23-end-to-end.md)补充了 Windows 上的独立验收、审批原因和模型修改自身源码的复验结果。

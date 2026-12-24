@@ -6,7 +6,7 @@ import pytest
 from penhin import ModelClient
 from penhin_code.agent.session import WORKER_REPORT_PREFIX
 
-from evals import coordinator_tasks as suite
+from evals.coordinator import tasks as suite
 from tests.helpers import Provider, call, text
 
 
@@ -28,6 +28,33 @@ def trial(tmp_path, monkeypatch):
         return result, suite.grade(tmp_path, case)[0]
 
     return invoke
+
+
+def test_read_evidence_distinguishes_repeated_and_updated_versions(open_project, tmp_path):
+    from evals.coordinator.runner import collect_reads, new_turn
+
+    def lookup(identifier):
+        return call("recall_project", {"topic": "Delivery"}, "memory-" + identifier)
+
+    def read(identifier):
+        return call("read", {"path": "config"}, "read-" + identifier)
+
+    provider = Provider(lookup("a"), read("a"), lookup("b"), read("b"), text(), lookup("c"), read("c"), text())
+    session = open_project(provider=provider)
+    session.switch_mode("coordinator")
+    for content, decision in (("initial" * 100, "Friday"), ("updated", "Monday")):
+        (tmp_path / "config").write_text(content)
+        session.project.state.remember(decision, topic="Delivery")
+        session.run("Check Delivery")
+
+    turn = new_turn("Check Delivery")
+    collect_reads(turn, session.core.id, session.messages, tmp_path)
+    records = turn["recall_details"]
+    assert len(records) == 3 and all(r["id"] == session.core.id and r["tokens"] for r in records)
+    assert records[0]["version"] == records[1]["version"] != records[2]["version"]
+    first, second, updated = turn["reads"]
+    assert first["version"] == second["version"] != updated["version"]
+    assert first["tokens"] > updated["tokens"] > 0
 
 
 def test_quick_question_checks_actual_answer_and_workspace(trial, tmp_path):
@@ -55,6 +82,38 @@ def test_missing_and_incorrect_results_do_not_pass(trial, tmp_path):
     scores = suite.grade(tmp_path)
     assert len(scores) == 6 and all(not item["passed"] for item in scores)
     assert scores[0]["status"] == "invalid"
+
+
+def test_comparison_regrades_matched_trials_without_writing_or_disclosing_transcripts(trial, tmp_path):
+    from shutil import copytree
+    from evals.artifacts import dump
+    from evals.coordinator.compare import compare
+
+    trial("quick", lambda request: text("not the requested build"))
+    candidate = tmp_path / "candidate"
+    copytree(tmp_path / "quick" / "workspace", candidate / "quick" / "workspace")
+    manifest = json.loads((tmp_path / "cases.json").read_text(encoding="utf-8"))
+    dump(candidate / "cases.json", manifest)
+    record = json.loads((tmp_path / "quick/result.json").read_text(encoding="utf-8"))
+    turn = record["turns"][0]
+    turn["tokens"]["input_tokens"] += 50
+    turn["replies"] = [(candidate / "quick/workspace/VERSION").read_text()]
+    turn["reads"] = [{"id": turn["coordinator"], "path": "VERSION"}]
+    dump(candidate / "quick/result.json", record)
+    report = compare(tmp_path, candidate, "quick")
+    assert report["delta"]["passed"] == 1 and report["delta"]["input_tokens"] == 50
+    assert "not the requested build" not in json.dumps(report)
+    assert not (candidate / "quick/grade.json").exists()
+    with pytest.raises(ValueError, match="missing"):
+        compare(tmp_path, candidate)
+    turn["model"] = "another-model"
+    dump(candidate / "quick/result.json", record)
+    with pytest.raises(ValueError, match="model"):
+        compare(tmp_path, candidate, "quick")
+    manifest["seed"] += 1
+    dump(candidate / "cases.json", manifest)
+    with pytest.raises(ValueError, match="manifest"):
+        compare(tmp_path, candidate, "quick")
 
 
 def test_deadline_cancels_the_model_and_keeps_a_failed_record(trial):

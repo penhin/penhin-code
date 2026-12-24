@@ -64,3 +64,28 @@ def make_runner(tmp_path):
     yield create
     for runner in opened:
         runner.close()
+
+
+@pytest.fixture
+def open_project(tmp_path):
+    from penhin import ModelClient
+    from penhin_code.agent.coordinator import Coordinator
+    from penhin_code.agent.session import Session
+    from penhin_code.config import set_credential_backend
+    from penhin_code.tools.workspace import Workspace
+
+    set_credential_backend("file")
+    opened = []
+
+    def create(*, root=tmp_path, provider=None, **options):
+        model = ModelClient(provider, "offline", provider_id="openai") if provider else None
+        project = Coordinator(root, **options)
+        session = Session(project.open(), model, project=project, workspace=Workspace(root))
+        opened.append(session)
+        return session
+
+    yield create
+    for session in opened:
+        session.close()
+        if session.model:
+            session.model.close()

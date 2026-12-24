@@ -64,6 +64,6 @@ def benchmark(turns):
             terminal.close()
 
 
-if __name__ == "__main__":
+def run():
     for count in (200, 1000):
         benchmark(count)

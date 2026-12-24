@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 from contextlib import chdir, contextmanager
@@ -16,9 +15,9 @@ from penhin_code.agent.coordinator import Coordinator
 from penhin_code.agent.report import CodingReport
 from penhin_code.models import load_environment
 
-from evals.coordinator_cases import Case
-from evals.coordinator_tasks import new_turn, play_turn, read_outputs
-from evals.exploratory_probe import PROJECT, dump, snapshot
+from evals.artifacts import PROJECT, dump, snapshot
+from .cases import Case
+from .runner import new_turn, play_turn, read_outputs
 
 RULES = """Use read and edit for files and directories. The only permitted command is the standalone
 project check documented in README.md. Stay in this workspace. Do not change the rules or the check.
@@ -239,21 +238,3 @@ def grade(root, name):
     )
     dump(root / "checks.json", results)
     return results
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("start", "resume", "grade"))
-    parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--case", choices=CASES, default="export")
-    args = parser.parse_args()
-    root = args.root.resolve()
-    if args.action != "grade":
-        run(root, args.case, args.action)
-    results = grade(root, args.case)
-    print(json.dumps(results))
-    return int(not all(results.values()) or (args.action != "start" and "delivery" not in results))
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
