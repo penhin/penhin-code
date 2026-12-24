@@ -161,21 +161,35 @@ class CodingReport:
     def _edit_target(self, path: str) -> str:
         return os.path.normcase(os.path.normpath(self.root / path))
 
+    @staticmethod
+    def _edit_paths(arguments) -> set[str]:
+        items = [arguments]
+        if isinstance(arguments, dict):
+            for key in ("creates", "edits"):
+                if isinstance(arguments.get(key), list):
+                    items.extend(arguments[key])
+        return {
+            item["path"]
+            for item in items if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"]
+        }
+
+    def within_assignment(self, arguments, allowed: tuple[str, ...]) -> bool:
+        targets = {self._edit_target(path) for path in allowed}
+        try:
+            return all(
+                os.path.normcase((self.root / path).resolve()) == self._edit_target(path) in targets
+                for path in self._edit_paths(arguments)
+            )
+        except (OSError, ValueError, RuntimeError):
+            return False
+
     def record_edit(self, arguments, *, failed: bool) -> None:
         """Only a successful edit of the same targets resolves a failed write."""
         with self.lock:
             if not self.state:
                 return
             self.state.pop("submission", None)
-            items = [arguments]
-            if isinstance(arguments, dict):
-                for key in ("creates", "edits"):
-                    if isinstance(arguments.get(key), list):
-                        items.extend(arguments[key])
-            paths = {
-                self._edit_target(item["path"])
-                for item in items if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"]
-            }
+            paths = {self._edit_target(path) for path in self._edit_paths(arguments)}
             outcomes = self.state.setdefault("edit_outcomes", {})
             if not failed:
                 self.state.pop("checked_files", None)
@@ -196,6 +210,24 @@ class CodingReport:
     def required_check_passed(self, command: str) -> bool:
         with self.lock:
             return self.state.get("required_check") == command and "checked_files" in self.state
+
+    def failed_required_check(self) -> bool:
+        with self.lock:
+            command = self.state.get("required_check")
+            since = self.state.get("check_since", 0)
+            return bool(command) and any(
+                run["command"] == command and run["returncode"] not in (None, 0)
+                for run in self.state.get("commands", [])[since:]
+            )
+
+    def revise_rejected_input(self):
+        """A clarification resumes this turn. Retain command history but require a fresh edit and check."""
+        with self.lock:
+            self.state["check_since"] = len(self.state["commands"])
+            self.state.pop("checked_files", None)
+            self.state.pop("submission", None)
+            self.state.pop("edit_outcomes", None)
+            self._save()
 
     def finish(self, status):
         with self.lock:
@@ -255,5 +287,5 @@ class CodingReport:
         with self.lock:
             return deepcopy({
                 key: value for key, value in self.state.items()
-                if key not in {"baseline", "required_check", "checked_files", "submission"}
+                if key not in {"baseline", "required_check", "checked_files", "submission", "check_since"}
             })

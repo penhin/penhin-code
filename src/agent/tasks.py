@@ -62,6 +62,12 @@ class PlanTask(WorkItem):
         return command
 
 
+class FileWork(WorkItem):
+    required_edits: list[Annotated[str, Field(min_length=1)]] = Field(
+        min_length=1, description="Exact file paths this owner must write. No other edits are allowed."
+    )
+
+
 def validate_tasks(tasks: list[PlanTask]) -> None:
     graph = {task.title: task.depends_on for task in tasks}
     if len(graph) != len(tasks):
@@ -85,12 +91,19 @@ def validate_tasks(tasks: list[PlanTask]) -> None:
 class Assignment(BaseModel):
     session_id: str
     depends_on: list[str]
+    paused: bool = False
+    revised: bool = False
     required_edits: list[str] = Field(default_factory=list)
+    remaining_edits: list[str] | None = None
     required_check: str | None = None
     report: str | None = None
     evidence: dict[str, int] | None = None
     messages: list[dict[str, str]] = Field(default_factory=list)
     blocker: str | None = None
+
+    @property
+    def outstanding(self) -> list[str]:
+        return self.required_edits if self.remaining_edits is None else self.remaining_edits
 
 
 class TaskPlan(BaseModel):
@@ -98,6 +111,7 @@ class TaskPlan(BaseModel):
 
     tasks: dict[str, Assignment]
     shared_context: str = ""
+    file_delivery: bool = False
 
     @staticmethod
     def path(directory: Path, identifier: str) -> Path:
@@ -140,13 +154,33 @@ class TaskPlan(BaseModel):
     def needs_report(self, title: str) -> bool:
         return any(title in task.depends_on for task in self.tasks.values())
 
+    def pending_context(self) -> dict:
+        """Keep routing information without replaying task inputs or private history."""
+        pending = []
+        completed = []
+        for title, task in self.tasks.items():
+            if task.report is not None:
+                completed.append(title)
+                continue
+            item: dict = {"name": title, "id": task.session_id}
+            if task.paused:
+                item["paused"] = True
+            if parents := self.blocked_by(title):
+                item["blocked_by"] = parents
+            if task.blocker:
+                item["blocker"] = safe_value(task.blocker, max_string_chars=320)
+            if task.required_check:
+                item["required_check"] = safe_value(task.required_check, max_string_chars=200)
+            pending.append(item)
+        return {"pending": pending, "completed": completed}
+
     def handoff(self, title, session_id, summary, evidence, *, submission=None, check_passed=False) -> str | None:
         task = self.tasks[title]
         if task.session_id != session_id or task.report is not None:
             raise ValueError("Assignment is stale or already complete")
         if task.blocker:
             return task.blocker
-        if task.required_edits:
+        if task.outstanding:
             task.blocker = "This session has not performed all required edits. Check the assigned files."
             return task.blocker
         if task.required_check and not check_passed:
@@ -175,6 +209,23 @@ class TeamMember:
     plan_id: str
     title: str
     status: Callable[[str], str]
+    has_followup: Callable[[], bool]
+    delivery_paths: tuple[str, ...] | None = None
+    required_check: str | None = None
+
+    def assignment(self, prompt: str) -> str:
+        """Keep the original output rule together with the later decision when the recipient starts."""
+        if self.delivery_paths and not self.required_check and any(
+            item.get("verified_revision") for item in self.context()["prerequisites"]
+        ):
+            return (
+                "Original delivery assignment before the input changed:\n" + prompt +
+                "\n\nUpdated assignment: the requested input has since changed. Its replacement passed the "
+                "required check. Use the current validated input identified by the verified_revision "
+                "prerequisite, including wherever the original assignment required the previous value. "
+                "Produce the same deliverable now. Keep all other constraints and permissions."
+            )
+        return prompt
 
     def context(self) -> dict:
         plan = TaskPlan.load(self.directory, self.plan_id)
@@ -183,12 +234,14 @@ class TeamMember:
         task = plan.tasks[self.title]
         return {
             "your_task": self.title,
-            **({"required_edits": task.required_edits} if task.required_edits else {}),
+            **({"required_edits": task.outstanding} if task.outstanding else {}),
+            **({"allowed_edits": self.delivery_paths} if self.delivery_paths else {}),
             **({"required_check": task.required_check} if task.required_check else {}),
             "shared_context": plan.shared_context,
             "messages": task.messages,
             "prerequisites": [
                 {"name": name, "report": safe_value(plan.tasks[name].report, max_string_chars=limit),
+                 **({"verified_revision": True} if plan.tasks[name].required_check and plan.tasks[name].revised else {}),
                  "evidence": plan.tasks[name].evidence}
                 for name in parents
             ],

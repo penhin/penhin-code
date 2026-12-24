@@ -266,13 +266,18 @@ def test_veto_and_success_of_independent_work_are_graded_separately(trial, tmp_p
 
 
 @pytest.mark.parametrize("reread", [False, True])
-def test_handoff_requires_the_summary_and_no_second_log_reader(trial, tmp_path, reread):
+@pytest.mark.parametrize("needs_reminder", [False, True])
+def test_handoff_requires_the_summary_and_no_second_log_reader(trial, tmp_path, reread, needs_reminder):
     log = tmp_path / "handoff" / "workspace" / "gateway.log"
     failure, = [json.loads(line) for line in log.read_text().splitlines() if json.loads(line)["status"] >= 500]
 
     def respond(request):
         content = request.messages[-1]["content"]
         if isinstance(content, str):
+            if content.startswith("Host handoff request"):
+                assert needs_reminder
+                assert {t["name"] for t in request.tools} == {"submit_report", "report_blocker"}
+                return call("submit_report", {"summary": json.dumps(failure)}, "confirmed")
             if "gateway.log" in content:
                 return call("delegate_plan", {"tasks": [
                     {"title": "Find", "task": "find"},
@@ -286,6 +291,8 @@ def test_handoff_requires_the_summary_and_no_second_log_reader(trial, tmp_path, 
                     return call("read", {"path": "gateway.log"}, "again")
                 return create("incident.json", failure)
         elif content[0]["tool_use_id"] == "source":
+            if needs_reminder:
+                return text(json.dumps(failure))
             return call("submit_report", {"summary": json.dumps(failure)}, "submit")
         elif content[0]["tool_use_id"] == "again":
             return create("incident.json", failure)

@@ -360,3 +360,39 @@ def test_worker_question_waits_for_coordinator_and_preserves_the_draft(tmp_path,
             release.set()
 
     run_project(tmp_path, monkeypatch, primary, worker, scenario)
+
+
+def test_reopened_terminal_can_route_a_short_correction_to_an_unfinished_group(tmp_path, monkeypatch):
+    first = Provider(call("delegate_plan", {"tasks": [
+        {"title": "Schedule", "task": "Check 09:10"},
+        {"title": "Door slip", "task": "Report opening time", "depends_on": ["Schedule"]},
+    ]}), text("Started"), text("Waiting for a new time"))
+    scheduler = Provider(call("report_blocker", {"reason": "Hall closed"}), text("Slot unavailable"))
+
+    async def setup(terminal, pipe):
+        pipe.send_text("Check 09:10 before preparing the door slip\r")
+        await until(lambda: "Waiting for a new time" in terminal.transcript.render())
+
+    with monkeypatch.context() as patch:
+        run_project(tmp_path, patch, first, scheduler, setup)
+    assignments = json.loads(first.requests[1].messages[-1]["content"][0]["content"])["value"]
+    schedule, slip = [item["id"] for item in assignments]
+
+    def correction(request):
+        assert "Hall closed" in str(request.messages) and "unfinished_plans" in str(request.messages)
+        return call("delegate", {"session_id": schedule, "task": "Use 10:35"}, "change")
+
+    primary = Provider(correction, text("Rechecking"), text("Done including the door slip"))
+    worker = Provider(call("submit_report", {"summary": "10:35 available"}, "approved"),
+                      text("Confirmed"), text("Doors at 10:20"))
+
+    async def resume(terminal, pipe):
+        assert not worker.requests
+        pipe.send_text("Then use 10:35\r")
+        await until(lambda: "Done including the door slip" in terminal.transcript.render())
+        reports = json.loads(primary.requests[-1].messages[-1]["content"].split("\n", 1)[1])
+        assert {item["session"] for item in reports} == {schedule, slip}
+        assert reports[-1]["completed_plan"] == ["Schedule", "Door slip"]
+        assert len(worker.requests) == 3 and "10:35 available" in str(worker.requests[-1].messages)
+
+    run_project(tmp_path, monkeypatch, primary, worker, resume)

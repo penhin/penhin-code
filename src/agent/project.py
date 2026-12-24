@@ -34,6 +34,7 @@ class ProjectSettings(BaseModel):
     solo_id: str | None = None
     worker_model: tuple[str, str, str | None] | None = None
     recent_ids: tuple[str, ...] = ()
+    pending_plans: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     topics: dict[str, str] = Field(default_factory=dict)
 

@@ -24,10 +24,10 @@ from penhin_code.agent.tasks import (
     MAX_SHARED_CHARS,
     MAX_TITLE_CHARS,
     Assignment,
+    FileWork,
     PlanTask,
     TaskPlan,
     TeamMember,
-    WorkItem,
     validate_tasks,
 )
 from penhin_code.models import ModelManager
@@ -37,6 +37,7 @@ from pydantic import Field
 
 MAX_WORKERS = 4
 MAX_RECENT_THREADS = 8
+MAX_CONTEXT_PLANS = 4
 logger = logging.getLogger(__name__)
 
 
@@ -53,6 +54,7 @@ class ThreadInfo:
     report_batch: tuple[ThreadInfo, ...] | None = None
     archived: bool = False
     delivery: Literal["delivered", "incomplete"] | None = None
+    completed_plan: tuple[str, ...] = ()
 
     def brief(self):
         item = {"id": self.id, "name": self.name, "status": self.status, "managed": self.managed}
@@ -87,6 +89,7 @@ class _Work:
     followup: str = ""
     worker: Session | None = None
     stopping: bool = False
+    member: TeamMember | None = None
 
     def stop(self):
         self.stopping = True
@@ -171,31 +174,36 @@ class Coordinator:
 
         @tool
         def delegate(task: str, title: str = "", session_id: str = ""):
-            """Have a coding session implement a change or perform verification. Give the task and a short title. Use session_id for a follow-up. A running session takes it next turn. Never answers a pending decision."""
+            """Use this built-in tool to edit files or verify a change through a coding session. The worker has read and edit even when shell commands are forbidden. Use session_id for a follow-up. A running session takes it next turn. Never answers a pending decision."""
             return self.delegate(task, title=title, session_id=session_id)
 
         @tool
         def delegate_delivery(
-            producer: WorkItem, check: str, delivery: WorkItem,
-            parallel: Annotated[list[WorkItem], Field(max_length=MAX_PLAN_TASKS - 2)] | None = None,
+            producer: FileWork,
+            check: Annotated[str, Field(description="Exact standalone command from the project root, without prose.")],
+            delivery: Annotated[FileWork, Field(description=(
+                "Give the output rule using the validated input. Omit the proposed value, which can change."
+            ))],
+            parallel: Annotated[list[FileWork], Field(
+                max_length=MAX_PLAN_TASKS - 2,
+                description="Independent file changes. Workers verify their own files with read, without commands.",
+            )] | None = None,
             shared_context: Annotated[str, Field(max_length=MAX_SHARED_CHARS)] = "",
         ):
-            """Schedule a file change and a separate delivery after validation, including any independent jobs in parallel. Give exact required_edits for both owners. The producer runs check as one standalone command. The host holds delivery until it passes."""
-            if not producer.required_edits or not delivery.required_edits:
-                raise ValueError("Specify the exact file paths each owner must edit in required_edits")
+            """Schedule a requested file change, delivery on validation and independent file jobs in parallel. Only the producer runs the standalone check. A failed check holds delivery for the user's decision."""
             tasks = [
                 PlanTask(**producer.model_dump(), required_check=check),
                 PlanTask(**delivery.model_dump(), depends_on=[producer.title]),
                 *(PlanTask(**item.model_dump()) for item in parallel or ()),
             ]
-            return self.delegate_plan(tasks, shared_context)
+            return self.delegate_plan(tasks, shared_context, file_delivery=True)
 
         @tool
         def delegate_plan(
             tasks: Annotated[list[PlanTask], Field(min_length=2, max_length=MAX_PLAN_TASKS)],
             shared_context: Annotated[str, Field(max_length=MAX_SHARED_CHARS)] = "",
         ):
-            """Assign related work together. Use delegate_delivery for a file change with a validation-gated delivery. Each consumer must list its producers' titles in depends_on to wait for and receive their results. Put common constraints in shared_context. Use session_id to reuse a relevant idle conversation."""
+            """Dispatch multiple coding sessions with built-in read and edit. Use delegate_delivery for a checked change with a separate file delivery. Each consumer must list its producers' titles in depends_on. Put common constraints in shared_context. Use session_id to reuse a relevant idle conversation."""
             return self.delegate_plan(tasks, shared_context)
 
         @tool
@@ -220,12 +228,17 @@ class Coordinator:
 
         @tool
         def answer_worker(request_id: str, answer: str):
-            """Answer a reported clarification from confirmed context. Never guess, grant permission or make a new user decision."""
-            identifier = (self._questions or {}).get(request_id)
+            """Relay a confirmed answer to a clarification in recent threads or the current reports. Use its exact question id. Never guess, grant permission or make a new user decision."""
+            if self._questions is None:
+                identifier = next((item["id"] for item in self.recent_threads()
+                                   if item.get("question_id") == request_id), None)
+            else:
+                identifier = self._questions.get(request_id)
             if not identifier or not answer.strip():
                 raise ValueError("Only current worker clarifications may be answered")
             self.reply(identifier, request_id, answer)
-            del self._questions[request_id]
+            if self._questions is not None:
+                del self._questions[request_id]
             return {"status": "answered"}
 
         @tool
@@ -240,8 +253,8 @@ class Coordinator:
             self.state.remember(note, topic=topic)
             return {"saved": True}
 
-        return (list_sessions, archive_session, inspect_session, show_session, delegate, delegate_delivery,
-                delegate_plan, stop_session, resume_session, answer_worker, prioritize_session, remember_project,
+        return (delegate, delegate_delivery, delegate_plan, list_sessions, archive_session, inspect_session,
+                show_session, stop_session, resume_session, answer_worker, prioritize_session, remember_project,
                 self.state.recall)
 
     @property
@@ -258,6 +271,8 @@ class Coordinator:
             item = {"session": info.id, "name": info.name, "status": info.status}
             if info.delivery:
                 item["delivery"] = info.delivery
+            if info.completed_plan:
+                item["completed_plan"] = info.completed_plan
             if info.status in {"complete", "failed"}:
                 limit = min(MAX_REPORT_CHARS, MAX_WORKERS * MAX_REPORT_CHARS // len(batch))
                 item["report"] = safe_value(info.summary, max_string_chars=limit)
@@ -313,6 +328,8 @@ class Coordinator:
                 plan = TaskPlan.load(self.store.directory, plan_id)
                 name = plan.title(core.id)
                 blocked_by = plan.blocked_by(name)
+                if blocked_by and state.metadata.get("queued_task") and not plan.tasks[name].paused:
+                    status = "blocked"
                 if status == "complete":
                     if plan.tasks[name].report is None:
                         status = "failed"
@@ -414,6 +431,14 @@ class Coordinator:
             request = session.input_request
             if not request or request.id != request_id:
                 raise ValueError("Input request is stale or belongs to another session")
+            if session.clarification.awaiting and (plan_id := TaskPlan.pending_for(session.core)):
+                with TaskPlan.update(self.store.directory, plan_id) as plan:
+                    if plan.file_delivery and session.report.failed_required_check():
+                        if self.reporting:
+                            raise ValueError("Wait for the user to revise the rejected input")
+                        session.report.revise_rejected_input()
+                    if not self.reporting:
+                        plan.tasks[plan.title(session.core.id)].revised = True
             self._start(session.core, reply=(request_id, answer))
 
     def _pending_plan(self, core):
@@ -423,11 +448,15 @@ class Coordinator:
             or metadata.get("queued_task")
         ):
             raise ValueError("Session is busy, paused or pending user input")
+        pending = TaskPlan.pending_for(core)
         if self.reporting:
             with self.review(core.id) as previous:
                 if previous.report.user_declined():
                     raise ValueError("Wait for new user instructions before continuing a declined assignment")
-        return TaskPlan.pending_for(core)
+                if (pending and previous.report.failed_required_check()
+                        and TaskPlan.load(self.store.directory, pending).file_delivery):
+                    raise ValueError("Wait for the user to revise the rejected input")
+        return pending
 
     def _assign(self, title, task, *, core=None, plan_id=None):
         metadata = {"coordinator_id": self.settings.coordinator_id, "queued_task": task, "task_plan": plan_id,
@@ -438,7 +467,7 @@ class Coordinator:
         name = redact_text(" ".join((title.strip() or task).split()))[:MAX_TITLE_CHARS]
         return CoreSession(self.store, metadata={"workspace": str(self.root), "name": name, **metadata})
 
-    def delegate_plan(self, tasks: list[PlanTask], shared_context: str = "") -> list[dict]:
+    def delegate_plan(self, tasks: list[PlanTask], shared_context: str = "", *, file_delivery=False) -> list[dict]:
         validate_tasks(tasks)
         with self._lock:
             if self.mode != "coordinator":
@@ -457,11 +486,14 @@ class Coordinator:
             identifier = uuid4().hex
             cores = {t.title: self._assign(t.title, t.task, core=reuse.get(t.title), plan_id=identifier)
                      for t in tasks}
-            plan = TaskPlan(shared_context=redact_text(shared_context), tasks={
+            plan = TaskPlan(shared_context=redact_text(shared_context), file_delivery=file_delivery, tasks={
                 t.title: Assignment(session_id=cores[t.title].id, depends_on=t.depends_on,
                                     required_edits=t.required_edits, required_check=t.required_check) for t in tasks
             })
             plan.save(self.store.directory, identifier)
+            if any(t.depends_on for t in tasks):
+                with self.state.edit() as settings:
+                    settings.pending_plans += (identifier,)
             return [self._start(core, plan=plan) for core in cores.values()]
 
     def delegate(self, task: str, *, title: str = "", session_id: str = "") -> dict:
@@ -503,11 +535,22 @@ class Coordinator:
             self._start(session.core)
 
     def stop(self, reference: str):
-        identifier = self._load(reference).id
+        core = self._load(reference)
+        identifier = core.id
         with self._lock:
             work = self._active.get(identifier)
             if not work:
-                raise ValueError("This session is not running")
+                info = self._describe(core, core.state)
+                if info.status != "blocked":
+                    raise ValueError("This session is not running")
+                # A restored dependency may still be waiting on disk, outside the live queue.
+                with TaskPlan.update(self.store.directory, core.state.metadata["task_plan"]) as plan:
+                    plan.tasks[info.name].paused = True
+                self._publish(replace(info, status="paused"))
+                return
+            if work.plan_id and identifier in self._queued:
+                with TaskPlan.update(self.store.directory, work.plan_id) as plan:
+                    plan.tasks[work.name].paused = True
             work.stop()
             if identifier not in self._queued:
                 return
@@ -532,7 +575,32 @@ class Coordinator:
     def recent_threads(self):
         """Bound the routing context without scanning saved transcripts on each request."""
         with self._lock:
-            return list(reversed(self._recent.values()))
+            items = [dict(item) for item in reversed(self._recent.values())]
+        if not self.reporting:
+            for item in items:
+                if item["status"] != "waiting":
+                    continue
+                # A user can answer a saved clarification in the main conversation. Never expose
+                # a tool approval, plan decision or interrupted execution as an answerable question.
+                try:
+                    with self.review(item["id"]) as worker:
+                        if worker.clarification.awaiting == "question" and (request := worker.input_request):
+                            item["question_id"] = request.id
+                except (KeyError, ValueError, OSError):
+                    logger.warning("Could not restore a pending clarification")
+        return items
+
+    def pending_plans(self):
+        plans = []
+        for identifier in reversed(self.settings.pending_plans[-MAX_CONTEXT_PLANS:]):
+            try:
+                plan = TaskPlan.load(self.store.directory, identifier)
+            except (OSError, ValueError):
+                logger.warning("Could not restore an unfinished project plan")
+                continue
+            if (context := plan.pending_context())["pending"]:
+                plans.append(context)
+        return plans
 
     def _restore_recent(self):
         # Only the order is cached. A stopped process cannot leave a thread
@@ -607,11 +675,22 @@ class Coordinator:
                 work.name = plan.title(core.id)
                 if plan.tasks[work.name].report is not None:
                     raise ValueError("This assignment has already delivered its result")
-                if state.metadata.get("queued_task") and plan.tasks[work.name].blocker:
+                task = plan.tasks[work.name]
+                work.member = TeamMember(
+                    self.store.directory, plan_id, work.name, lambda ref: self.thread(ref).status,
+                    has_followup=lambda: bool(work.followup),
+                    delivery_paths=tuple(task.required_edits) if plan.file_delivery else None,
+                    required_check=task.required_check,
+                )
+                if state.metadata.get("queued_task") and (task.blocker or task.paused):
                     # Only a new assignment can address a reported blocker. An
                     # approval or a resumed model request is still the same turn.
                     with TaskPlan.update(self.store.directory, plan_id) as plan:
-                        plan.tasks[work.name].blocker = None
+                        task = plan.tasks[work.name]
+                        if task.blocker and not self.reporting:
+                            task.revised = True
+                        task.blocker = None
+                        task.paused = False
                 work.blocked_by = plan.blocked_by(work.name)
             self._active[core.id] = work
             self._queued.append(core.id)
@@ -646,7 +725,13 @@ class Coordinator:
             with TaskPlan.update(self.store.directory, work.plan_id) as plan:
                 task = plan.tasks[work.name]
                 # A follow-up can finish outstanding work without repeating prior edits.
-                task.required_edits = report.outstanding_edits(task.required_edits)
+                if plan.file_delivery and report.failed_required_check():
+                    # The replacement input needs its own edit and a new passing check.
+                    task.remaining_edits = None
+                    if not task.blocker:
+                        task.blocker = "The required check rejected the proposed input. Wait for the user's decision."
+                else:
+                    task.remaining_edits = report.outstanding_edits(task.outstanding)
                 if declined:
                     task.blocker = "User declined the operation."
                 elif not task.blocker and report.has_failed_edit():
@@ -670,12 +755,38 @@ class Coordinator:
                 return None
         if declined:
             return replace(info, status="failed", summary="User declined the operation. " + info.summary)
-        for key in self._queued:
-            dependent = self._active[key]
-            if dependent.plan_id == work.plan_id and work.name in dependent.blocked_by:
-                dependent.blocked_by = plan.blocked_by(dependent.name)
-                self._publish(dependent.queued_info())
+        if work.plan_id and not self._closed:
+            self._release_dependents(work, plan)
+            if all(task.report is not None for task in plan.tasks.values()):
+                with self.state.edit() as settings:
+                    settings.pending_plans = tuple(key for key in settings.pending_plans if key != work.plan_id)
+                info = replace(info, completed_plan=tuple(plan.tasks))
         return info
+
+    def _release_dependents(self, work, plan):
+        """Only a newly accepted handoff can wake a saved, never-started assignment."""
+        for title, task in plan.tasks.items():
+            if work.name not in task.depends_on or task.paused or task.report is not None:
+                continue
+            remaining = plan.blocked_by(title)
+            if dependent := self._active.get(task.session_id):
+                if dependent.plan_id == work.plan_id and work.name in dependent.blocked_by:
+                    dependent.blocked_by = remaining
+                    self._publish(dependent.queued_info())
+                continue
+            try:
+                core = self._load(task.session_id)
+            except (OSError, KeyError, ValueError):
+                # A missing saved recipient cannot invalidate another owner's committed report.
+                logger.warning("Could not restore dependent session %s", task.session_id)
+                continue
+            metadata = core.state.metadata
+            if metadata.get("task_plan") != work.plan_id or not metadata.get("queued_task"):
+                continue
+            if remaining:
+                self._publish(ThreadInfo(core.id, title, "blocked", blocked_by=remaining))
+            elif core.inspect().can_accept_query:
+                self._start(core, plan=plan)
 
     def _execute(self, work):
         core = work.core
@@ -698,9 +809,7 @@ class Coordinator:
                 core, runtime=manager, permission_mode=self.permission_mode,
                 workspace=Workspace(self.root), on_event=observe,
                 project_state=self.state,
-                member=TeamMember(
-                    self.store.directory, work.plan_id, work.name, lambda ref: self.thread(ref).status,
-                ) if work.plan_id else None,
+                member=work.member,
             )
         except BaseException:
             manager.close()

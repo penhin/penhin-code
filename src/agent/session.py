@@ -171,8 +171,9 @@ class SessionStatus:
 TOOL_MODULES = (files, shell)
 CODING_TOOLS = tuple(item for module in TOOL_MODULES for item in module.TOOLS) + (ask_user,)
 COORDINATOR_READ = replace(files.read, description=(
-    "Use for direct questions and permitted checks of delivered results. "
-    "Leave input inspection to the assigned workers. " + files.read.description
+    "Use for direct questions, project instructions and permitted checks of delivered results. "
+    "Never open another worker's restricted inputs, even to verify its report. "
+    "For file changes use delegate or delegate_plan. " + files.read.description
 ))
 MEMORY_GUIDANCE = (
     "Project memory lists pinned conventions and topic names. Recall only a topic that answers "
@@ -222,6 +223,7 @@ class Session:
         self._busy = Event()
         self._control_depth = 0
         self._streamed = False
+        self._read_for_assignment = False
         self.cancellation = CancellationToken()
         self._report_id = None
         self._sync_report()
@@ -309,7 +311,9 @@ class Session:
 
     def _host_tools(self):
         if self.mode == "coordinator":
-            return (COORDINATOR_READ, ask_user, *self.project.tools)
+            return (*self.project.tools, COORDINATOR_READ, ask_user)
+        if self.member and self.member.delivery_paths and not self.member.required_check:
+            return (*files.TOOLS, ask_user, *self._member_tools)
         return (*CODING_TOOLS, *self._member_tools)
 
     def tool_instructions(self) -> str:
@@ -337,6 +341,8 @@ class Session:
                 "A zero shell exit can mask earlier failures. Check test_pipelines for tests needing a direct run. "
                 "Inspect conflicting evidence and report blockers. "
                 "Never approve on behalf of the user. "
+                "If the user answers a question in recent threads, relay it with answer_worker using the "
+                "question_id. Leave all other waits alone. "
                 "When a report contains a question, use answer_worker only if the answer follows from "
                 "the user's instructions, project conventions or verified facts. Otherwise leave it unanswered. "
                 "The terminal will ask the user directly. Do not ask twice or repeat the question. "
@@ -347,7 +353,9 @@ class Session:
                 "when the user asks to continue work or revisit a deferred decision. "
                 "Keep session IDs, tool names and scheduling details internal. The terminal presents approvals inline."
             )
-        instructions = [module.USAGE_INSTRUCTIONS for module in TOOL_MODULES]
+        instructions = [files.USAGE_INSTRUCTIONS]
+        if any(item.name == "bash" for item in self.agent.tools):
+            instructions.append(shell.USAGE_INSTRUCTIONS)
         if self._project_state:
             instructions.append(MEMORY_GUIDANCE)
         if self.member:
@@ -358,12 +366,27 @@ class Session:
                 "send_message only for findings a peer needs early. Report findings, file references, "
                 "verification and blockers concisely. "
                 "Use read for inspection (including directories) and edit for file changes. "
-                "After editing, use required_check verbatim as the entire bash command. "
-                "Bash already starts at the project root and returns value.data.returncode. "
-                "Adding a directory change or printing the exit code invalidates verification. "
                 "If you cannot deliver the required result, call report_blocker before finishing so dependent "
                 "tasks stay on hold."
             )
+            if self.member.required_check:
+                instructions.append(
+                    "After editing, use required_check verbatim as the entire bash command. "
+                    "Bash already starts at the project root and returns value.data.returncode. "
+                    "Adding a directory change or printing the exit code invalidates verification."
+                )
+            elif self.member.delivery_paths:
+                instructions.append(
+                    "The producer alone owns the project check. Your assignment covers only the listed files. "
+                    "Verify your own output with read. Any request to run the project check is already assigned "
+                    "to the producer. Report your result independently of that check."
+                )
+            if self.member.delivery_paths and self.member.required_check:
+                instructions.append(
+                    "Apply the requested file change and run its check even if you expect rejection. "
+                    "If the required check fails, preserve the requested value. Report the failure with "
+                    "report_blocker and end the turn. Only the user can select a replacement."
+                )
             if any(item.name == "submit_report" for item in self._member_tools):
                 instructions.append(
                     "Other tasks depend on you. After all work and required checks succeed, call submit_report "
@@ -835,6 +858,13 @@ class Session:
     def _permission(self, item, arguments, _context):
         if item in self._member_tools and not self.planning.active:
             return Permission()
+        if self.member and self.member.delivery_paths:
+            if item.name == "edit" and not self.report.within_assignment(arguments, self.member.delivery_paths):
+                return Permission("deny", "Edit only paths in allowed_edits. The entire change was rejected.")
+            if item.name in {"bash", "edit"} and self.report.failed_required_check():
+                return Permission("deny", "The check failed. Call report_blocker and wait for the user's decision.")
+            if item.name == "bash" and arguments.get("command") != self.member.required_check:
+                return Permission("deny", "Only the exact required_check is available here. Use read for inspection.")
         if self.mode == "coordinator":
             if item not in self.agent.tools:
                 return Permission("deny", "Delegate implementation to a coding session")
@@ -842,6 +872,8 @@ class Session:
                 "remember_project", "archive_session", "stop_session", "resume_session",
             }:
                 return Permission("deny", "Worker reports cannot change memory, archive, pause or resume sessions")
+            if item.name == "answer_worker" and self.core.state.metadata.get("worker_report") and not self.project.reporting:
+                return Permission("deny", "Only answer clarifications from the current reports")
             if self.project.checking_questions and item.name not in {
                 "answer_worker", "read", "list_sessions", "inspect_session", "recall_project",
             }:
@@ -948,7 +980,13 @@ class Session:
                 self._notify("tool_started", call=call)
             else:
                 result = event.data["result"]
-                if self._project_state and call.tool_name == "edit":
+                if self.member and call.tool_name == "read" and not result.error:
+                    self._read_for_assignment = True
+                # A refused out-of-scope batch stays in failures. It cannot satisfy or add assigned edits.
+                if self._project_state and call.tool_name == "edit" and not (
+                    self.member and self.member.delivery_paths
+                    and not self.report.within_assignment(call.tool_input, self.member.delivery_paths)
+                ):
                     self.report.record_edit(call.tool_input, failed=result.error is not None)
                 self._notify(
                     "tool_finished", call=call, ok=result.error is None,
@@ -963,6 +1001,22 @@ class Session:
         if self._report_id != report_id:
             self.report = CodingReport(self.workspace.root, *report_id)
             self._report_id = report_id
+
+    def _needs_submission(self):
+        if not self.member or self.member.has_followup() or self.report.submission:
+            return False
+        if not any(t.name == "submit_report" for t in self._member_tools):
+            return False
+        if self.report.user_declined() or self.report.has_failed_edit():
+            return False
+        if self.member.required_check:
+            if not self.report.required_check_passed(self.member.required_check):
+                return False
+        elif not self._read_for_assignment and not self.report.evidence_counts()["edited_files"]:
+            return False
+        plan = TaskPlan.load(self.member.directory, self.member.plan_id)
+        task = plan.tasks[self.member.title]
+        return not task.blocker and not self.report.outstanding_edits(task.outstanding)
 
     def _drive(self, operation, *, query=None):
         metadata = self.core.state.metadata
@@ -980,7 +1034,7 @@ class Session:
         if query is not None and self.can_start_task:
             report_id = uuid4().hex
             report = CodingReport(self.workspace.root, self.core.id, report_id)
-            report.start(required_check=self.member.context().get("required_check") if self.member else None)
+            report.start(required_check=self.member.required_check if self.member else None)
             # Consume a queued assignment only as its own turn starts. Tasks
             # still waiting for a worker stay resumable across terminal exits.
             if queued:
@@ -998,6 +1052,19 @@ class Session:
             self._report_id = (self.core.id, report_id)
         try:
             result = self._loop.run(operation())
+            if result.status == "complete" and self._needs_submission():
+                # Ask once on the same report. This step cannot redo work or grant permissions.
+                tools = self.agent.tools
+                self.agent.tools = tuple(t for t in tools if t.name in {"submit_report", "report_blocker"})
+                try:
+                    result = self._loop.run(self.agent.run(
+                        self.core,
+                        "Host handoff request. Delivery is still on hold. Call submit_report with the verified "
+                        "result only if the full assignment is complete, otherwise call report_blocker.",
+                        cancellation=self.cancellation,
+                    ))
+                finally:
+                    self.agent.tools = tools
         except BaseException:
             self.report.finish(self.core.inspect().status)
             raise
@@ -1028,6 +1095,8 @@ class Session:
         if self.input_request:
             return RunResult("waiting", waiting=self.core.inspect().waiting)
         self._prepare()
+        if query and self.member:
+            query = self.member.assignment(query)
         return await self._advance(query)
 
     def _prepare(self):

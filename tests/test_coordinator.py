@@ -626,8 +626,7 @@ def test_teammate_message_reaches_only_its_recipient_and_cannot_settle_an_approv
     ))
     project = open_project(provider=primary, notify=finished.put).project
     check = next(task for task in project.sessions() if task.name == "Check")
-    assert check.status == "paused"
-    project.resume(check.id)
+    assert check.status == "blocked"
     assert project.thread(check.id).blocked_by == ("Writer",)
     project.reply(writer.id, approval.id, "permission.allow_once")
     assert {finished.get(timeout=5).summary, finished.get(timeout=5).summary} == {"Written", "Reviewed"}
@@ -1541,3 +1540,314 @@ def test_invalid_delivery_starts_nothing(open_project, invalid):
     session.run("Update then publish")
     assert primary.requests[-1].messages[-1]["content"][0]["is_error"]
     assert session.project.sessions() == before
+
+
+@pytest.mark.parametrize("pause", [None, "before", "after"])
+def test_only_waiting_dependents_follow_their_owner_across_restart(open_project, monkeypatch, pause):
+    done = Queue()
+    worker = Provider(
+        call("report_blocker", {"reason": "Slot unavailable"}), text("Waiting for another slot"),
+        *delivered("10:35 approved"), text("Doors at 10:20"),
+    )
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_plan", {"tasks": [
+        {"title": "Schedule", "task": "Book 09:10"},
+        {"title": "Doors", "task": "Print a slip 15 minutes earlier", "depends_on": ["Schedule"]},
+    ]}), text("Started"))
+    setup = open_project(provider=primary, notify=done.put)
+    setup.switch_mode("coordinator")
+    setup.run("Prepare the rehearsal")
+    failed = done.get(timeout=5)
+    doors = next(t for t in setup.project.sessions() if t.name == "Doors")
+    if pause == "before":
+        setup.project.stop(doors.id)
+        assert done.get(timeout=5).status == "paused"
+    setup.close()
+
+    restored = open_project(provider=Provider(), notify=done.put)
+    project = restored.project
+    assert project.thread(doors.id).status == ("paused" if pause == "before" else "blocked")
+    assert not project.active_count and len(worker.requests) == 2 and done.empty()
+    if pause == "after":
+        project.stop(doors.id)
+        assert done.get(timeout=5).status == "paused"
+    project.delegate("Use 10:35", session_id=failed.id)
+    assert done.get(timeout=5).id == failed.id
+    if pause:
+        assert project.thread(doors.id).status == "paused" and project.conversation(doors.id) == []
+        project.resume(doors.id)
+    final = done.get(timeout=5)
+    assert (final.id, final.delivery, final.summary) == (doors.id, "delivered", "Doors at 10:20")
+    assert sum(r.messages[-1]["content"] == "Print a slip 15 minutes earlier" for r in worker.requests) == 1
+    restored.close()
+    again = open_project(provider=Provider(), notify=done.put)
+    assert again.project.thread(doors.id).delivery == "delivered" and done.empty()
+
+
+def test_short_correction_finds_an_older_plan_without_reopening_other_work(open_project, monkeypatch):
+    from penhin_code.agent.tasks import PlanTask
+
+    done = Queue()
+    monkeypatch.setattr("penhin_code.agent.coordinator.MAX_RECENT_THREADS", 2)
+
+    def respond(request):
+        prompt = request.messages[-1]["content"]
+        if isinstance(prompt, str) and prompt.startswith("Investigate"):
+            return call("report_blocker", {"reason": "Missing decision on " + prompt.split()[-1]})
+        if prompt == "Use the old cookie policy":
+            return submission("Cookie fixed")
+        if prompt == "Write login report":
+            assert "Cookie fixed" in str(request.messages)
+            return text("Filed")
+        return text("Unrelated details stay private")
+
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(Provider(respond, text("Acknowledged")), model, provider_id=provider)
+    ))
+    setup = open_project(provider=Provider(), notify=done.put)
+    setup.switch_mode("coordinator")
+    groups = {}
+    for area in ("login", "inventory", "billing"):
+        groups[area] = setup.project.delegate_plan([
+            PlanTask(title=area, task="Investigate " + area),
+            PlanTask(title="Report", task=f"Write {area} report", depends_on=[area]),
+        ])
+        assert done.get(timeout=5).delivery == "incomplete"
+    setup.project.delegate("Inspect the favicon")
+    assert done.get(timeout=5).status == "complete"
+    setup.close()
+
+    def route(request):
+        data = str(request.messages)
+        assert "Missing decision on login" in data and groups["login"][0]["id"] in data
+        assert "Unrelated details stay private" not in data
+        return call("delegate", {"session_id": groups["login"][0]["id"], "task": "Use the old cookie policy"})
+
+    restored = open_project(provider=Provider(route, text("Continuing login")), notify=done.put)
+    restored.run("Continue the previous login fix with the old cookie policy")
+    results = [done.get(timeout=5), done.get(timeout=5)]
+    assert {info.id for info in results} == {item["id"] for item in groups["login"]}
+    for area in ("inventory", "billing"):
+        producer, delivery = groups[area]
+        assert restored.project.thread(producer["id"]).delivery == "incomplete"
+        assert restored.project.thread(delivery["id"]).status == "blocked"
+        assert not restored.project.conversation(delivery["id"])
+
+
+def test_file_delivery_only_offers_the_agreed_check_and_keeps_tool_approval(open_project, monkeypatch):
+    done = Queue()
+    command = "echo verified"
+    worker = Provider(
+        call("edit", {"creates": [{"path": "source", "content": "ready"}]}, "write"),
+        call("bash", {"command": command + "; echo ok"}, "masked"),
+        call("bash", {"command": command}, "verify"),
+        text("It passed"),
+        submission("Verified source"), text("Done"),
+        call("edit", {"creates": [{"path": "manifest", "content": "early"},
+                                  {"path": "unassigned", "content": "wrong"}]}, "mixed"),
+        call("edit", {"creates": [{"path": "manifest", "content": "sent"}]}, "send"),
+        text("Sent"),
+    )
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_delivery", {
+        "producer": {"title": "Change", "task": "Change it", "required_edits": ["source"]},
+        "delivery": {"title": "Ship", "task": "Write manifest", "required_edits": ["manifest"]},
+        "check": command,
+    }), text("Started"))
+    session = open_project(provider=primary, notify=done.put)
+    session.switch_mode("coordinator")
+    session.run("Make the change and then ship after checking")
+    project = session.project
+
+    def approve(title):
+        info = done.get(timeout=5)
+        assert (info.name, info.status) == (title, "waiting"), info
+        project.reply(info.id, info.request_id, "permission.allow_once")
+
+    approve("Change")
+    waiting = done.get(timeout=5)
+    with project.review(waiting.id) as owner:
+        assert owner.snapshot()["waiting"]["payload"]["arguments"]["command"] == command
+    project.reply(waiting.id, waiting.request_id, "permission.allow_once")
+    delivered = done.get(timeout=5)
+    assert delivered.delivery == "delivered" and delivered.evidence["commands"] == 1
+    assert {tool["name"] for tool in worker.requests[4].tools} == {"submit_report", "report_blocker"}
+    approve("Ship")
+    sent = done.get(timeout=5)
+    assert (sent.summary, sent.delivery) == ("Sent", "delivered")
+    assert sent.evidence["tool_failures"] == 1
+    assert (project.root / "manifest").read_text() == "sent" and not (project.root / "unassigned").exists()
+    assert "bash" not in {tool["name"] for tool in worker.requests[-1].tools}
+    assert "producer alone owns" in worker.requests[-1].system
+    assert "use required_check verbatim" not in worker.requests[-1].system
+
+
+def test_failed_delivery_check_cannot_substitute_a_different_value(open_project, monkeypatch, tmp_path):
+    done = Queue()
+    worker = Provider(
+        call("edit", {"creates": [{"path": "source", "content": "420"}]}, "write"),
+        call("bash", {"command": "exit 7"}, "validate"),
+        call("edit", {"path": "source", "old": "420", "new": "320"}, "substitute"),
+        call("bash", {"command": "exit 7"}, "retry"),
+        *delivered("I chose a different value"),
+    )
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_delivery", {
+        "producer": {"title": "Change", "task": "Use 420", "required_edits": ["source"]},
+        "delivery": {"title": "Ship", "task": "Write manifest", "required_edits": ["manifest"]},
+        "check": "exit 7",
+    }), text("Started"))
+    session = open_project(provider=primary, notify=done.put)
+    session.switch_mode("coordinator")
+    session.run("Use 420. Validate before shipping.")
+    project = session.project
+    for _ in range(2):
+        info = done.get(timeout=5)
+        project.reply(info.id, info.request_id, "permission.allow_once")
+    failed = done.get(timeout=5)
+    assert failed.delivery == "incomplete" and failed.evidence["commands"] == 1
+    assert (tmp_path / "source").read_text() == "420"
+    with project.worker_reports([failed]):
+        with pytest.raises(ValueError, match="user"):
+            project.delegate("Use 320 instead", session_id=failed.id)
+    assert next(t.status for t in project.sessions() if t.name == "Ship") == "blocked"
+
+
+def test_restored_join_updates_remaining_owners_before_starting_once(open_project, monkeypatch):
+    from penhin_code.agent.tasks import PlanTask
+
+    done = Queue()
+
+    def respond(request):
+        prompt = request.messages[-1]["content"]
+        if prompt in ("Check A", "Check B"):
+            return call("report_blocker", {"reason": "Needs input"})
+        if prompt in ("Fix A", "Fix B"):
+            return submission(prompt + " complete")
+        if prompt == "Combine":
+            assert all(f"Fix {key} complete" in str(request.messages) for key in ("A", "B"))
+            return text("Combined")
+        return text()
+
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(Provider(respond, text()), model, provider_id=provider)
+    ))
+    session = open_project(provider=Provider(), notify=done.put)
+    session.switch_mode("coordinator")
+    first, second, join = session.project.delegate_plan([
+        PlanTask(title="A", task="Check A"), PlanTask(title="B", task="Check B"),
+        PlanTask(title="Join", task="Combine", depends_on=["A", "B"]),
+    ])
+    for _ in range(2):
+        assert done.get(timeout=5).delivery == "incomplete"
+    session.close()
+    restored = open_project(provider=Provider(), notify=done.put)
+    project = restored.project
+    project.delegate("Fix A", session_id=first["id"])
+    assert done.get(timeout=5).id == first["id"]
+    status = next(t for t in project.recent_threads() if t["id"] == join["id"])
+    assert status["blocked_by"] == ("B",) and not project.conversation(join["id"])
+    project.delegate("Fix B", session_id=second["id"])
+    assert {done.get(timeout=5).id, done.get(timeout=5).id} == {second["id"], join["id"]}
+    assert not project.settings.pending_plans and done.empty()
+
+
+@pytest.mark.parametrize("clarification", [True, False], ids=["question", "approval"])
+def test_new_user_turn_may_answer_a_restored_question_but_never_an_approval(
+    open_project, monkeypatch, tmp_path, clarification,
+):
+    done = Queue()
+    pending = (call("ask_user", {"questions": [{"question": "Which batch?", "options": ["320", "180"]}]})
+               if clarification else call("edit", {"creates": [{"path": "file", "content": "no"}]}))
+    worker = Provider(pending, *delivered("Accepted 280"), text("Delivered"))
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_plan", {"tasks": [
+        {"title": "Batch", "task": "Choose batch"},
+        {"title": "Manifest", "task": "Create manifest", "depends_on": ["Batch"]},
+    ]}), text("Started"))
+    setup = open_project(provider=primary, notify=done.put)
+    setup.switch_mode("coordinator")
+    setup.run("Set a batch and write its manifest")
+    wait = done.get(timeout=5)
+    assert wait.status == "waiting"
+    setup.close()
+
+    def answer(request):
+        assert (wait.request_id in str(request.messages)) == clarification
+        assert "Which batch?" not in str(request.messages)
+        return call("answer_worker", {"request_id": wait.request_id,
+                                      "answer": "280" if clarification else "permission.allow_once"}, "reply")
+
+    primary = Provider(answer, text("Acknowledged"))
+    reopened = open_project(provider=primary, notify=done.put)
+    reopened.run("那就改成 280 吧。")
+    if clarification:
+        assert {done.get(timeout=5).delivery, done.get(timeout=5).delivery} == {"delivered"}
+        assert "280" in str(worker.requests[1].messages[-1])
+        assert not reopened.project.settings.pending_plans
+    else:
+        assert primary.requests[-1].messages[-1]["content"][0]["is_error"]
+        assert reopened.project.input_request(wait.id).id == wait.request_id
+        assert not (tmp_path / "file").exists() and done.empty()
+
+
+def test_decision_after_a_failed_check_reopens_only_the_requested_revision(open_project, monkeypatch, tmp_path):
+    done = Queue()
+    (tmp_path / "verify.py").write_text(
+        "from pathlib import Path\nraise SystemExit(int(Path('time').read_text() != '10:35'))"
+    )
+    command = "python verify.py"
+    worker = Provider(
+        call("edit", {"creates": [{"path": "time", "content": "09:10"}]}, "write"),
+        call("bash", {"command": command}, "first"),
+        call("ask_user", {"questions": [{"question": "Slot unavailable. New time?"}]}, "slot"),
+        call("edit", {"path": "time", "old": "09:10", "new": "10:35"}, "correct"),
+        call("bash", {"command": command}, "check"),
+        *delivered("10:35 validated"),
+        call("edit", {"creates": [{"path": "doors", "content": "10:20"}]}, "ship"),
+        text("Done"),
+    )
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_delivery", {
+        "producer": {"title": "Schedule", "task": "Use 09:10", "required_edits": ["time"]},
+        "check": command,
+        "delivery": {"title": "Doors", "task": "Prepare slip", "required_edits": ["doors"]},
+    }), text("Started"))
+    session = open_project(provider=primary, notify=done.put)
+    session.switch_mode("coordinator")
+    session.run("Schedule and prepare slip")
+
+    def approve(project, name):
+        info = done.get(timeout=5)
+        assert (info.status, info.name) == ("waiting", name)
+        assert project.input_request(info.id).kind == "tool_approval"
+        project.reply(info.id, info.request_id, "permission.allow_once")
+
+    approve(session.project, "Schedule")
+    approve(session.project, "Schedule")
+    waiting = done.get(timeout=5)
+    assert session.project.input_request(waiting.id).kind == "text"
+    session.close()
+    primary = Provider(call("answer_worker", {"request_id": waiting.request_id, "answer": "10:35"}, "answer"),
+                       text("Revising"))
+    reopened = open_project(provider=primary, notify=done.put)
+    reopened.run("Use 10:35")
+    approve(reopened.project, "Schedule")
+    approve(reopened.project, "Schedule")
+    first, second = done.get(timeout=5), done.get(timeout=5)
+    owner, shipment = sorted((first, second), key=lambda item: item.id != waiting.id)
+    assert owner.delivery == "delivered" and owner.evidence["commands"] == 2
+    assert owner.evidence["nonzero_exits"] == 1 and shipment.name == "Doors"
+    reopened.project.reply(shipment.id, shipment.request_id, "permission.allow_once")
+    assert done.get(timeout=5).delivery == "delivered"
+    assert (tmp_path / "doors").read_text() == "10:20"
