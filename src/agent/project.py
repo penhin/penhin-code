@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from filelock import FileLock
 from penhin import redact_text, tool
 from penhin_code.atomic_io import atomic_write_text
+from penhin_code.tools.workspace import target_path
 from pydantic import BaseModel, Field
 
 MAX_PINNED_CHARS = 8000
@@ -37,14 +40,20 @@ class ProjectSettings(BaseModel):
     pending_plans: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     topics: dict[str, str] = Field(default_factory=dict)
+    private_inputs: dict[str, str] = Field(default_factory=dict)
 
 
 class ProjectState:
     """Readers see an atomic snapshot, including edits made in a different terminal."""
 
     def __init__(self, root: Path, directory: Path):
+        self.root = root.resolve()
         key = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:20]
         self.path = directory / f".project-{key}.json"
+        # One reentrant lock also protects nested settings reads during an assignment.
+        self._lock = FileLock(self.path.with_suffix(".lock"), timeout=5)
+        # Suggestions belong to this terminal only. They never enter the model's memory index.
+        self.suggestions: dict[str, tuple[str, str, str | None]] = {}
 
         @tool
         def recall_project(topic: str = ""):
@@ -60,17 +69,19 @@ class ProjectState:
 
     @property
     def settings(self) -> ProjectSettings:
-        return ProjectSettings.model_validate_json(self.path.read_bytes()) if self.path.exists() else ProjectSettings()
+        # On Windows even opening the old name during an atomic replace can fail.
+        with self._lock.acquire(poll_interval=0.005):
+            return ProjectSettings.model_validate_json(self.path.read_bytes()) if self.path.exists() else ProjectSettings()
 
     @contextmanager
     def edit(self):
         # Other terminals and background tasks can update disjoint settings.
-        with FileLock(self.path.with_suffix(".lock"), timeout=5):
+        with self._lock.acquire(poll_interval=0.005):
             previous = self.settings
             updated = previous.model_copy(deep=True)
             yield updated
             if updated != previous:
-                atomic_write_text(self.path, updated.model_dump_json(indent=2), mode=0o600)
+                atomic_write_text(self.path, updated.model_dump_json(indent=2), mode=0o600, shared_state=True)
 
     def memory_index(self) -> dict:
         settings = self.settings
@@ -78,22 +89,73 @@ class ProjectState:
             return {}
         return {"pinned": settings.notes, "topics": list(settings.topics)}
 
-    def remember(self, note: str, *, topic: str = ""):
+    def input_name(self, path: str) -> str:
+        file = target_path(self.root, path)
+        if file.name.lower() in {"agents.md", "skill.md"}:
+            raise ValueError("Project instructions cannot be a private task input")
+        return os.path.normcase(str(file.relative_to(self.root)))
+
+    def restrict(self, path: str, *, release=False):
+        name = self.input_name(path)
+        with self.edit() as settings:
+            if release:
+                settings.private_inputs.pop(name, None)
+            else:
+                settings.private_inputs.setdefault(name, "")
+
+    @staticmethod
+    def _entry(note: str, topic: str):
         note = redact_text(note.strip())
         if not note:
             raise ValueError("Provide a project note")
+        title = redact_text(" ".join(topic.split()))
+        if topic and (not title or len(note) > MAX_DECISION_CHARS):
+            raise ValueError(f"Give a topic and a decision of at most {MAX_DECISION_CHARS} characters")
+        if len(note) > MAX_PINNED_CHARS or len(title) > MAX_TOPIC_INDEX_CHARS:
+            raise ValueError("Project note is too long")
+        return title, note
+
+    def suggest(self, note: str, topic: str):
+        title, note = self._entry(note, topic)
+        settings = self.settings
+        previous = settings.topics.get(title)
+        if previous == note or (not title and note in settings.notes):
+            return {"already_saved": True}
+        pending = (title, note, previous)
+        key = next((k for k, v in self.suggestions.items() if v == pending), None)
+        if not key:
+            if len(self.suggestions) >= 8:
+                raise ValueError("Too many pending suggestions. Continue the task without saving.")
+            key = uuid4().hex[:12]
+            self.suggestions[key] = pending
+        return {"saved": False, "pending": key, "message": "Only the user can accept via /memory. Continue work."}
+
+    def decide(self, key: str, *, accept: bool):
+        if key not in self.suggestions:
+            raise ValueError("Unknown memory suggestion. Review /memory.")
+        title, note, previous = self.suggestions[key]
+        if accept:
+            with self.edit() as settings:
+                if title and settings.topics.get(title) != previous:
+                    raise ValueError("Topic changed. Review /memory before replacing it.")
+                self._save(settings, title, note)
+        del self.suggestions[key]
+
+    def remember(self, note: str, *, topic: str = ""):
+        title, note = self._entry(note, topic)
         with self.edit() as settings:
-            if topic:
-                title = redact_text(" ".join(topic.split()))
-                if not title or len(note) > MAX_DECISION_CHARS:
-                    raise ValueError(f"Give a topic and a decision of at most {MAX_DECISION_CHARS} characters")
-                settings.topics[title] = note
-                if len("\n".join(settings.topics)) > MAX_TOPIC_INDEX_CHARS:
-                    raise ValueError("Project topic index is full. Review /memory and remove unused topics.")
-            elif note not in settings.notes:
-                settings.notes = (*settings.notes, note)
-                if len("\n".join(settings.notes)) > MAX_PINNED_CHARS:
-                    raise ValueError("Pinned project notes are full. Use /memory --set TOPIC = NOTE for details.")
+            self._save(settings, title, note)
+
+    @staticmethod
+    def _save(settings, title, note):
+        if title:
+            settings.topics[title] = note
+            if len("\n".join(settings.topics)) > MAX_TOPIC_INDEX_CHARS:
+                raise ValueError("Project topic index is full. Review /memory and remove unused topics.")
+        elif note not in settings.notes:
+            settings.notes = (*settings.notes, note)
+            if len("\n".join(settings.notes)) > MAX_PINNED_CHARS:
+                raise ValueError("Pinned project notes are full. Use /memory --set TOPIC = NOTE for details.")
 
     def forget(self, topic: str):
         with self.edit() as settings:
@@ -105,3 +167,4 @@ class ProjectState:
         with self.edit() as settings:
             settings.notes = ()
             settings.topics = {}
+        self.suggestions.clear()

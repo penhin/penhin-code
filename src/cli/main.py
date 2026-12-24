@@ -41,6 +41,8 @@ class TerminalAgentAdapter:
         if kind == 'session_changed':
             if ui.active_terminal is not None:
                 ui.active_terminal.invalidate_draft()
+        elif kind == "memory_suggested":
+            ui.print_info(tr("Memory suggestion pending. Review with /memory.", "有待确认的项目记忆建议，输入 /memory 查看。"))
         elif kind == 'assistant_started':
             self._stream = ui.start_assistant_message()
         elif kind == 'text_delta':

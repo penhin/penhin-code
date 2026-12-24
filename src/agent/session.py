@@ -878,7 +878,7 @@ class Session:
                 "answer_worker", "read", "list_sessions", "inspect_session", "recall_project",
             }:
                 return Permission("deny", "Only resolve known answers. The terminal presents unresolved questions.")
-            if item in self.project.tools and item.name != "remember_project" and not self.planning.active:
+            if item in self.project.tools and not self.planning.active:
                 return Permission()
         return self.approval.permission(
             item, arguments,
@@ -974,6 +974,10 @@ class Session:
             self._streamed = False
         elif event.kind in {"tool_start", "tool_end"}:
             if self.mode == "coordinator" and any(t.name == event.data["name"] for t in self.project.tools):
+                if event.kind == "tool_end" and event.data["name"] == "remember_project":
+                    result = event.data["result"]
+                    if not result.error and isinstance(result.value, dict) and result.value.get("pending"):
+                        self._notify("memory_suggested")
                 return  # Background task cards already show progress without private routing IDs.
             call = self._call(event.call_id, event.data["name"])
             if event.kind == "tool_start":

@@ -104,7 +104,7 @@ class ApprovalFlow:
             or self.is_approved(tool, arguments)
         ):
             return Permission()
-        reason = tool.name if tool.name in {"edit", "remember_project"} else "plugin"
+        reason = "edit" if tool.name == "edit" else "plugin"
         if tool.name == "bash":
             reason = "bash.default"
             if mode == "auto-review":

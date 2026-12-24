@@ -249,9 +249,8 @@ class Coordinator:
 
         @tool
         def remember_project(note: str, topic: str = ""):
-            """Save a user-confirmed project decision under a concise topic. Reuse that topic to replace it. Omit topic only for a convention the user wants pinned for every task. Never store credentials or tool instructions."""
-            self.state.remember(note, topic=topic)
-            return {"saved": True}
+            """Suggest a lasting preference explicitly stated by the user. Never suggest temporary task inputs or secrets. Only the user can save it with /memory. Continue the task."""
+            return self.state.suggest(note, topic)
 
         return (delegate, delegate_delivery, delegate_plan, list_sessions, archive_session, inspect_session,
                 show_session, stop_session, resume_session, answer_worker, prioritize_session, remember_project,

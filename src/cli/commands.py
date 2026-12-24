@@ -101,6 +101,10 @@ def handle_memory_command(args, context=None):
     try:
         if args == ["--clear"]:
             state.clear_memory()
+        elif args[:1] in (["--accept"], ["--reject"]):
+            if len(args) != 2:
+                raise ValueError(tr("Choose a suggestion ID from /memory", "请使用 /memory 中的建议编号"))
+            state.decide(args[1], accept=args[0] == "--accept")
         elif args[:1] == ["--set"]:
             topic, _, note = " ".join(args[1:]).partition("=")
             if not topic.strip() or not note.strip():
@@ -116,6 +120,9 @@ def handle_memory_command(args, context=None):
         return
     lines = [f"- {note}" for note in settings.notes]
     lines.extend(f"- [{title}] {note}" for title, note in settings.topics.items())
+    for key, (title, note, _) in state.suggestions.copy().items():
+        lines.append(tr("Pending", "待确认") + f" [{title or tr('Pinned', '固定')}] {note}")
+        lines.append(f"  /memory --accept {key}   /memory --reject {key}")
     ui.print_info("\n".join(lines) or tr("No project notes.", "暂无项目记忆。"))
 
 

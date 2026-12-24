@@ -1188,6 +1188,46 @@ def test_project_decisions_are_indexed_and_loaded_on_demand_by_workers(open_proj
     assert "recall_project" not in {tool["name"] for tool in primary.requests[-1].tools}
 
 
+def test_parallel_terminals_always_see_a_complete_project_decision(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from penhin_code.agent.project import ProjectState
+
+    writer = ProjectState(tmp_path, tmp_path)
+    writer.remember("0", topic="Delivery")
+    start = Barrier(3)
+
+    def observe():
+        reader = ProjectState(tmp_path, tmp_path)
+        start.wait(5)
+        return [int(reader.settings.topics["Delivery"]) for _ in range(80)]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        observations = [pool.submit(observe) for _ in range(2)]
+        start.wait(5)
+        for version in range(1, 41):
+            writer.remember(str(version), topic="Delivery")
+        for outcome in observations:
+            values = outcome.result()
+            assert values == sorted(values) and 0 <= values[0] <= values[-1] <= 40
+    assert writer.settings.topics["Delivery"] == "40"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows readers can temporarily prevent replacement")
+def test_project_update_survives_a_concurrent_windows_reader(open_project):
+    from threading import Timer
+
+    state = open_project().project.state
+    state.remember("Base preference")
+    with state.path.open("rb") as reader:
+        release = Timer(0.06, reader.close)
+        release.start()
+        try:
+            state.remember("Keep the owner", topic="Delivery")
+        finally:
+            release.join()
+    assert state.settings.topics == {"Delivery": "Keep the owner"}
+
+
 def test_topic_edits_are_scoped_redacted_and_merge_with_other_terminal_changes(
     open_project, monkeypatch, tmp_path,
 ):
@@ -1220,28 +1260,33 @@ def test_topic_edits_are_scoped_redacted_and_merge_with_other_terminal_changes(
     assert "Always check" not in shown[-1]
 
 
-def test_coordinator_can_propose_a_durable_preference_and_update_only_after_approval(
-    open_project, monkeypatch,
+@pytest.mark.parametrize("mode", ["default", "auto-review", "full-access"])
+def test_coordinator_suggestions_are_nonblocking_and_only_a_user_can_save_them(
+    open_project, monkeypatch, mode,
 ):
     shown = []
     monkeypatch.setattr(ui, "print_info", shown.append)
     primary = Provider(
         call("remember_project", {"topic": "Delivery", "note": "Review before release"}, "propose"),
-        text("Saved"),
+        text("Proposed"),
         call("remember_project", {"topic": "Delivery", "note": "Ship directly"}, "replace"),
         text("Kept the earlier choice"),
     )
     session = open_project(provider=primary)
     session.switch_mode("coordinator")
+    session.set_permission_mode(mode, persist=False)
     router = CommandRouter()
-    session.run("From now on, review every release first")
-    request = session.input_request
-    assert request.kind == "tool_approval" and "Delivery" in request.message
+    assert session.run("From now on, review every release first").status == "complete"
+    assert not session.project_memory
     router.dispatch("/memory", session)
-    assert "Review before release" not in shown[-1]
-    session.resume(request.id, "permission.allow_once")
-    session.run("Change the release convention")
-    session.resume(session.input_request.id, "permission.reject")
+    assert "Review before release" in shown[-1]
+    proposal = shown[-1].split("/memory --accept ")[1].split()[0]
+    router.dispatch("/memory --accept " + proposal, session)
+    assert session.project.settings.topics == {"Delivery": "Review before release"}
+    assert session.run("Ship directly just this once").status == "complete"
+    router.dispatch("/memory", session)
+    replacement = shown[-1].split("/memory --reject ")[1].split()[0]
+    router.dispatch("/memory --reject " + replacement, session)
     router.dispatch("/memory", session)
     assert "Review before release" in shown[-1] and "Ship directly" not in shown[-1]
 
