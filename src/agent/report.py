@@ -222,10 +222,10 @@ class CodingReport:
         with self.lock:
             command = self.state.get("required_check")
             since = self.state.get("check_since", 0)
-            return bool(command) and any(
-                run["command"] == command and run["returncode"] not in (None, 0)
-                for run in self.state.get("commands", [])[since:]
-            )
+            for run in reversed(self.state.get("commands", [])[since:]):
+                if run["command"] == command:
+                    return run["returncode"] not in (None, 0)
+            return False
 
     def revise_rejected_input(self):
         """A clarification resumes this turn. Retain command history but require a fresh edit and check."""

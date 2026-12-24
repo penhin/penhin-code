@@ -315,7 +315,9 @@ class Session:
         private = self._project_state.settings.private_inputs if self._project_state else {}
         if (self.member and self.member.read_only) or self.core.id in private.values():
             return (files.read, ask_user, *self._member_tools)
-        coding = (*files.TOOLS, ask_user) if private or self.member and self.member.delivery_paths else CODING_TOOLS
+        coding = CODING_TOOLS
+        if private or self.member and self.member.allowed_edits:
+            coding = tuple(tool for tool in coding if tool is not shell.bash)
         if self.member and self.member.required_check and not private:
             coding = (*coding, shell.required_check_tool(self.member.required_check))
         return (*coding, *self._member_tools)
@@ -379,13 +381,13 @@ class Session:
                     "After the last edit, call run_required_check() with no arguments. The host runs the "
                     "assigned command and returns value.data.returncode. Do not reconstruct the command."
                 )
-            elif self.member.delivery_paths:
+            elif self.member.file_delivery:
                 instructions.append(
                     "The producer alone owns the project check. Your assignment covers only the listed files. "
                     "Verify your own output with read. Any request to run the project check is already assigned "
                     "to the producer. Report your result independently of that check."
                 )
-            if self.member.delivery_paths and self.member.required_check:
+            if self.member.file_delivery and self.member.required_check:
                 instructions.append(
                     "Apply the requested file change and run its check even if you expect rejection. "
                     "If the required check fails, preserve the requested value. Report the failure with "
@@ -888,10 +890,11 @@ class Session:
                 return Permission("deny", "Private task inputs are active. Use only assigned files and reports.")
         if item in self._member_tools and not self.planning.active:
             return Permission()
-        if self.member and self.member.delivery_paths:
-            if item.name == "edit" and not self.report.within_assignment(arguments, self.member.delivery_paths):
+        if self.member and self.member.allowed_edits:
+            if changes_files and not self.report.within_assignment(arguments, self.member.allowed_edits):
                 return Permission("deny", "Edit only paths in allowed_edits. The entire change was rejected.")
-            if item.name in {"bash", "edit", "run_required_check"} and self.report.failed_required_check():
+            if (self.member.file_delivery and (changes_files or item.name in {"bash", "run_required_check"})
+                    and self.report.failed_required_check()):
                 return Permission("deny", "The check failed. Call report_blocker and wait for the user's decision.")
             if item.name == "bash" and arguments.get("command") != self.member.required_check:
                 return Permission("deny", "Only the exact required_check is available here. Use read for inspection.")
@@ -1028,8 +1031,8 @@ class Session:
                     self._read_for_assignment = True
                 # A refused out-of-scope batch stays in failures. It cannot satisfy or add assigned edits.
                 if self._project_state and call.tool_name == "edit" and not (
-                    self.member and self.member.delivery_paths
-                    and not self.report.within_assignment(call.tool_input, self.member.delivery_paths)
+                    self.member and self.member.allowed_edits
+                    and not self.report.within_assignment(call.tool_input, self.member.allowed_edits)
                 ):
                     self.report.record_edit(call.tool_input, failed=result.error is not None)
                 self._notify(

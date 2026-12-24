@@ -470,10 +470,9 @@ class Coordinator:
             with self.review(core.id) as previous:
                 if previous.report.user_declined():
                     raise ValueError("Wait for new user instructions before continuing a declined assignment")
-                if pending and previous.report.failed_required_check():
-                    plan = TaskPlan.load(self.store.directory, pending)
-                    if plan.file_delivery or plan.tasks[plan.title(core.id)].worktree:
-                        raise ValueError("Wait for the user to revise the rejected input")
+                if (pending and previous.report.failed_required_check()
+                        and TaskPlan.load(self.store.directory, pending).file_delivery):
+                    raise ValueError("Wait for the user to revise the rejected input")
         return pending
 
     def _assign(self, title, task, *, core=None, plan_id=None, memory_topics=None):
@@ -723,7 +722,8 @@ class Coordinator:
                 work.member = TeamMember(
                     self.store.directory, plan_id, work.name, lambda ref: self.thread(ref).status,
                     has_followup=lambda: bool(work.followup),
-                    delivery_paths=tuple(task.required_edits) if plan.file_delivery or task.worktree else None,
+                    allowed_edits=work.required_edits if plan.file_delivery or task.worktree else (),
+                    file_delivery=plan.file_delivery,
                     read_only=task.read_only,
                     required_check=task.required_check,
                 )
@@ -778,7 +778,7 @@ class Coordinator:
             with TaskPlan.update(self.store.directory, work.plan_id) as plan:
                 task = plan.tasks[work.name]
                 # A follow-up can finish outstanding work without repeating prior edits.
-                if (plan.file_delivery or task.worktree) and report.failed_required_check():
+                if plan.file_delivery and report.failed_required_check():
                     # The replacement input needs its own edit and a new passing check.
                     task.remaining_edits = None
                     if not task.blocker:

@@ -247,13 +247,14 @@ class TeamMember:
     title: str
     status: Callable[[str], str]
     has_followup: Callable[[], bool]
-    delivery_paths: tuple[str, ...] | None = None
+    allowed_edits: tuple[str, ...] = ()
+    file_delivery: bool = False
     read_only: bool = False
     required_check: str | None = None
 
     def assignment(self, prompt: str) -> str:
         """Keep the original output rule together with the later decision when the recipient starts."""
-        if self.delivery_paths and not self.required_check and any(
+        if self.file_delivery and not self.required_check and any(
             item.get("verified_revision") for item in self.context()["prerequisites"]
         ):
             return (
@@ -273,7 +274,7 @@ class TeamMember:
         return {
             "your_task": self.title,
             **({"required_edits": task.outstanding} if task.outstanding else {}),
-            **({"allowed_edits": self.delivery_paths} if self.delivery_paths else {}),
+            **({"allowed_edits": self.allowed_edits} if self.allowed_edits else {}),
             **({"required_check": task.required_check} if task.required_check else {}),
             "shared_context": plan.shared_context,
             "messages": task.messages,

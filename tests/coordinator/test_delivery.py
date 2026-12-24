@@ -465,6 +465,66 @@ def test_new_user_turn_may_answer_a_restored_question_but_never_an_approval(
         assert not (tmp_path / "file").exists() and done.empty()
 
 
+def commit_check(root):
+    for args in [["init", "-q"], ["add", "verify.py"],
+                 ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "base"]]:
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("finish", ["unchecked", "verified", "clarify"])
+def test_worktree_owner_can_correct_an_error_but_must_verify_before_handoff(
+    open_project, monkeypatch, tmp_path, finish,
+):
+    done = Queue()
+    (tmp_path / "verify.py").write_text("from calc import add\nassert add(3, 4) == 7\n")
+    commit_check(tmp_path)
+    command = ("python" if os.name == "nt" else "python3") + " -B verify.py"
+    actions = [
+        call("edit", {"creates": [{"path": "calc.py", "content": "def add(a,b): return a-b"}]}, "write"),
+        call("run_required_check", {}, "first"),
+        call("edit", {"path": "verify.py", "old": "7", "new": "-1"}, "outside"),
+        call("edit", {"path": "calc.py", "old": "a-b", "new": "a+b"}, "fix"),
+    ]
+    if finish != "unchecked":
+        actions.append(call("run_required_check", {}, "verify"))
+    if finish == "clarify":
+        actions.append(call("ask_user", {"questions": [{"question": "Which report language?"}]}, "lang"))
+    worker = Provider(*actions, *delivered("Implemented addition"), text("Used addition"))
+    monkeypatch.setattr(ModelClient, "connect", staticmethod(
+        lambda provider, model, **kw: ModelClient(worker, model, provider_id=provider)
+    ))
+    primary = Provider(call("delegate_plan", {"tasks": [
+        {"title": "Add", "task": "Implement addition", "worktree": True,
+         "required_edits": ["calc.py"], "required_check": command},
+        {"title": "Use", "task": "Use addition", "depends_on": ["Add"]},
+    ]}), text("Started"))
+    session = open_project(provider=primary, notify=done.put)
+    session.switch_mode("coordinator")
+    session.run("Implement and use addition")
+    project = session.project
+    consumer = next(t for t in project.sessions() if t.name == "Use")
+    output = tmp_path / "calc.py"
+    for _ in range(3 if finish == "unchecked" else 4):
+        waiting = done.get(timeout=5)
+        assert waiting.name == "Add" and waiting.status == "waiting", waiting
+        assert project.input_request(waiting.id).kind == "tool_approval"
+        assert not output.exists() and project.thread(consumer.id).status == "blocked"
+        project.reply(waiting.id, waiting.request_id, "permission.allow_once")
+    if finish == "clarify":
+        question = done.get(timeout=5)
+        assert project.input_request(question.id).kind == "text"
+        project.reply(question.id, question.request_id, "English")
+    owner = done.get(timeout=5)
+    assert owner.evidence["nonzero_exits"] == 1
+    if finish != "unchecked":
+        assert owner.delivery == "delivered" and owner.evidence["commands"] == 2
+        assert output.read_text() == "def add(a,b): return a+b"
+        assert done.get(timeout=5).id == consumer.id
+    else:
+        assert owner.delivery == "incomplete" and not output.exists()
+        assert project.thread(consumer.id).status == "blocked"
+
+
 @pytest.mark.parametrize("isolated", [False, True])
 def test_decision_after_a_failed_check_reopens_only_the_requested_revision(open_project, monkeypatch, tmp_path, isolated):
     done = Queue()
@@ -473,9 +533,7 @@ def test_decision_after_a_failed_check_reopens_only_the_requested_revision(open_
     )
     command = ("python" if os.name == "nt" else "python3") + " verify.py"
     if isolated:
-        for args in [["init", "-q"], ["add", "verify.py"],
-                     ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "base"]]:
-            subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+        commit_check(tmp_path)
     worker = Provider(
         call("edit", {"creates": [{"path": "time", "content": "09:10"}]}, "write"),
         call("run_required_check", {}, "first"),
@@ -513,6 +571,8 @@ def test_decision_after_a_failed_check_reopens_only_the_requested_revision(open_
     approve(session.project, "Schedule")
     waiting = done.get(timeout=5)
     assert session.project.input_request(waiting.id).kind == "text"
+    with session.project.worker_reports([waiting]), pytest.raises(ValueError, match="user"):
+        session.project.reply(waiting.id, waiting.request_id, "10:35")
     if isolated:
         assert not (tmp_path / "time").exists()
     session.close()
