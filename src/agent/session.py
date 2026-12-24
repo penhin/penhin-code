@@ -9,9 +9,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from threading import Event, RLock
+from threading import Event, Lock, RLock
 from typing import Annotated, Literal, TYPE_CHECKING, TypedDict
 from uuid import uuid4
 
@@ -188,6 +189,67 @@ class _PluginHooks:
         return {}
 
 
+class Steering:
+    """Unsent instructions shared by the editor and one foreground conversation."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._messages: list[str] = []
+
+    def submit(self, text: str) -> None:
+        with self._lock:
+            self._messages.append(text)
+
+    @property
+    def pending(self) -> bool:
+        with self._lock:
+            return bool(self._messages)
+
+    def take(self) -> list[str]:
+        with self._lock:
+            messages, self._messages = self._messages, []
+            return messages
+
+    def restore(self, messages: list[str]) -> None:
+        with self._lock:
+            self._messages[:0] = messages
+
+
+class _SteerableAgent(Agent):
+    # Penhin 0.1.2 has no public pre-turn input hook. Keep both internal calls here
+    # until the core can accept user messages under its existing exclusive lease.
+    steering: Steering | None = None
+
+    async def _model_turn(self, session: CoreSession, token: CancellationToken) -> None:
+        updates = self.steering
+        if updates is not None:
+            await self._accept_steering(session, token, updates)
+        await super()._model_turn(session, token)
+        # A text-only answer would otherwise end the task and reset its approval history.
+        if updates is not None and updates.pending and not session.state.pending:
+            await self._accept_steering(session, token, updates)
+
+    @staticmethod
+    async def _accept_steering(session: CoreSession, token: CancellationToken, updates: Steering) -> None:
+        token.check()
+        messages = updates.take()
+        if not messages:
+            return
+
+        def append(state):
+            state.messages.extend({"role": "user", "content": text} for text in messages)
+            state.needs_response = True
+
+        revision = session.revision
+        try:
+            await session._acommit(append)
+        finally:
+            # A cancelled save can still publish a checkpoint before it returns.
+            if session.revision == revision:
+                updates.restore(messages)
+        token.check()
+
+
 class Session:
     def __init__(
         self,
@@ -237,7 +299,7 @@ class Session:
         self._reduced_results = {}
         self.workspace.on_command = lambda value: self.report.record("commands", value)
         self.workspace.on_output = lambda **data: self._notify("tool_output", **data)
-        self.agent = Agent(
+        self.agent = _SteerableAgent(
             model,
             tools=self._host_tools(),
             plugins=self._agent_plugins(),
@@ -249,6 +311,20 @@ class Session:
             auto_compaction=AutoCompaction(self._compactor()),
         )
         self._configure_project()
+
+    @contextmanager
+    def steering(self, updates: Steering):
+        """Keep the same input channel across tool approvals and clarification."""
+        with self._lock:
+            self.agent.steering = updates
+            try:
+                yield
+            finally:
+                self.agent.steering = None
+
+    @property
+    def steering_active(self) -> bool:
+        return self.agent.steering is not None
 
     def _configure_project(self):
         if self.project:

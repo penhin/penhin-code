@@ -18,7 +18,9 @@ from penhin_code.cli.commands import (
 )
 from penhin_code.config import get_permission_mode, get_version
 from penhin_code.coordinator.scheduler import Coordinator, ThreadInfo, thread_name
-from penhin_code.agent.session import WORKER_REPORT_PREFIX, Session, load_session, open_session, session_store
+from penhin_code.agent.session import (
+    WORKER_REPORT_PREFIX, Session, Steering, load_session, open_session, session_store,
+)
 from penhin_code.permissions import PERMISSION_CYCLE, normalize_permission_mode
 from penhin import AuthenticationRequired, Command, InterruptedTool, PluginRuntime
 from penhin.auth import provider_auth_ids, provider_display_name
@@ -185,16 +187,38 @@ class _PromptQueue:
 
     def __init__(self) -> None:
         self._items: deque[str | _QueuedPluginCommand] = deque()
+        self._steering: Steering | None = None
         self._reports: deque[ThreadInfo] = deque()
         self._condition = Condition()
         self._closed = False
 
-    def submit(self, prompt: str | _QueuedPluginCommand) -> None:
+    def start_task(self) -> Steering:
+        with self._condition:
+            self._steering = Steering()
+            return self._steering
+
+    def finish_task(self, completed: bool) -> list[str]:
+        with self._condition:
+            assert self._steering is not None
+            remaining = self._steering.take()
+            self._steering = None
+            if completed:
+                # A message can arrive while the final reply is being displayed.
+                self._items.extendleft(reversed(remaining))
+                return []
+            return remaining + self.restore_all()
+
+    def submit(self, prompt: str | _QueuedPluginCommand, *, follow_up=False) -> str | None:
         with self._condition:
             if self._closed:
                 return
+            if (self._steering is not None and not follow_up
+                    and isinstance(prompt, str) and not prompt.startswith("/")):
+                self._steering.submit(prompt)
+                return "steer"
             self._items.append(prompt)
             self._condition.notify()
+            return "queued" if self._steering is not None else None
 
     def report(self, info: ThreadInfo):
         with self._condition:
@@ -212,9 +236,13 @@ class _PromptQueue:
             batch = [self._reports.popleft() for _ in range(min(len(self._reports), 4))]
             return batch
 
-    def restore_all(self) -> list[str | _QueuedPluginCommand]:
+    def restore_all(self) -> list[str]:
         with self._condition:
-            prompts = list(self._items)
+            prompts = self._steering.take() if self._steering is not None else []
+            prompts.extend(
+                item.invocation.text if isinstance(item, _QueuedPluginCommand) else item
+                for item in self._items
+            )
             self._items.clear()
             return prompts
 
@@ -429,6 +457,16 @@ def main(argv=None) -> int | None:
     def accept_reports():
         return context.mode == "coordinator" and context.can_start_task and not context.planning.active
 
+    def run_foreground(prompt=None):
+        result = None
+        try:
+            with context.steering(pending.start_task()):
+                result = drive_session(context, prompt, adapter=adapter)
+        finally:
+            unsent = pending.finish_task(result is not None and result.status == "complete")
+            if unsent:
+                ui.restore_prompt("\n\n".join(unsent))
+
     def process_prompts() -> None:
         while (prompt := pending.next(reports=accept_reports())) is not None:
             try:
@@ -455,7 +493,7 @@ def main(argv=None) -> int | None:
                     previous = context.interaction_identity
                     context.control(lambda: router.dispatch(prompt, context))
                     if previous is not context.interaction_identity and context.input_request:
-                        drive_session(context, adapter=adapter)
+                        run_foreground()
                     continue
                 skill = context.control(lambda: router.skill_prompt(prompt, context))
                 if skill is not None:
@@ -463,7 +501,7 @@ def main(argv=None) -> int | None:
                         print_error(skill.error or skill.message)
                         continue
                     prompt = skill.message
-                drive_session(context, prompt, adapter=adapter)
+                run_foreground(prompt)
             except asyncio.CancelledError:
                 ui.print_info(tr("Operation cancelled.", "操作已取消。"))
             except AuthenticationRequired as error:
@@ -479,7 +517,7 @@ def main(argv=None) -> int | None:
                 threads.show_overview(context.project)
             if args.resume or context.mode == "coordinator" and (context.unfinished or context.input_request):
                 try:
-                    drive_session(context, adapter=adapter)
+                    run_foreground()
                 except Exception as error:
                     print_error(str(error))
             process_prompts()
@@ -490,7 +528,7 @@ def main(argv=None) -> int | None:
 
     terminal = None
 
-    def submit_input(user_input: str) -> None:
+    def submit_input(user_input: str, *, follow_up=False) -> None:
         if user_input in {"q", "quit", "exit"}:
             if terminal is not None:
                 terminal.app.exit()
@@ -513,11 +551,16 @@ def main(argv=None) -> int | None:
         except (ValueError, RuntimeError) as error:
             print_error(str(error))
             return
-        print_user_message(user_input)
-        pending.submit(queued)
+        delivery = pending.submit(queued, follow_up=follow_up)
+        print_user_message(user_input, delivery=delivery)
 
     def cycle_mode() -> None:
         pending.submit("/mode solo" if context.mode == "coordinator" else "/mode coordinator")
+
+    def cancel_run():
+        if context.steering_active and (unsent := pending.restore_all()):
+            ui.restore_prompt("\n\n".join(unsent))
+        context.cancel()
 
     def cycle_permission() -> None:
         current = context.status().permission_mode
@@ -532,13 +575,11 @@ def main(argv=None) -> int | None:
 
     terminal = ui.TerminalInterface(
         submit_input, completer=command_completer, cycle_mode=cycle_mode,
-        cycle_permission=cycle_permission, cancel_run=context.cancel,
+        follow_up=lambda text: submit_input(text, follow_up=True),
+        cycle_permission=cycle_permission, cancel_run=cancel_run,
         thread_details=lambda identifier: threads.thread_details(context.project, context.project.thread(identifier)),
     )
-    ui.restore_queued_prompts = lambda: [
-        item.invocation.text if isinstance(item, _QueuedPluginCommand) else item
-        for item in pending.restore_all()
-    ]
+    ui.restore_queued_prompts = pending.restore_all
     ui.activate_terminal(terminal, context)
     try:
         activate_plugins()

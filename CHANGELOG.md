@@ -4,6 +4,7 @@
 
 ### Added
 
+- During a task, press Enter to guide the next response or Alt+Enter to queue another task. Alt+Up and Ctrl+Q return unsent messages to the editor.
 - The `write` tool creates a file or replaces a complete file using its current snapshot. It shares diff review and workspace checks with `edit`.
 - Coordinator can reserve files for writers, assign read-only reviewers and restrict inputs with `/access`. Optional Git worktrees publish declared files after verification.
 - Required checks gate dependent work. A corrected assignment can return to the original worker after a restart.

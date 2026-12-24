@@ -462,9 +462,11 @@ class Transcript:
         if self._steps is not None and card.kind in {"agent", "tool", "approval", "question", "progress", "report"}:
             self._steps.append(card)
 
-    def add_message(self, kind: str, name: str, content: str, *, tokens: int | None = None) -> MessageCard:
+    def add_message(
+        self, kind: str, name: str, content: str, *, tokens: int | None = None, status: str | None = None,
+    ) -> MessageCard:
         with self._lock:
-            card = MessageCard(kind, name, content, tokens=tokens)
+            card = MessageCard(kind, name, content, tokens=tokens, status=status)
             self._append(card)
         self.changed()
         return card
@@ -644,7 +646,7 @@ class Transcript:
         if card.kind == "thread":
             return _format_thread(card, content, width, action)
         if card.kind == "user":
-            return _format_user_message(content, width)
+            return _format_user_message(content, width, card.status)
         if card.kind in {"agent", "progress", "report"}:
             return _format_dialogue(card, content, width, action)
         if card.kind in {"mode", "permissions", "model", "worker_model"}:
@@ -744,9 +746,14 @@ def _format_notice(title: str, content: str, style: str, width: int, *, inline=T
     return result
 
 
-def _format_user_message(content: str, width: int) -> FormattedText:
+def _format_user_message(content: str, width: int, delivery: str | None = None) -> FormattedText:
     """Use one continuous band, with wrapped text aligned under the first line."""
-    label = "  " + tr("You", "你") + "  "
+    name = tr("You", "你")
+    if delivery == "steer":
+        name = tr("Steer", "补充")
+    elif delivery == "queued":
+        name = tr("Queued", "排队")
+    label = "  " + name + "  "
     inset = _terminal_width(label)
     result = FormattedText()
     for line in content.splitlines() or [""]:
@@ -1457,6 +1464,7 @@ class TerminalInterface:
         cycle_permission: Callable[[], None] | None = None,
         cancel_run: Callable[[], None] | None = None,
         *, cycle_mode: Callable[[], None] | None = None,
+        follow_up: Callable[[str], None] | None = None,
         thread_details: Callable[[str], str] | None = None,
     ) -> None:
         self._submit = submit
@@ -1588,8 +1596,13 @@ class TerminalInterface:
 
         self._cancel_requests = cancel_requests
 
+        @bindings.add("c-x", "enter")
+        @bindings.add("escape", "enter")
         @bindings.add("enter")
         def submit_prompt(event) -> None:
+            queue_later = len(event.key_sequence) == 2
+            if queue_later and not self._can_restore_prompt():
+                return
             if self._recording_stop is not None:
                 self._recording_stop.set()
                 return
@@ -1615,11 +1628,15 @@ class TerminalInterface:
             self.composer.buffer.history.append_string(value)
             # A fast Up key can arrive before the next repaint loads history.
             self.composer.buffer.load_history_if_not_yet_loaded()
-            self._submit(value)
+            if queue_later and follow_up is not None:
+                follow_up(value)
+            else:
+                self._submit(value)
 
-        @bindings.add("c-q", filter=Condition(self._can_restore_prompt))
+        @bindings.add("escape", "up")
+        @bindings.add("c-q")
         def restore_queue(event) -> None:
-            if restore_queued_prompts is None:
+            if restore_queued_prompts is None or not self._can_restore_prompt():
                 return
             # Only take queued inputs when the ordinary draft can receive them.
             restored = restore_queued_prompts()
@@ -1884,8 +1901,10 @@ class TerminalInterface:
     def cards(self) -> list[MessageCard]:
         return self.transcript.cards
 
-    def add_message(self, kind: str, name: str, content: str, *, tokens: int | None = None) -> MessageCard:
-        return self.transcript.add_message(kind, name, content, tokens=tokens)
+    def add_message(
+        self, kind: str, name: str, content: str, *, tokens: int | None = None, status: str | None = None,
+    ) -> MessageCard:
+        return self.transcript.add_message(kind, name, content, tokens=tokens, status=status)
 
     def start_stream(self, name: str) -> CardStream:
         return self.transcript.start_stream(name)
@@ -2098,6 +2117,11 @@ class TerminalInterface:
                 return _composer_status(width, hints=("Confirm (Enter)  Back (Esc)", "Back (Esc)"))
             if self.composer.buffer.complete_state is not None:
                 return _composer_status(width, hints=("Move (↑/↓)  Complete (Tab)  Cancel (Esc)", "Complete (Tab)"))
+            if getattr(status_context, "steering_active", False):
+                return _composer_status(width, hints=(
+                    "Steer (Enter)  Queue (Alt+Enter)  Stop (Esc)",
+                    "Enter / Alt+Enter / Esc", "Stop (Esc)",
+                ))
             return _composer_status(width, shortcuts=self._can_restore_prompt())
         except Exception:
             return _toolbar_hint(width, "Runtime status unavailable")
@@ -2498,8 +2522,9 @@ def finish_stream(stream: AssistantStream | None = None, *, tokens: int | None =
         console.print()
 
 
-def print_user_message(message: str) -> None:
-    if _add_terminal("user", tr("You", "你"), message):
+def print_user_message(message: str, *, delivery: str | None = None) -> None:
+    if active_terminal is not None:
+        active_terminal.add_message("user", tr("You", "你"), message, status=delivery)
         return
     console.print()
     console.print(_message_panel(tr("You", "你"), message, "cyan"))

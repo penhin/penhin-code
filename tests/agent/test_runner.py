@@ -9,9 +9,8 @@ from types import ModuleType
 import pytest
 from penhin import Plugin, SessionConflict, tool
 
-from penhin_code.agent.session import Session
+from penhin_code.agent.session import Session, Steering, open_session
 from penhin_code.tools.shell import bash
-from penhin_code.agent.session import open_session
 
 from tests.helpers import call, results, text
 
@@ -22,6 +21,87 @@ def test_offline_model_identifies_unexpected_requests_before_crossing_async_boun
     # Exercise the provider synchronously so a regression fails instead of hanging pytest.
     with pytest.raises(AssertionError, match="No scripted model response for request 2"):
         provider.create_message(provider.requests[0])
+
+
+def test_steering_follows_the_whole_tool_batch_and_survives_reopening(make_runner, tmp_path):
+    updates = Steering()
+
+    def on_event(kind, **data):
+        if kind == "tool_finished" and data["call"].tool_use_id == "first":
+            updates.submit("Leave the database alone")
+            updates.submit("Only review the CLI")
+
+    batch = call("read", {"path": "."}, "first") + call("read", {"path": "."}, "second")
+    runner, provider = make_runner(batch, call("read", {"path": "."}, "third"), text(), on_event=on_event)
+    with runner.steering(updates):
+        assert runner.run("Review the project").status == "complete"
+    expected = [
+        {"role": "user", "content": "Leave the database alone"},
+        {"role": "user", "content": "Only review the CLI"},
+    ]
+    first, second, third = provider.requests
+    assert first.messages[-1]["content"] == "Review the project"
+    assert second.messages[-2:] == expected
+    assert [b["tool_use_id"] for b in second.messages[-3]["content"]] == ["first", "second"]
+    assert third.messages[:len(second.messages)] == second.messages
+    saved = open_session(tmp_path, runner.core.id).state.messages
+    assert saved[3:5] == expected
+    assert len(saved) == 8
+
+
+def test_steering_a_text_reply_keeps_declined_calls_in_the_same_task(make_runner):
+    updates = Steering()
+    command = {"command": "echo example"}
+
+    def final_response(_):
+        updates.submit("Explain the refusal")
+        return text("Not executed")
+
+    runner, provider = make_runner(
+        call("bash", command, "denied"), final_response, call("bash", command, "retry"), text("Explained")
+    )
+    with runner.steering(updates):
+        assert runner.run("Check the command").status == "waiting"
+        result = runner.resume(runner.input_request.id, "4")
+    assert result.text == "Explained"
+    assert provider.requests[2].messages[-1]["content"] == "Explain the refusal"
+    assert [item["error"] for item in results(runner)] == ["permission_denied", "permission_denied"]
+    assert updates.take() == []
+
+
+@pytest.mark.parametrize("failure", ["disk_full", "cancel_after_save"])
+def test_interrupted_steering_retains_exactly_one_copy(make_runner, monkeypatch, failure):
+    updates = Steering()
+    runner, provider = make_runner(call("read", {"path": "."}), text("continued"))
+    save = runner.core.store.save
+
+    def interrupt_update(state, **kwargs):
+        correction = state.messages and state.messages[-1]["content"] == "Only review"
+        if correction and failure == "disk_full":
+            raise OSError("disk full")
+        save(state, **kwargs)
+        if correction:
+            runner.cancel()
+
+    def observe(kind, **data):
+        if kind == "tool_finished":
+            updates.submit("Only review")
+
+    runner.on_event = observe
+    monkeypatch.setattr(runner.core.store, "save", interrupt_update)
+    with runner.steering(updates):
+        if failure == "disk_full":
+            with pytest.raises(OSError, match="disk full"):
+                runner.run("Review")
+            assert updates.take() == ["Only review"]
+        else:
+            assert runner.run("Review").status == "cancelled"
+            assert updates.take() == []
+    assert len(provider.requests) == 1 and len(results(runner)) == 1
+    assert runner.run().text == "continued"
+    corrections = [m for m in provider.requests[-1].messages if m["content"] == "Only review"]
+    assert len(corrections) == (1 if failure == "cancel_after_save" else 0)
+    assert len(results(runner)) == 1
 
 
 def test_directory_page_reaches_model_once_and_history_retains_paths(make_runner, tmp_path):
