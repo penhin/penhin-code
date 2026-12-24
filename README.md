@@ -23,7 +23,7 @@ uvx --from penhin-code penhin
 | 切换到中文界面 | `/settings language zh` |
 | 更换模型 | `/model` |
 | 启用规划模式 | `/plan` |
-| 同时安排多项任务 | `/mode coordinator` |
+| 同时安排多项任务，重开项目后接着做 | `/mode coordinator` |
 | 调整界面配色和工具权限 | `/settings` |
 | 查看全部命令 | `/help` |
 
