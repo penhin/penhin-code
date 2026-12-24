@@ -27,10 +27,9 @@ from penhin_code.tools.workspace import (
 DEFAULT_FILE_LINES = 200
 
 EDIT_GUIDANCE = (
-    "Use edit(path, snapshot_id, old, new). Group changes to a file in ONE edit call. "
-    "In edits repeat its initial snapshot_id on every hunk. Use creates=[{path, content}] "
-    "for new files. For later edits use the NEW "
-    "snapshot_id in value.data.change_set without rereading known text."
+    "Create with edit(creates=[{path, content}]) alone. Replace with edit(path, snapshot_id, old, new). "
+    "Batch edits with each file's initial snapshot_id on every hunk. Reuse the new snapshot_id "
+    "from value.data.change_set."
 )
 USAGE_INSTRUCTIONS = (
     "Send independent read calls together in one response. Search with query=[\"symbol1\",\"symbol2\"] "
@@ -307,7 +306,7 @@ def edit_approval_preview(arguments: dict, outputs) -> Result:
         return Result.failure(
             f"File change cannot be applied: {redact_text(str(error))}. Read the affected files and prepare a new change; repeating or approving this request will not fix it.",
             code="invalid_edit", origin="edit_preflight",
-            next_step="Read current files, refresh snapshots and submit a corrected edit. creates requires a new path.",
+            next_step="No approval was requested. Correct the input before resubmitting. " + EDIT_GUIDANCE,
         )
 
 
@@ -341,7 +340,7 @@ def edit_preview(arguments: dict) -> str:
     if arguments.get("edits") is not None and single:
         raise ValueError("Use edits or single-file arguments, not both")
     if arguments.get("creates") and single and not arguments.get("snapshot_id"):
-        raise ValueError("Combine creates with snapshot-validated edits")
+        raise ValueError("Put new paths inside creates. Omit top-level path, old and new. Use edits for replacements.")
     edits = arguments.get("edits") or ([arguments] if single else [])
     prepared = _prepare_changes(edits, arguments.get("creates") or [], require_snapshots=False)
     chunks, added, removed = [], 0, 0

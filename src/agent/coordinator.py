@@ -113,6 +113,7 @@ class Coordinator:
         self._recent: dict[str, dict] = {}
         self._grants: dict[str, ApprovalFlow] = {}
         self._questions: dict[str, str] | None = None
+        self._failed_reports: frozenset[str] = frozenset()
         self.checking_questions = False
         self._closed = False
         self.tools = self._tools()
@@ -166,7 +167,7 @@ class Coordinator:
 
         @tool
         def delegate(task: str, title: str = "", session_id: str = ""):
-            """Start a task with a short title or route a follow-up by session_id. A queued task includes it from the start. A running task takes it next turn. Never answers a pending decision."""
+            """Have a coding session implement a change or perform verification. Give the task and a short title. Use session_id for a follow-up. A running session takes it next turn. Never answers a pending decision."""
             return self.delegate(task, title=title, session_id=session_id)
 
         @tool
@@ -174,7 +175,7 @@ class Coordinator:
             tasks: Annotated[list[PlanTask], Field(min_length=2, max_length=MAX_PLAN_TASKS)],
             shared_context: Annotated[str, Field(max_length=MAX_SHARED_CHARS)] = "",
         ):
-            """Assign related deliverables together. Use unique titles in depends_on. Give shared constraints once in shared_context. Direct results pass automatically. Set session_id only to reuse a relevant idle conversation."""
+            """Assign related work together. Each consumer must list its producers' titles in depends_on to wait for and receive their results. Put common constraints in shared_context. Use session_id to reuse a relevant idle conversation."""
             return self.delegate_plan(tasks, shared_context)
 
         @tool
@@ -250,12 +251,14 @@ class Coordinator:
                 continue
             reports.append(item)
         self._questions = questions
+        self._failed_reports = frozenset(info.id for info in batch if info.status == "failed")
         self.checking_questions = bool(questions) and all("question" in report for report in reports)
         try:
             yield reports
         finally:
             self.checking_questions = False
             self._questions = None
+            self._failed_reports = frozenset()
 
     def set_worker_model(self, selection: tuple[str, str, str | None] | None):
         with self.state.edit() as settings:
@@ -391,6 +394,10 @@ class Coordinator:
             or metadata.get("queued_task")
         ):
             raise ValueError("Session is busy, paused or pending user input")
+        if self.reporting:
+            with self.review(core.id) as previous:
+                if previous.report.user_declined():
+                    raise ValueError("Wait for new user instructions before continuing a declined assignment")
         return TaskPlan.pending_for(core)
 
     def _assign(self, title, task, *, core=None, plan_id=None):
@@ -408,6 +415,8 @@ class Coordinator:
             if self.mode != "coordinator":
                 raise ValueError("Switch to Coordinator to delegate new work")
             self._worker_model()
+            if self._failed_reports:
+                raise ValueError("Resolve the failed assignment in its original session before planning more work")
             # Resolve even abbreviated IDs before creating or changing any sessions.
             reuse = {}
             for task in tasks:
@@ -420,7 +429,8 @@ class Coordinator:
             cores = {t.title: self._assign(t.title, t.task, core=reuse.get(t.title), plan_id=identifier)
                      for t in tasks}
             plan = TaskPlan(shared_context=redact_text(shared_context), tasks={
-                t.title: Assignment(session_id=cores[t.title].id, depends_on=t.depends_on) for t in tasks
+                t.title: Assignment(session_id=cores[t.title].id, depends_on=t.depends_on,
+                                    required_edits=t.required_edits, required_check=t.required_check) for t in tasks
             })
             plan.save(self.store.directory, identifier)
             return [self._start(core, plan=plan) for core in cores.values()]
@@ -432,9 +442,11 @@ class Coordinator:
             if self.mode != "coordinator":
                 raise ValueError("Switch to Coordinator to delegate new work")
             self._worker_model()
-            if not session_id:
+            core = self._load(session_id) if session_id else None
+            if self._failed_reports and (core is None or core.id not in self._failed_reports):
+                raise ValueError("Continue a failed assignment in its original session or wait for the user")
+            if core is None:
                 return self._start(self._assign(title, task))
-            core = self._load(session_id)
             if work := self._active.get(core.id):
                 if work.stopping or self._questions is not None:
                     raise ValueError("Only user follow-ups can be queued on an active task")
@@ -599,7 +611,25 @@ class Coordinator:
             return info
         if not (work.plan_id or work.followup):
             return info
-        declined = work.worker.report.user_declined()
+        report = work.worker.report
+        declined = report.user_declined()
+        if work.plan_id:
+            with TaskPlan.update(self.store.directory, work.plan_id) as plan:
+                task = plan.tasks[work.name]
+                # A follow-up can finish outstanding work without repeating prior edits.
+                task.required_edits = report.outstanding_edits(task.required_edits)
+                if declined:
+                    task.blocker = "User declined the operation."
+                elif not task.blocker and report.has_failed_edit():
+                    task.blocker = "An edit failed without a successful correction. Check the assignment before continuing."
+                if not work.followup:
+                    check = task.required_check
+                    blocker = plan.handoff(
+                        work.name, info.id, info.summary, info.evidence,
+                        check_passed=check is not None and report.required_check_passed(check),
+                    )
+                    if blocker:
+                        return replace(info, status="failed", summary=blocker)
         if work.followup:
             work.core.update_metadata(queued_task=work.followup, queued_followup=None)
             if work.stopping:
@@ -609,10 +639,6 @@ class Coordinator:
                 return None
         if declined:
             return replace(info, status="failed", summary="User declined the operation. " + info.summary)
-        with TaskPlan.update(self.store.directory, work.plan_id) as plan:
-            blocker = plan.handoff(work.name, info.id, info.summary, info.evidence)
-        if blocker:
-            return replace(info, status="failed", summary=blocker)
         for key in self._queued:
             dependent = self._active[key]
             if dependent.plan_id == work.plan_id and work.name in dependent.blocked_by:

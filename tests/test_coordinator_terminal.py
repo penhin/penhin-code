@@ -117,6 +117,7 @@ def test_user_can_review_and_approve_without_leaving_main_conversation(tmp_path,
         report, = json.loads(primary.requests[-1].messages[-1]["content"].split("\n", 1)[1])
         assert report["evidence"] == {
             "commands": 0, "test_pipelines": 0, "nonzero_exits": 0, "tool_failures": 0, "changed_files": 1,
+            "edited_files": 1,
         }
         assert (tmp_path / "notes.txt").read_text() == "hello"
         pipe.send_text("/mode solo\r")
@@ -221,6 +222,7 @@ def test_failed_command_reaches_coordinator_without_certifying_the_turn(tmp_path
         assert report["status"] == "complete" and report["report"] == "No HTML handler"
         assert report["evidence"] == {
             "commands": 1, "test_pipelines": 0, "nonzero_exits": 1, "tool_failures": 1, "changed_files": 0,
+            "edited_files": 0,
         }
 
     run_project(tmp_path, monkeypatch, primary, worker, scenario)

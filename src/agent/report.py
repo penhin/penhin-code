@@ -42,16 +42,21 @@ def _snapshot_paths(root: Path):
             yield name.replace("/", os.sep), parent / leaf
 
 
+def _file_digest(path: Path) -> str | None:
+    try:
+        if stat.S_ISREG(path.lstat().st_mode):
+            with path.open("rb") as stream:
+                return hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError:
+        pass
+    return None
+
+
 def workspace_snapshot(root: Path) -> dict[str, str]:
     snapshot = {}
     for name, path in _snapshot_paths(root):
-        try:
-            if not stat.S_ISREG(path.lstat().st_mode):
-                continue
-            with path.open("rb") as stream:
-                snapshot[name] = hashlib.file_digest(stream, "sha256").hexdigest()
-        except OSError:
-            continue
+        if digest := _file_digest(path):
+            snapshot[name] = digest
     return snapshot
 
 
@@ -97,7 +102,7 @@ class CodingReport:
         except OSError as error:
             self.state["save_error"] = str(error)
 
-    def start(self):
+    def start(self, *, required_check: str | None = None):
         with self.lock:
             self.state = {
                 "baseline": workspace_snapshot(self.root),
@@ -109,13 +114,29 @@ class CodingReport:
                 "compactions": [],
                 "status": "running",
             }
+            if required_check:
+                self.state["required_check"] = required_check
             self._save()
 
     def record(self, field, value):
         with self.lock:
             if self.state:
+                if field == "commands" and self.state.get("required_check"):
+                    self._record_check(value)
                 self.state.setdefault(field, []).append(safe_value(value))
                 self._save()
+
+    def _record_check(self, run):
+        if run["command"] != self.state["required_check"]:
+            return
+        # Only the latest attempt counts. The foreground command still holds the
+        # workspace write lock here, even if the model takes time to reply.
+        self.state.pop("checked_files", None)
+        if run["state"] == "completed" and run["returncode"] == 0:
+            self.state["checked_files"] = {
+                name: None if is_ignored_path(Path(name)) else _file_digest(Path(name))
+                for name, ok in self.state.get("edit_outcomes", {}).items() if ok
+            }
 
     def count_approval(self, reason: str):
         with self.lock:
@@ -124,11 +145,54 @@ class CodingReport:
                 counts[reason] = counts.get(reason, 0) + 1
                 self._save()
 
+    def _edit_target(self, path: str) -> str:
+        return os.path.normcase(os.path.normpath(self.root / path))
+
+    def record_edit(self, arguments, *, failed: bool) -> None:
+        """Only a successful edit of the same targets resolves a failed write."""
+        with self.lock:
+            if not self.state:
+                return
+            items = [arguments]
+            if isinstance(arguments, dict):
+                for key in ("creates", "edits"):
+                    if isinstance(arguments.get(key), list):
+                        items.extend(arguments[key])
+            paths = {
+                self._edit_target(item["path"])
+                for item in items if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"]
+            }
+            outcomes = self.state.setdefault("edit_outcomes", {})
+            if not failed:
+                self.state.pop("checked_files", None)
+                outcomes.pop("", None)  # Malformed invocations can lack an identifiable path.
+            for path in paths or {""}:
+                outcomes[path] = not failed
+            self._save()
+
+    def outstanding_edits(self, required: list[str]) -> list[str]:
+        with self.lock:
+            outcomes = self.state.get("edit_outcomes", {})
+            return [path for path in required if not outcomes.get(self._edit_target(path))]
+
+    def has_failed_edit(self) -> bool:
+        with self.lock:
+            return False in self.state.get("edit_outcomes", {}).values()
+
+    def required_check_passed(self, command: str) -> bool:
+        with self.lock:
+            return self.state.get("required_check") == command and "checked_files" in self.state
+
     def finish(self, status):
         with self.lock:
             if not self.state:
                 return {}
             after = workspace_snapshot(self.root)
+            if checked := self.state.get("checked_files"):
+                # Compare only this owner's deliverables against the existing end-of-turn scan.
+                current = {self._edit_target(name): digest for name, digest in after.items()}
+                if any(not digest or current.get(name) != digest for name, digest in checked.items()):
+                    self.state.pop("checked_files")
             before = self.state["baseline"]
             existing = self.state["preexisting"]
             self.state["changes"] = [
@@ -163,6 +227,7 @@ class CodingReport:
             commands = self.state.get("commands", [])
             return {
                 "commands": len(commands),
+                "edited_files": sum(self.state.get("edit_outcomes", {}).values()),
                 "test_pipelines": sum(bool(command.get("test_pipeline")) for command in commands),
                 "nonzero_exits": sum(
                     command.get("returncode") not in (None, 0) and not command.get("cancelled")
@@ -175,5 +240,5 @@ class CodingReport:
     def summary(self):
         with self.lock:
             return deepcopy({
-                key: value for key, value in self.state.items() if key != "baseline"
+                key: value for key, value in self.state.items() if key not in {"baseline", "required_check", "checked_files"}
             })

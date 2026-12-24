@@ -66,6 +66,29 @@ def test_report_rechecks_symlinked_directories_between_scans(tmp_path):
         ]
 
 
+@pytest.mark.parametrize("state,code", [("failed", 7), ("timed_out", 0), ("cancelled", 0)])
+def test_verification_tracks_only_the_last_direct_run_in_this_turn(tmp_path, state, code):
+    from penhin_code.agent.report import CodingReport
+    from penhin_code.tools.workspace import Workspace, using_workspace
+
+    with using_workspace(Workspace(tmp_path)):
+        report = CodingReport(tmp_path, "owner")
+        report.start(required_check="validate")
+        passed = {"command": "validate", "state": "completed", "returncode": 0}
+        report.record("commands", passed)
+        report.finish("waiting")
+        report = CodingReport(tmp_path, "owner")
+        assert report.required_check_passed("validate")
+        assert not report.required_check_passed("another")
+        report.record("commands", {**passed, "state": state, "returncode": code})
+        report.record("commands", {**passed, "command": "diagnose"})
+        assert not report.required_check_passed("validate")
+        report.record("commands", passed)
+        assert report.required_check_passed("validate")
+        report.start(required_check="validate")
+        assert not report.required_check_passed("validate")
+
+
 def test_edit_approval_has_diff_and_rejects_stale_snapshot(tmp_path, make_runner):
     (tmp_path / "note.txt").write_text("before\n")
 

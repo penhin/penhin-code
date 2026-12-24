@@ -113,9 +113,13 @@ def test_file_edit_approval_survives_process_restart(tmp_path, decision):
         == {
             "approve": "edited",
             "deny": "permission_denied",
-            "stale": "permission_denied",  # Rejected by the shared edit preflight.
+            "stale": "invalid_edit",
         }[decision]
     )
+    if decision == "stale":
+        failure, = result["report"]["failures"]
+        assert failure["error"] == "permission_denied"
+        assert failure["detail"]["meta"]["origin"] == "edit_preflight"
     assert invoke(tmp_path, "--session", waiting["session"])["status"] == "complete"
 
 

@@ -145,7 +145,7 @@ def verify_host(python: Path, root: Path, environment: dict[str, str]) -> None:
             result = invoke(workspace, *session)
         else:
             result = invoke(workspace, *reply, "--deny" if decision == "deny" else "--approve")
-        expected_text = {"deny": "permission_denied", "stale": "permission_denied"}.get(decision, "edited")
+        expected_text = {"deny": "permission_denied", "stale": "invalid_edit"}.get(decision, "edited")
         expected_file = {"deny": "before", "stale": "changed externally"}.get(decision, "after")
         assert result["status"] == "complete" and result["text"] == expected_text, (decision, result)
         if decision == "stale":

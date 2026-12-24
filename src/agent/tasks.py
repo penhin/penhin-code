@@ -13,6 +13,7 @@ from uuid import UUID
 from filelock import FileLock
 from penhin import ToolInput, redact_text, safe_value, tool
 from penhin_code.atomic_io import atomic_write_text
+from penhin_code.tools.shell import bash_command_operations
 from pydantic import BaseModel, Field, field_validator
 
 # Bound the size of a model-generated batch and the context each member receives.
@@ -26,7 +27,29 @@ class PlanTask(ToolInput):
     title: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
     task: str = Field(min_length=1)
     depends_on: list[str] = Field(default_factory=list)
+    required_edits: list[Annotated[str, Field(min_length=1)]] = Field(
+        default_factory=list,
+        description="Files this owner must write with edit. Omit for analysis, optional edits and command outputs.",
+    )
+    required_check: str | None = Field(
+        default=None,
+        description=(
+            "When downstream work requires a passing check, give its producer the exact standalone "
+            "command to run from the project root after editing. Omit for optional diagnostics."
+        ),
+    )
     session_id: str = ""
+
+    @field_validator("required_check")
+    @classmethod
+    def single_check(cls, value):
+        if value is None:
+            return None
+        command = value.strip()
+        operations = bash_command_operations(command)
+        if not operations or len(operations) != 1 or redact_text(command) != command:
+            raise ValueError("Give one direct command without secrets, pipes, redirections or chained commands")
+        return command
 
     @field_validator("title", "task")
     @classmethod
@@ -52,6 +75,8 @@ def validate_tasks(tasks: list[PlanTask]) -> None:
 class Assignment(BaseModel):
     session_id: str
     depends_on: list[str]
+    required_edits: list[str] = Field(default_factory=list)
+    required_check: str | None = None
     report: str | None = None
     evidence: dict[str, int] | None = None
     messages: list[dict[str, str]] = Field(default_factory=list)
@@ -102,11 +127,20 @@ class TaskPlan(BaseModel):
     def blocked_by(self, title: str) -> tuple[str, ...]:
         return tuple(name for name in self.tasks[title].depends_on if self.tasks[name].report is None)
 
-    def handoff(self, title, session_id, summary, evidence) -> str | None:
+    def handoff(self, title, session_id, summary, evidence, *, check_passed=False) -> str | None:
         task = self.tasks[title]
         if task.session_id != session_id or task.report is not None:
             raise ValueError("Assignment is stale or already complete")
         if task.blocker:
+            return task.blocker
+        if task.required_edits:
+            task.blocker = "This session has not performed all required edits. Check the assigned files."
+            return task.blocker
+        if task.required_check and not check_passed:
+            task.blocker = (
+                "No verified pass for the current edits. Only the original owner's exact standalone "
+                "check counts. Added shell commands hide the result. Keep dependent work on hold."
+            )
             return task.blocker
         if not summary.strip():
             return "Missing handoff"
@@ -126,10 +160,13 @@ class TeamMember:
         plan = TaskPlan.load(self.directory, self.plan_id)
         parents = plan.tasks[self.title].depends_on
         limit = MAX_REPORT_CHARS // max(1, len(parents))
+        task = plan.tasks[self.title]
         return {
             "your_task": self.title,
+            **({"required_edits": task.required_edits} if task.required_edits else {}),
+            **({"required_check": task.required_check} if task.required_check else {}),
             "shared_context": plan.shared_context,
-            "messages": plan.tasks[self.title].messages,
+            "messages": task.messages,
             "prerequisites": [
                 {"name": name, "report": safe_value(plan.tasks[name].report, max_string_chars=limit),
                  "evidence": plan.tasks[name].evidence}
