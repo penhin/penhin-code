@@ -863,9 +863,7 @@ def _format_tool(card: MessageCard, content: str, width: int, action, *, reviewi
         title = tr("Command failed", "命令失败") if card.name == "bash" else tr(
             "{name} failed", "{name} 失败", name=card.name,
         )
-        if outcome.reason == "unverified_test_exit":
-            title = tr("Test exit unverified", "测试退出码未确认")
-        elif outcome.reason == "timeout":
+        if outcome.reason == "timeout":
             title = tr("Command timed out", "命令超时")
         elif outcome.exit_code is not None:
             title += tr(" · Exit code {code}", " · 退出码 {code}", code=outcome.exit_code)

@@ -231,52 +231,6 @@ def command_preflight(command: str) -> Result | None:
     return None
 
 
-def _runs_tests(words: list[str]) -> bool:
-    index = 0
-    while index < len(words) and re.match(r"\w+=", words[index]):
-        index += 1
-    if words[index:index + 1] == ["timeout"]:
-        index += 2
-    if words[index:index + 2] in (["uv", "run"], ["poetry", "run"]):
-        index += 2
-    if index >= len(words):
-        return False
-    name = Path(words[index].strip("\"'")).name.lower().removesuffix(".exe")
-    args = words[index + 1:index + 3]
-    if re.fullmatch(r"python[.\d]*|py", name):
-        return args in (["-m", "pytest"], ["-m", "unittest"])
-    if name in {"npm", "pnpm", "yarn", "bun", "go", "cargo", "dotnet"}:
-        return args[:1] == ["test"] or args == ["run", "test"]
-    return name in {"pytest", "py.test"}
-
-
-# Skip quoted text, escapes and comments before looking for a pipe. Descriptor
-# duplication such as 2>&1 stays with the command on the left of the pipe.
-_SHELL_BOUNDARIES = re.compile(
-    r"""\\[\s\S]|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\S)#[^\n]*"""
-    r"""|(?P<op>\|\||\|&?|&&|(?<![<>])&(?!>)|[;()\n])"""
-)
-
-
-def has_test_pipeline(command: str) -> bool:
-    """Recognize common piped test commands for diagnostics only, never for authorization."""
-    if "|" not in command:
-        return False
-    start = 0
-    for match in _SHELL_BOUNDARIES.finditer(command):
-        if not (op := match["op"]):
-            continue
-        if op in {"|", "|&"}:
-            try:
-                words = shlex.split(command[start:match.start()], posix=False)
-            except ValueError:
-                return False
-            if _runs_tests(words):
-                return True
-        start = match.end()
-    return False
-
-
 def run_bash(
     command: str,
     timeout_seconds: float = 300,
@@ -306,7 +260,7 @@ def run_bash(
         with workspace.writing(cancellation):
             return run_command(
                 workspace, command, timeout_seconds, cancellation, call_id,
-                tail_lines=tail_lines, test_pipeline=has_test_pipeline(command),
+                tail_lines=tail_lines,
             )
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         return Result.failure(redact_text(str(error)), code="command_failed")

@@ -201,7 +201,7 @@ def _wait(process, stdout, stderr, deadline, cancellation):
 
 
 def run_command(
-    workspace, command, timeout_seconds, cancellation, call_id, *, tail_lines: int, test_pipeline: bool,
+    workspace, command, timeout_seconds, cancellation, call_id, *, tail_lines: int,
 ) -> Result:
     """Finish cleanup and record the command before returning or propagating cancellation."""
     def stream(channel):
@@ -238,7 +238,6 @@ def run_command(
                 "command": redact_text(command),
                 "state": state,
                 "returncode": process.returncode,
-                "test_pipeline": test_pipeline,
                 "timeout": state == "timed_out",
                 "cancelled": state == "cancelled",
                 "duration_seconds": round(time.monotonic() - started, 3),
@@ -251,7 +250,6 @@ def run_command(
     timed_out = state == "timed_out"
     meta = {
         "code": "timeout" if timed_out else "ok" if state == "completed" else "command_failed",
-        "test_pipeline": test_pipeline,
         "truncated": stdout.total_bytes > len(out.encode("utf-8"))
         or stderr.total_bytes > len(err.encode("utf-8")),
         "stdout_bytes": stdout.total_bytes,
@@ -260,12 +258,6 @@ def run_command(
         "tail_lines": tail_lines,
         "timeout_seconds": timeout_seconds,
     }
-    if test_pipeline and state == "completed":
-        meta["code"] = "unverified_test_exit"
-        meta["next_step"] = (
-            "The shell exit code belongs to a pipeline. Run the test command alone "
-            "with tail_lines to verify its result."
-        )
     return Result(
         ok=meta["code"] == "ok",
         message=out,

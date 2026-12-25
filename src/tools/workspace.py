@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 import subprocess
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -297,17 +296,6 @@ def git_dirty_files_count() -> int | None:
     ])
 
 
-def test_command_hint() -> str:
-    root = workspace_root()
-    if not any((root / name).is_file() for name in ("pytest.ini", "pyproject.toml")):
-        return "-"
-    local = ".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python"
-    interpreter = local if (root / local).is_file() else next(
-        (name for name in ("python", "python3") if shutil.which(name)), None
-    )
-    return f"{interpreter} -m pytest -q" if interpreter else "-"
-
-
 def workspace_info(tool_names: list[str] | None = None) -> dict[str, object]:
     return {
         "cwd": str(workspace_root()),
@@ -315,6 +303,5 @@ def workspace_info(tool_names: list[str] | None = None) -> dict[str, object]:
         "dirty_files_count": git_dirty_files_count(),
         "has_agents_md": (workspace_root() / "AGENTS.md").exists(),
         "ignored": IGNORED_PATH_PARTS,
-        "test_command_hint": test_command_hint(),
         "tools": tool_names or [],
     }

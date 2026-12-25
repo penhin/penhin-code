@@ -281,7 +281,6 @@ class CodingReport:
             return {
                 "commands": len(commands),
                 "edited_files": sum(self.state.get("edit_outcomes", {}).values()),
-                "test_pipelines": sum(bool(command.get("test_pipeline")) for command in commands),
                 "nonzero_exits": sum(
                     command.get("returncode") not in (None, 0) and not command.get("cancelled")
                     for command in commands

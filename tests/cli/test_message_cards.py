@@ -257,13 +257,12 @@ def test_user_messages_have_one_blank_row_after_previous_content(monkeypatch, wi
         assert lines[row - 1] == "" and lines[row - 2].strip()
 
 
-def test_zero_exit_for_a_test_pipeline_shows_the_verification_hint():
+def test_zero_exit_bash_shows_only_the_reported_shell_exit():
     transcript = ui.Transcript()
     card = transcript.add_tool_call("bash", {"command": "pytest | tail"})
-    transcript.finish_tool_call(card, ok=False, detail={
-        "data": {"returncode": 0},
-        "meta": {"code": "unverified_test_exit", "next_step": "Run the test command alone."},
+    transcript.finish_tool_call(card, ok=True, detail={
+        "data": {"returncode": 0}, "meta": {"code": "ok"},
     })
-    text = transcript.render()
-    assert "Test exit unverified" in text and "Run the test command alone." in text
-    assert "Command failed" not in text and "✓" not in text
+    rendered = transcript.render()
+    assert "Shell exit 0" in rendered
+    assert "Command failed" not in rendered and "✓" not in rendered

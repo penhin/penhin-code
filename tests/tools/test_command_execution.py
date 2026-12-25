@@ -15,7 +15,7 @@ from uuid import uuid4
 import pytest
 
 from penhin import CancellationToken, ToolResult
-from penhin_code.tools.shell import has_test_pipeline, run_bash
+from penhin_code.tools.shell import run_bash
 from penhin_code.tools.workspace import Workspace, using_workspace
 from tests.helpers import call, results, text
 
@@ -84,7 +84,7 @@ def test_invalid_tail_lines_never_request_permission_or_run(make_runner, tmp_pat
     assert not (tmp_path / "marker").exists()
 
 
-def test_piped_pytest_zero_is_not_evidence_of_a_passing_test(tmp_path, make_runner, monkeypatch):
+def test_piped_test_command_reports_only_the_shell_exit_and_output(tmp_path, make_runner, monkeypatch):
     monkeypatch.setenv("PATH", str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     (tmp_path / "test_broken.py").write_text("def test_broken(): assert 1 == 2\n")
@@ -95,58 +95,25 @@ def test_piped_pytest_zero_is_not_evidence_of_a_passing_test(tmp_path, make_runn
     runner, provider = make_runner(
         call("bash", {"command": piped}, "pipeline"),
         call("bash", {"command": command, "tail_lines": 1}, "direct"),
-        text(), mode="auto-review",
+        text(), mode="full-access",
     )
-    assert runner.run("check tests").status == "waiting"
-    assert runner.resume(runner.input_request.id, "1").status == "complete"
+    assert runner.run("check tests").status == "complete"
     pipeline, direct = results(runner)
-    assert "1 failed" in pipeline["value"]["message"]
-    assert pipeline["value"]["data"]["returncode"] == 0
-    assert pipeline["error"] == "unverified_test_exit"
-    assert "tail_lines" in pipeline["value"]["meta"]["next_step"]
+    assert pipeline["error"] is None
+    assert "test_pipeline" not in pipeline["value"]["meta"]
     visible = json.loads(provider.requests[1].messages[-1]["content"][0]["content"])
-    assert visible["error"] == "unverified_test_exit"
-    assert visible["value"]["next_step"] == pipeline["value"]["meta"]["next_step"]
+    assert visible["error"] is None
+    assert visible["value"]["returncode"] == 0
+    assert "1 failed" in visible["value"]["stdout"]
+    assert "next_step" not in visible["value"]
     assert direct["error"] == "command_failed"
     assert direct["value"]["data"]["returncode"] == 1
     assert "1 failed" in direct["value"]["message"]
-    report = runner.snapshot()["report"]
-    assert report["approval_reasons"] == {"bash.compound_or_unsupported": 1}
-    commands = report["commands"]
+    commands = runner.snapshot()["report"]["commands"]
     assert [c["command"] for c in commands] == [piped, command]
-    assert [c.get("test_pipeline", False) for c in commands] == [True, False]
-    assert runner.report.evidence_counts()["test_pipelines"] == 1
-
-
-@pytest.mark.parametrize("command", [
-    "pytest -q | tail -10",
-    "cd project && PYTHONPATH=src python3.12 -m pytest -q 2>&1|tail -10",
-    "uv run pytest |& tee tests.log",
-    ".venv/Scripts/python.exe -m unittest | head",
-    "npm test | tail",
-    "pytest -q 2>&1 |\n tee test.log",
-    "echo ready;\npytest -q | tail",
-])
-def test_recognizes_test_output_piped_to_another_command(command):
-    assert has_test_pipeline(command)
-
-
-@pytest.mark.parametrize("command", [
-    "grep pytest tests/example.py | head",
-    "echo 'pytest -q | tail'",
-    "pytest -k '|'",
-    "pytest -k 'a | b'",
-    "pytest --override-ini='filterwarnings=a|b'",
-    r"pytest path\|name",
-    "pytest # documentation\nls | head",
-    "pytest -q;\nls | head",
-    "pytest -q &&\nls | head",
-    "pytest -q || exit 1",
-    "pytest -q && git diff | head",
-    "echo arguments | pytest -q",
-])
-def test_unrelated_pipes_do_not_invalidate_a_command(command):
-    assert not has_test_pipeline(command)
+    assert [c["returncode"] for c in commands] == [0, 1]
+    assert all("test_pipeline" not in c for c in commands)
+    assert runner.report.evidence_counts()["nonzero_exits"] == 1
 
 
 @pytest.mark.parametrize("code", [0, 7])

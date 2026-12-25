@@ -175,12 +175,17 @@ def test_finished_turn_has_a_compact_report_without_claiming_success(display):
     assert len(compact.splitlines()) <= 6
 
 
-def test_summary_distinguishes_pipeline_exit_from_test_exit(monkeypatch):
+def test_summary_reports_only_actual_exit_codes_without_test_pipeline_notes(monkeypatch):
     monkeypatch.setattr(outputs.ui, "get_language", lambda: "zh")
-    summary = {"commands": [{"returncode": 0, "test_pipeline": True}, {"returncode": 0}]}
+    summary = {"commands": [
+        {"returncode": 0, "test_pipeline": True},
+        {"returncode": 0},
+        {"returncode": 2},
+    ]}
     report = outputs.report_text(summary)
-    assert "2 条退出码为 0" in report
-    assert "1 条测试管道" in report
+    assert "命令：共 3 条记录，2 条退出码为 0" in report
+    assert "测试管道" not in report and "无法确认" not in report
+    assert len(report.splitlines()) == 2
 
 
 def test_browser_cancel_does_not_read_output(monkeypatch, display):

@@ -4,11 +4,9 @@ from pathlib import Path
 import pytest
 
 from penhin_code.agent.session import CODING_TOOLS
-from penhin_code.tools.workspace import Workspace, current_workspace, using_workspace
+from penhin_code.tools.workspace import Workspace, current_workspace, using_workspace, workspace_info
 from penhin_code.tools.files import run_edit, run_read
 from penhin_code.tools.shell import command_is_dangerous, command_preflight, command_references_ignored_path, run_bash
-
-from penhin_code.tools.workspace import workspace_info
 
 
 def test_default_tool_workspace_is_isolated_from_the_invoking_project(tmp_path) -> None:
@@ -233,17 +231,9 @@ def test_bash_blocks_paths_outside_assigned_worktree() -> None:
 
 def test_workspace_tool(tmp_path) -> None:
     (tmp_path / "AGENTS.md").write_text("workspace instructions", encoding="utf-8")
+    (tmp_path / "pyproject.toml").touch()
     data = workspace_info([tool.name for tool in CODING_TOOLS])
     assert data["cwd"] == str(tmp_path.resolve())
     assert data["has_agents_md"] is True
     assert data["tools"] == ["read", "bash", "edit", "write", "ask_user"]
-
-
-def test_workspace_suggests_only_an_existing_local_interpreter(tmp_path):
-    (tmp_path / "pyproject.toml").touch()
-    with using_workspace(Workspace(tmp_path)):
-        assert workspace_info()["test_command_hint"] in {"python -m pytest -q", "python3 -m pytest -q"}
-        interpreter = ".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python"
-        (tmp_path / interpreter).parent.mkdir(parents=True)
-        (tmp_path / interpreter).touch()
-        assert workspace_info()["test_command_hint"] == f"{interpreter} -m pytest -q"
+    assert "test_command_hint" not in data
