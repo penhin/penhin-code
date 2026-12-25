@@ -361,18 +361,71 @@ def _read_directory(path: str, limit: int | None, offset: int, pattern: str | No
     )
 
 
-def edit_approval_preview(arguments: dict, outputs) -> Result:
-    """Prepare a bounded review, or explain why this edit cannot be applied."""
+# Settings and startup hooks can change what runs in later sessions.
+_PROTECTED_DIRECTORIES = frozenset("""
+    .git .vscode .idea .husky .cargo .devcontainer .yarn .mvn .claude .penhin
+""".split())
+_PROTECTED_FILES = frozenset("""
+    .claude.json .mcp.json .gitconfig .gitmodules
+    .bashrc .bash_profile .bash_login .bash_aliases .bash_logout .profile
+    .zshrc .zprofile .zshenv .zlogin .zlogout .envrc .npmrc .yarnrc .yarnrc.yml
+    .pnp.cjs .pnp.loader.mjs .pnpmfile.cjs bunfig.toml .bunfig.toml .bazelrc
+    .bazelversion .bazeliskrc .pre-commit-config.yaml lefthook.yml lefthook.yaml
+    .lefthook.yml .lefthook.yaml gradle-wrapper.properties maven-wrapper.properties
+    .devcontainer.json .ripgreprc pyrightconfig.json remote-settings.json
+""".split())
+
+
+def _protected_change(path: Path) -> bool:
+    parts = tuple(p.casefold() for p in path.relative_to(workspace_root()).parts)
+    return (
+        bool(_PROTECTED_DIRECTORIES.intersection(parts))
+        or (".config", "git") in zip(parts, parts[1:])
+        or parts[-1] in _PROTECTED_FILES
+    )
+
+
+def ordinary_shell_target(name: str, *, directory: bool = False) -> bool:
+    """Only literal, ordinary workspace destinations qualify for direct shell writes."""
     try:
-        diff = edit_preview(arguments)
+        path = safe_path(name)
+        if path == workspace_root() or path != Path(os.path.abspath(workspace_root() / name)):
+            return False
+        if _protected_change(path):
+            return False
+        if not path.exists():
+            return True
+        return path.is_dir() if directory else path.is_file() and path.stat().st_nlink == 1
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def edit_approval_preview(arguments: dict, outputs, *, auto_review: bool = False) -> Result:
+    """Validate the whole batch before deciding whether it needs a preview."""
+    try:
+        prepared, requested = _preview_targets(arguments)
+        implicit = ordinary = False
+        if auto_review:
+            # Compare names to the very targets validated by _prepare_changes.
+            protected = {path for path in prepared if _protected_change(path)}
+            named = {path for path in requested if _protected_change(path)}
+            implicit = protected != named
+            ordinary = not protected and not named
+            if ordinary and all(
+                redact_text(text) == text for pair in prepared.values() for text in pair if text
+            ):
+                return Result.success(ordinary=True)
+        diff = _edit_diff(prepared)
         preview = redact_text(diff)
+        if ordinary and preview == diff:
+            return Result.success(ordinary=True)
         if len(preview.encode("utf-8")) > 12_000:
             saved = outputs.save(preview)
             preview = (
                 bound_text(preview, max_bytes=12_000).text
                 + f"\nFull diff: {saved['output']}"
             )
-        return Result.success(preview, complete=preview == diff)
+        return Result.success(preview, complete=preview == diff, implicit=implicit)
     except (OSError, ValueError, KeyError, TypeError) as error:
         return Result.failure(
             f"File change cannot be applied: {redact_text(str(error))}",
@@ -406,7 +459,12 @@ def _edit_stats(changes):
 
 
 def edit_preview(arguments: dict) -> str:
-    """Preview against current bytes; execution independently revalidates snapshots."""
+    """Preview against current bytes. Execution independently revalidates snapshots."""
+    prepared, _ = _preview_targets(arguments)
+    return _edit_diff(prepared)
+
+
+def _preview_targets(arguments: dict):
     if "content" in arguments:
         arguments = _write_batch(**arguments)
     single = any(arguments.get(key) is not None for key in ("path", "old", "new", "snapshot_id"))
@@ -415,7 +473,13 @@ def edit_preview(arguments: dict) -> str:
     if arguments.get("creates") and single and not arguments.get("snapshot_id"):
         raise ValueError("Put new paths inside creates. Omit top-level path, old and new. Use edits for replacements.")
     edits = arguments.get("edits") or ([arguments] if single else [])
-    prepared = _prepare_changes(edits, arguments.get("creates") or [], require_snapshots=False)
+    creates = arguments.get("creates") or []
+    prepared = _prepare_changes(edits, creates, require_snapshots=False)
+    requested = {Path(os.path.abspath(workspace_root() / item["path"])) for item in (*edits, *creates)}
+    return prepared, requested
+
+
+def _edit_diff(prepared) -> str:
     chunks, added, removed = [], 0, 0
     for path, (before, after) in prepared.items():
         relative = str(path.relative_to(workspace_root()))

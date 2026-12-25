@@ -156,7 +156,7 @@ def handle_permission_command(args: list[str], context: Session | None = None):
     else:
         descriptions = {
             "default": tr("Allow read-only checks, ask before edits and other commands", "放行只读检查，编辑和其他命令先询问"),
-            "auto-review": tr("Let the model review commands and file changes against your request", "由模型按本轮要求审核命令和文件修改"),
+            "auto-review": tr("Allow routine queries and project edits, review protected files and other commands", "放行常见只读查询和普通项目编辑，审核受保护文件和其他命令"),
             "full-access": tr("Run tools without approval", "直接运行工具，跳过审批"),
         }
         mode = ui.prompt_select(

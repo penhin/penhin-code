@@ -550,23 +550,23 @@ def test_full_access_shell_creation(tmp_path, make_runner):
 def test_auto_review_allows_inspection_reviews_edit_and_waits_for_uncertain_shell(
     tmp_path, make_runner
 ):
-    (tmp_path / "note.txt").write_text("before")
+    (tmp_path / ".gitmodules").write_text("before")
     runner, provider = make_runner(
-        call("read", {"path": "note.txt"}, "read-1"),
-        call("edit", {"path": "note.txt", "old": "before", "new": "after"}, "edit-1"),
+        call("read", {"path": ".gitmodules"}, "read-1"),
+        call("edit", {"path": ".gitmodules", "old": "before", "new": "after"}, "edit-1"),
         text("ASK_USER"),
         call("bash", {"command": "pwd"}, "bash-1"),
-        call("bash", {"command": "printf content > created.txt"}, "bash-2"),
+        call("bash", {"command": "printf content | tee created.txt"}, "bash-2"),
         text("ASK_USER"), text(),
         mode="auto-review",
     )
     assert runner.run("inspect and update").status == "waiting"
-    assert (tmp_path / "note.txt").read_text() == "before"
+    assert (tmp_path / ".gitmodules").read_text() == "before"
     assert not (tmp_path / "created.txt").exists()
     assert [item["error"] for item in results(runner)] == [None]
     assert "-before" in runner.input_request.message
     assert runner.resume(runner.input_request.id, "1").status == "waiting"
-    assert (tmp_path / "note.txt").read_text() == "after"
+    assert (tmp_path / ".gitmodules").read_text() == "after"
     assert [item["error"] for item in results(runner)] == [None, None, None]
     assert len(provider.requests) == 6
     assert runner.resume(runner.input_request.id, "1").status == "complete"

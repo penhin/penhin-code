@@ -27,7 +27,7 @@ from pydantic import Field, model_validator
 from penhin_code.agent.context import WORKER_REPORT_PREFIX, create_compactor, prepare_context, visible_requests
 from penhin_code.agent.report import CodingReport
 from penhin_code.coordinator.tasks import TaskPlan
-from penhin_code.permissions import ApprovalAction, ApprovalFlow, normalize_permission_mode
+from penhin_code.permissions import ApprovalAction, ApprovalFlow, normalize_permission_mode, remote_fingerprints
 from penhin_code.interaction import Choice, InputRequest
 from penhin_code.result import Result
 from penhin_code.modules import EnhancementManager
@@ -961,12 +961,13 @@ class Session:
             except (ValueError, RuntimeError, OSError) as error:
                 return Permission("deny", str(error))
         task = ""
-        preexisting = None
+        preexisting = initial_remotes = None
         if self._approved_call is not None and self._approved_call == _context.invocation_id:
             self._approved_call = None
         elif self.permission_mode == "auto-review" and (item.name == "bash" or changes_files):
             # Only actual user turns and their steering, never tool output or earlier requests.
             state = self.core.state
+            initial_remotes = state.metadata.get("review_remotes")
             start = state.metadata.get("review_start")
             if start is not None:
                 task = "\n".join(list(visible_requests(state))[start:])
@@ -974,7 +975,7 @@ class Session:
             if dirty is not None:
                 preexisting = bool(dirty)
         return self.approval.permission(
-            item, arguments, task=task, preexisting=preexisting,
+            item, arguments, task=task, preexisting=preexisting, initial_remotes=initial_remotes,
             mode=self.permission_mode,
             planning_active=self.planning.active,
             runtime=self.model,
@@ -1150,6 +1151,9 @@ class Session:
             # Consume a queued assignment only as its own turn starts. Tasks
             # still waiting for a worker stay resumable across terminal exits.
             changes = {}
+            if self.permission_mode == "auto-review" and "review_remotes" not in metadata:
+                # Do not elevate remotes added before a mid-session switch to auto-review.
+                changes["review_remotes"] = remote_fingerprints() if not state.messages else {}
             if queued:
                 changes["queued_task"] = None
             elif self.mode == "coordinator":

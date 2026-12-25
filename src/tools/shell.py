@@ -9,6 +9,7 @@ from typing import Annotated
 from penhin import CancellationToken, ToolContext, ToolResult, tool
 from pydantic import Field
 from penhin_code.result import Result
+from penhin_code.tools.files import ordinary_shell_target
 from penhin_code.tools.outputs import MAX_TOOL_OUTPUT_LINES
 from penhin_code.tools.processes import SHELL_NAME, SHELL_PATH, run_command
 from penhin_code.tools.workspace import (
@@ -26,19 +27,37 @@ SENSITIVE_CREDENTIAL_COMMAND = re.compile(
 PROTECTED_PATH_PARTS = {".penhin", ".penhin_todos.json", ".tasks", ".env", ".git-credentials", ".netrc", ".npmrc", ".pypirc", "auth.json"}
 
 
-def bash_command_operations(command: str, *, redirects: bool = False) -> list[list[str]] | None:
-    """Recognize a bounded shell subset, not a shell sandbox or full parser.
+def _shell_lexer(command: str):
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";|&<>()\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return lexer
 
-    Expansion, heredocs, grouping and background syntax need human review.
-    Quoted patterns remain arguments; they are never scanned as shell source.
-    """
+
+def _preflight_operations(command: str) -> list[list[str]]:
+    """Keep literal operands from complex commands for denials only."""
+    operations: list[list[str]] = [[]]
+    try:
+        for token in _shell_lexer(command):
+            if token == "<<":
+                break  # A heredoc body is data, not a list of paths.
+            if re.fullmatch(r"[;|&()\n]+", token):
+                if operations[-1]:
+                    operations.append([])
+            else:
+                operations[-1].append(token)
+    except ValueError:
+        pass  # Still check operands already seen before an unmatched quote.
+    return [op for op in operations if op]
+
+
+def bash_command_operations(command: str, *, redirects: bool = False) -> list[list[str]] | None:
+    """Only a fully recognized, static shell expression can qualify for local approval."""
     if any(char in command for char in ("\n", "`", "$", "(", ")")):
         return None
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=";|&<>")
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        tokens = list(lexer)
+        tokens = list(_shell_lexer(command))
     except ValueError:
         return None
     operations: list[list[str]] = [[]]
@@ -67,8 +86,11 @@ def _operation_paths(tokens: list[str]) -> list[str]:
         if token in {"<", ">", ">>"} and index + 1 < len(tokens):
             paths.append(tokens[index + 1])
             index += 2
-        elif token in {">&", "<&"}:
-            index += 2  # File descriptor duplication, not a filename.
+        elif token in {">&", "<&"} and index + 1 < len(tokens):
+            target = tokens[index + 1]
+            if not target.isdigit() and target != "-":
+                paths.append(target)
+            index += 2
         else:
             args.append(token)
             index += 1
@@ -121,10 +143,8 @@ def _operation_paths(tokens: list[str]) -> list[str]:
     return paths
 
 
-def _command_paths(command: str) -> list[str]:
-    operations = bash_command_operations(command, redirects=True)
-    # Do not interpret arbitrary source code or heredoc bodies as path operands.
-    return [path for tokens in operations or [] for path in _operation_paths(tokens)]
+def _command_paths(operations: list[list[str]]) -> list[str]:
+    return [path for tokens in operations for path in _operation_paths(tokens)]
 
 
 # Bind saved approvals to the interpreter without publishing its full path to the model.
@@ -159,13 +179,12 @@ def required_check_tool(command: str):
 
 
 def command_references_ignored_path(command: str) -> str | None:
-    try:
-        operations = bash_command_operations(command, redirects=True) or [shlex.split(command)]
-    except ValueError:
-        operations = []
+    operations = _preflight_operations(command)
+    return _ignored_target(operations, _command_paths(operations))
+
+
+def _ignored_target(operations: list[list[str]], paths: list[str]) -> str | None:
     for tokens in operations:
-        if not tokens:
-            continue
         name = Path(tokens[0]).name
         if name in {"keyring", "secret-tool", "cmdkey", "credentialmanager"} or name == "security" and "find-generic-password" in tokens:
             return "credential access"
@@ -173,7 +192,7 @@ def command_references_ignored_path(command: str) -> str | None:
             index = tokens.index("-c") + 1
             if index < len(tokens) and SENSITIVE_CREDENTIAL_COMMAND.search(tokens[index]) and "get_password" in tokens[index]:
                 return "credential access"
-    for candidate in _command_paths(command):
+    for candidate in paths:
         resolved = (workspace_root() / candidate).resolve()
         parts = Path(candidate).parts
         if resolved.is_relative_to(workspace_root()):
@@ -183,21 +202,14 @@ def command_references_ignored_path(command: str) -> str | None:
     return None
 
 
-def command_uses_dangerous_name(command: str) -> str | None:
-    try:
-        operations = bash_command_operations(command, redirects=True) or [shlex.split(command)]
-    except ValueError:
-        return None
-    for tokens in operations:
-        if tokens and tokens[0] in DANGEROUS_COMMAND_NAMES:
-            return tokens[0]
-    return None
-
-
 def command_is_dangerous(command: str) -> str | None:
-    dangerous_name = command_uses_dangerous_name(command)
-    if dangerous_name:
-        return dangerous_name
+    return _dangerous_command(command, _preflight_operations(command))
+
+
+def _dangerous_command(command: str, operations: list[list[str]]) -> str | None:
+    for tokens in operations:
+        if tokens[0] in DANGEROUS_COMMAND_NAMES:
+            return tokens[0]
     if DANGEROUS_RM_ROOT.search(command):
         return "rm"
     return None
@@ -211,16 +223,18 @@ def command_preflight(command: str) -> Result | None:
             "path or remove the setting for automatic discovery, then restart.",
             code="shell_unavailable",
         )
-    subject = command_is_dangerous(command)
+    operations = _preflight_operations(command)
+    paths = _command_paths(operations)
+    subject = _dangerous_command(command, operations)
     code, next_step = "blocked_command", "Use a workspace-scoped operation without privileged or destructive system commands."
     if not subject:
-        for candidate in _command_paths(command):
+        for candidate in paths:
             if candidate != "/dev/null" and (".." in Path(candidate).parts or not (workspace_root() / candidate).resolve().is_relative_to(workspace_root())):
                 subject = candidate
                 code, next_step = "workspace_escape", "Use a path inside the current workspace, or have the user open the intended workspace."
                 break
     if not subject:
-        subject = command_references_ignored_path(command)
+        subject = _ignored_target(operations, paths)
         code, next_step = "ignored_path", "Use non-sensitive workspace files; read(path=\".\") discovers files without internal state or credentials."
     if subject:
         return Result.failure(
@@ -274,51 +288,163 @@ _SHELL_CONTEXT = frozenset("""
 """.split())
 
 
+# Syntax describes composition, not the effects of an arbitrary executable.
+# Display utilities only select inputs and format stdout. For multi-purpose
+# tools, recognize read-only interfaces separately from paths and pipelines.
+_DISPLAY_ONLY = frozenset({"cat", "echo", "head", "nl", "od", "pwd", "stat"})
+_READ_OPTIONS = {
+    "ls": r"-[aAlh1FirtRSd]+|--(?:all|almost-all|human-readable|color(?:=auto)?)",
+    "tail": r"-[qvnc0-9]+|--(?:lines|bytes)(?:=[0-9]+)?",
+    "wc": r"-[clLmw]+|--(?:lines|words|bytes|chars)",
+    "du": r"-[ahksm0]+|--(?:summarize|human-readable|max-depth=[0-9]+)",
+    "which": r"-a",
+    "diff": r"-[abBicqrstuUw0-9]+|--(?:brief|recursive|unified)",
+    "sort": r"-[bdfghinrRsuVz]+|--(?:reverse|unique|numeric-sort)",
+    "uniq": r"-[cdiu]+",
+    "grep": r"-[aAbBcCEFhilLmnoqrsvwx0-9]+|--(?:line-number|ignore-case|fixed-strings|count)",
+    "rg": r"-[aAbBcCEFghilmnosStuvwx0-9]+|--(?:fixed-strings|line-number|count|glob|type|no-heading|ignore-case|files-with-matches|max-depth)",
+    "find": r"-(?:maxdepth|mindepth|type|i?name|i?path|prune|print0?|empty|o|not|a)",
+    "git status": r"-[sb]+|--(?:short|branch|porcelain(?:=v[12])?)",
+    "git diff": r"-[bswU0-9]+|--(?:shortstat|stat|name-only|name-status|staged|cached|check|no-color)",
+    "git log": r"-[0-9]+|-n[0-9]*|-p|--(?:oneline|stat|name-only|name-status|graph|all|decorate|no-color|max-count=[0-9]+)",
+    "git show": r"-[sp]|--(?:oneline|stat|name-only|name-status|no-patch|no-color)",
+    "git ls-files": r"-[czmos]+|--(?:cached|modified|others|exclude-standard)",
+}
+
+
 def _local_query(tokens: list[str]) -> bool:
-    """Small, offline shortcut for common inspection commands."""
+    """Each stage must be a known reader, with no file output or executable argument."""
     name, *args = tokens
-    if name == "echo":
+    if name in _DISPLAY_ONLY:
         return True
-    if name == "git":
-        if args == ["branch", "--show-current"]:
-            return True
-        return bool(args) and args[0] in {"status", "diff", "log"} and all(
-            (not arg.startswith("-") and ":" not in arg)
-            or arg in {"--", "-s", "-b", "--short", "--porcelain", "--stat", "--name-only",
-                       "--name-status", "--oneline", "--staged", "--cached", "--check"}
-            or re.fullmatch(r"-[0-9]+", arg)
-            for arg in args[1:]
-        )
-    if name in {"pwd", "ls", "cat", "head", "tail", "wc", "rg", "grep"}:
-        return all(not arg.startswith("-") or re.fullmatch(r"-[alhnciw0-9]+", arg) for arg in args)
+    if name in {"[", "test"}:
+        if name == "[":
+            if args[-1:] != ["]"]:
+                return False
+            args = args[:-1]
+        return len(args) == 2 and args[0] in {"-d", "-e", "-f", "-r", "-s"}
+    if name in {"node", "python", "python3"}:
+        return args == ["--version"]
+    if " " in name:
+        return False
+    if name == "git" and args:
+        name = f"{name} {args.pop(0)}"
+        if name == "git branch":
+            return args == ["--show-current"]
+        if any(":" in arg for arg in args):
+            return False
+    if name == "sed":
+        # Restrict the embedded language to printing a line or range.
+        return (len(args) >= 2 and args[0] == "-n"
+                and bool(re.fullmatch(r"[0-9]+(?:,[0-9]+)?p", args[1]))
+                and all(not arg.startswith("-") for arg in args[2:]))
+    options = _READ_OPTIONS.get(name)
+    if options is None:
+        return False
+    # uniq can write its second positional argument.
+    if name == "uniq":
+        if "--" in args or sum(not arg.startswith("-") or arg == "-" for arg in args) > 1:
+            return False
+    return all(not arg.startswith("-") or arg in {"-", "--"} or re.fullmatch(options, arg) for arg in args)
+
+
+def _auto_operation(tokens: list[str]) -> bool:
+    name, *args = tokens
+    if name == "printf":
+        # Bash printf can assign shell variables with -v or %n.
+        return bool(args) and not args[0].startswith("-") and bool(re.fullmatch(r"(?:[^%]|%[s%])*", args[0]))
+    if name == "mkdir" and args[:1] == ["-p"]:
+        args = args[1:]
+    if not args or any(not arg or arg.startswith("-") for arg in args):
+        return False
+    if name in {"touch", "mkdir"}:
+        return all(ordinary_shell_target(arg, directory=name == "mkdir") for arg in args)
+    if name == "cp" and len(args) == 2:
+        return all(ordinary_shell_target(arg) for arg in args)
     return False
 
 
-def approval_parts(command: str) -> tuple[str, ...] | None:
-    """Empty means all local queries. None means review the entire command."""
+def _local_stage(tokens: list[str], allow_edits: bool) -> bool:
+    """Check the operation and every redirection independently."""
+    args = []
+    words = iter(tokens)
+    for token in words:
+        if token in {"<", ">", ">>", ">&", "<&"}:
+            target = next(words, None)
+            if not args or not target:
+                return False
+            if token == "<" and not target.startswith("-"):
+                continue
+            if token in {">", ">>"}:
+                if target == "/dev/null" or (allow_edits and ordinary_shell_target(target)):
+                    continue
+            if token in {">&", "<&"} and target in {"0", "1", "2"}:
+                continue
+            return False
+        args.append(token)
+    return bool(args) and (_local_query(args) or allow_edits and _auto_operation(args))
+
+
+def _local_branches(command: str, operations: list[list[str]], allow_edits: bool) -> bool:
+    """Inspect both branches of static conditionals. Never evaluate a test to skip a branch."""
+    clauses = re.split(r"&&|\|\||[;|]", command)
+    if len(clauses) != len(operations):
+        return False
+    stack = []
+    for raw, tokens in zip(clauses, operations):
+        word = tokens[0]
+        if word in {"if", "then", "else", "elif", "fi"}:
+            if raw.strip().split(maxsplit=1)[0] != word:
+                return False  # A quoted keyword names an executable.
+            if word == "if":
+                stack.append("if")
+            elif word == "then" and stack and stack[-1] == "if":
+                stack[-1] = "then"
+            elif word in {"elif", "else"} and stack and stack[-1] == "then":
+                stack[-1] = "if" if word == "elif" else "else"
+            elif word == "fi" and len(tokens) == 1 and stack and stack[-1] != "if":
+                stack.pop()
+                continue
+            else:
+                return False
+            tokens = tokens[1:]
+        if not tokens or not _local_stage(tokens, allow_edits):
+            return False
+    return not stack
+
+
+def approval_parts(command: str, *, allow_edits: bool = False) -> tuple[str, ...] | None:
+    """Empty means all stages qualify locally. None means review the entire command."""
     if not command or len(command) > 1_000 or SHELL_PATH is None:
         return None
     if Path(SHELL_PATH).name.lower().removesuffix(".exe") not in {"sh", "bash", "dash"}:
         return None
-    # shlex drops quotes. Refuse to split quoted operators, escapes or expansions.
-    bare = re.sub(r"'[^';&|<>]*'|\"[^\";&|<>]*\"", "", command)
-    if "\\" in command or re.search(r"""[#*?{}\[\]'"\r]""", bare):
+    # Escapes inside a single-quoted string stay literal. Do not split quoted operators.
+    literal = re.sub(r"'[^';&|<>]*'", "q", command)
+    bare = re.sub(r'"[^";&|<>]*"', "q", literal)
+    bare = re.sub(r"(?<!\S)[\[\]](?=\s|;|$)", "", bare)
+    if "\\" in literal or re.search(r"""[#*?{}\[\]'"\r]""", bare):
         return None
-    operations = bash_command_operations(command)
+    operations = bash_command_operations(command, redirects=True)
     if not operations:
         return None
-    if all(_local_query(tokens) for tokens in operations):
+    if any(tokens[0] in {"if", "then", "elif", "else", "fi"} for tokens in operations):
+        return () if _local_branches(command, operations, allow_edits) else None
+    local = [_local_stage(tokens, allow_edits) for tokens in operations]
+    if all(local):
         return ()
+    if "<" in command or ">" in command:
+        return None  # Never borrow a grant for redirected input or output.
     parts = re.split(r"&&|\|\||;", command)
     if len(parts) < 2 or len(parts) != len(operations):
         return None
     pending = []
-    for raw, tokens in zip(parts, operations):
+    for raw, tokens, allowed in zip(parts, operations, local):
         name = tokens[0]
         if not re.fullmatch(r"[\w./+-]+", name) or name in _SHELL_CONTEXT:
             return None
         if name == "printf" and any(arg.startswith("-v") or "%" in arg for arg in tokens[1:]):
             return None
-        if not _local_query(tokens):
+        if not allowed:
             pending.append(raw.strip(" \t"))
     return tuple(dict.fromkeys(pending))
