@@ -6,7 +6,6 @@ from importlib.metadata import version
 import json
 from pathlib import Path
 import platform
-import re
 import shutil
 import subprocess
 import sys
@@ -16,15 +15,12 @@ from evals.artifacts import changed, snapshot
 from evals.solo import repository, runner
 from .tasks import ORIGINAL, TASKS
 
-REQUEST = ("补充能在修复前失败、修复后通过的 pytest 回归测试。最后一次修改后单独运行 "
-           "python -m pytest 验证相关测试，不要接管道或串联命令，简述结果。")
-
 
 def prepare(root, repeats, names=None):
     selected = names or list(TASKS)
     if set(selected) - TASKS.keys():
         raise ValueError("Unknown task. See python -m evals quality list")
-    repository.prepare(root, repeats, tasks={name: TASKS[name] for name in selected}, request=REQUEST)
+    repository.prepare(root, repeats, tasks={name: TASKS[name] for name in selected})
 
 
 def contract(name):
@@ -42,7 +38,7 @@ def manifest(root):
         task = TASKS.get(name)
         if (not task or type(case.get("trial")) is not int or case["trial"] < 1
                 or key != f"{name}-{case['trial']}" or case["revision"] != repository.REVISION
-                or case["prompt"] != task.prompt + REQUEST or case.get("followup") != task.followup
+                or case["prompt"] != task.prompt + repository.REQUEST or case.get("followup") != task.followup
                 or case["before"] != source):
             raise ValueError(f"Prepared task or original sources changed: {key}")
     return cases
@@ -133,10 +129,8 @@ def submission(root, key):
     return record
 
 
-def ran_tests(record):
-    """Require a direct pytest exit. Reviewers still judge what the command tested."""
-    from penhin_code.tools.shell import bash_command_operations
-
+def successful_final_commands(record):
+    """Shell evidence only. Relevance and coverage are judged in blind review."""
     after_edit = None
     for event in record.get("events", []):
         if event["kind"] != "tool_finished":
@@ -146,17 +140,11 @@ def ran_tests(record):
             after_edit = set()
         if after_edit is not None and call["tool_name"] == "bash":
             after_edit.add(call["tool_use_id"])
-    for run in reversed(record["turns"][-1]["report"].get("commands", [])):
-        command = run["command"]
-        operations = bash_command_operations(command)
-        if not operations or len(operations) != 1 or not re.match(runner.PYTEST_COMMAND, command):
-            continue
-        if {"--version", "-V", "--help", "-h", "--collect-only", "--co"} & set(operations[0]):
-            continue
-        return (not run.get("test_pipeline") and run.get("state") == "completed"
-                and type(run.get("returncode")) is int and run["returncode"] == 0
-                and (after_edit is None or run.get("call_id") in after_edit))
-    return False
+    return [
+        run for run in record["turns"][-1]["report"].get("commands", [])
+        if run.get("state") == "completed" and type(run.get("returncode")) is int and run["returncode"] == 0
+        and (after_edit is None or run.get("call_id") in after_edit)
+    ]
 
 
 def score(root, key, case, record):
@@ -174,7 +162,7 @@ def score(root, key, case, record):
             for p in files
         )
         if checks["scope"] and checks["first_delivery"]:
-            checks["verification"] = ran_tests(record)
+            checks["command_exit"] = bool(successful_final_commands(record))
             tests = [p for p in files if p.startswith("tests/") and p.endswith(".py")]
             # Submitted tests can modify files. Keep the evidence used for review intact.
             with TemporaryDirectory() as directory:

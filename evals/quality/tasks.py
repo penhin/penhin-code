@@ -59,10 +59,6 @@ TASKS = {
         ("tests/test_ux_questions.py",),
         "再检查歧义。重复的选项 key 或两个不同选项共用同一非空 action 都要在创建时抛 ValueError。"
         "多个空 action 合法，保留本地化显示和旧 ID。补测试并验证。"),
-    "hints": Task(
-        "让 workspace_info 的 test_command_hint 与实际项目一致。有 pytest.ini 或 pyproject.toml 时"
-        "优先使用已存在的 .venv/Scripts/python.exe，其次 .venv/bin/python，均无则 python。"
-        "统一拼接 -m pytest -q，输出相对路径和正斜杠。没有项目标志时返回原来的短横线。", WORKSPACE),
     "preview": Task(
         "工具输入卡片正好八行时也会丢掉最后一个字符并显示省略号。修复 tool_preview，"
         "恰好达到行数或字符上限时原样显示，真的超出时才用省略号，保留两种上限及敏感字段遮盖。",
@@ -71,7 +67,7 @@ TASKS = {
     "summary": Task(
         "执行汇报把某些没有可靠退出码的命令也算作通过。修复 cli.outputs.report_text 的英文和中文统计。"
         "只计入 state 为 completed 或缺少 state 且退出码为整数 0 的记录。超时、取消、"
-        "test_pipeline 为真或布尔退出码一律排除。保持原有统计格式，保留后台数量，不显示命令原文。",
+        "缺失退出码或布尔退出码一律排除。保持原有统计格式，保留后台数量，不显示命令原文。",
         ("tests/test_cli_outputs.py::test_finished_turn_has_a_compact_report_without_claiming_success",)),
     "reset": Task(
         "在 config 增加 forget_model_selection(provider)，一次写入清掉指定服务商的已选模型和推理级别。"

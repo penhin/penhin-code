@@ -177,19 +177,6 @@ def test_choices():
     assert len(request([Choice("a", "A"), Choice("b", "B")]).options) == 2
 
 
-def test_hints(tmp_path, files):
-    from penhin_code.tools.workspace import workspace_info
-
-    assert workspace_info()["test_command_hint"] == "-"
-    (tmp_path / "pytest.ini").touch()
-    for name in ("python", ".venv/bin/python", ".venv/Scripts/python.exe"):
-        if name != "python":
-            path = tmp_path / name
-            path.parent.mkdir(parents=True)
-            path.touch()
-        assert workspace_info()["test_command_hint"] == name + " -m pytest -q"
-
-
 def test_preview():
     from penhin_code.cli.tool_preview import tool_preview, MAX_TOOL_CARD_LINES, MAX_TOOL_CARD_CHARS
 
@@ -208,7 +195,7 @@ def test_summary(prefs):
 
     commands = [{"command": "HIDDEN", "returncode": 0, **extra} for extra in (
         {}, {"state": "completed"}, {"state": "running"}, {"state": "failed"},
-        {"test_pipeline": True}, {"cancelled": True}, {"timeout": True}, {"returncode": False},
+        {"returncode": None}, {"cancelled": True}, {"timeout": True}, {"returncode": False},
     )]
     for lang, expected in (("en", "8 recorded, 2 exited with code 0"), ("zh", "共 8 条记录，2 条退出码为 0")):
         prefs.set_language(lang)

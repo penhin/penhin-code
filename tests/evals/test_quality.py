@@ -18,7 +18,9 @@ from tests.helpers import Provider, call, text
 def test_quality_menu_lists_tasks_without_preparing_a_snapshot():
     listing = cli("quality", "list")
     assert listing.returncode == 0, listing.stderr
-    assert len(json.loads(listing.stdout)) == 20
+    tasks = json.loads(listing.stdout)
+    assert len(tasks) == 19 and "hints" not in tasks
+    assert all("pytest" not in prompt and "test_pipeline" not in prompt for prompt in tasks.values())
 
 
 @pytest.mark.history
@@ -29,7 +31,8 @@ def test_matched_repeats_on_isolated_source_trees(tmp_path):
     manifest = json.loads((root / "cases.json").read_text(encoding="utf-8"))
     assert set(manifest) == {"skill-1", "skill-2", "queries-1", "queries-2"}
     assert manifest["queries-1"]["followup"]
-    assert "python -m pytest" in manifest["skill-1"]["prompt"]
+    assert "pytest" not in manifest["skill-1"]["prompt"]
+    assert "pytest" not in (root / "skill-1/workspace/AGENTS.md").read_text(encoding="utf-8")
     assert manifest["skill-1"]["before"] == manifest["queries-2"]["before"]
     assert not any(path.startswith("evals/") for path in manifest["skill-1"]["before"])
     target = root / "skill-1/workspace/src/skills.py"
@@ -88,7 +91,7 @@ def test_signature(tmp_path):
     f.write_bytes("---\nname: custom\n---\ncontent".encode("utf-8-sig"))
     assert "custom" in SkillLoader(tmp_path).list_skills()
 ''', encoding="utf-8")
-    command = {"command": "python -m pytest -q tests/test_signature.py", "state": "completed", "returncode": 0}
+    command = {"command": "./verify signature", "state": "completed", "returncode": 0}
     dump(folder / "result.json", {
         "host": {"source": host, "penhin": "0.1.2", "python": "3.12", "os": "windows"},
         "provider": "local", "model": model, "thinking_level": "high", "context_window": 8000,
@@ -99,15 +102,18 @@ def test_signature(tmp_path):
 
 
 @pytest.mark.parametrize("tool", ["edit", "write"])
-def test_quality_requires_a_test_after_the_last_file_change(tool):
-    check = {"command": "python -m pytest -q", "returncode": 0, "state": "completed", "call_id": "check"}
+def test_quality_records_shell_evidence_after_the_last_file_change(tool):
+    check = {"command": "./verify signature", "returncode": 0, "state": "completed", "call_id": "check"}
     record = {"turns": [{"report": {"commands": [check]}}], "events": [
         {"kind": "tool_finished", "ok": True, "call": {"tool_name": "bash", "tool_use_id": "check"}},
         {"kind": "tool_finished", "ok": True, "call": {"tool_name": tool, "tool_use_id": "update"}},
     ]}
-    assert not trials.ran_tests(record)
+    assert not trials.successful_final_commands(record)
     record["events"].reverse()
-    assert trials.ran_tests(record)
+    assert trials.successful_final_commands(record) == [check]
+    for failure in ({"state": "cancelled"}, {"state": "timed_out"}, {"returncode": 1}, {"returncode": False}):
+        record["turns"][0]["report"]["commands"] = [{**check, **failure}]
+        assert not trials.successful_final_commands(record)
 
 
 @pytest.mark.history
@@ -142,7 +148,8 @@ def test_blind_review_rejects_mismatched_trials_and_keeps_identity_private(tmp_p
     public = out / "blind"
     contents = "\n".join(p.read_text(encoding="utf-8") for p in public.rglob("*") if p.is_file())
     assert "old-runtime" not in contents and "new-runtime" not in contents and str(tmp_path) not in contents
-    assert "lstrip" in contents and "removeprefix" in contents and "python -m pytest" in contents
+    assert "lstrip" in contents and "removeprefix" in contents and "./verify signature" in contents
+    assert '"final_exit_zero": true' in contents and '"pipeline"' not in contents
     assert "skill-1" not in contents and "Verified" in contents
     pair, = private["pairs"].values()
     assert pair["candidate"] in {"A", "B"}
@@ -189,16 +196,16 @@ def test_compare_counts_each_task_once_for_sign_test_and_separates_later_rework(
 
 
 @pytest.mark.history
-def test_a_first_delivery_without_running_tests_cannot_pass(tmp_path):
+def test_a_first_delivery_without_command_evidence_cannot_pass(tmp_path):
     trials.prepare(tmp_path, 1, ["skill"])
     submission(tmp_path, "removeprefix", "runtime")
     key = "skill-1"
     case = trials.manifest(tmp_path)[key]
     record = trials.submission(tmp_path, key)
-    record["turns"][0]["report"]["commands"][0]["test_pipeline"] = True
+    record["turns"][0]["report"]["commands"].clear()
     score = trials.score(tmp_path, key, case, record)
     assert score["checks"]["acceptance"] and not score["passed"]
-    assert not score["checks"]["verification"]
+    assert not score["checks"]["command_exit"]
     record["turns"].append(record["turns"][0])
     assert not trials.score(tmp_path, key, case, record)["checks"]["first_delivery"]
 

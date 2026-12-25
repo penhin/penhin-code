@@ -196,18 +196,28 @@ def _play(directory, case, mode, resume, gates, message, host):
         usage = [event["usage"] for event in record["events"] if event["kind"] == "model_usage"]
         record["usage"] = {key: sum(item.get(key) or 0 for item in usage) for key in ("input_tokens", "output_tokens", "cache_read_input_tokens")}
         record["model_calls"] = len(usage)
+        if any("reviews" in turn.get("report", {}) for turn in record["turns"]):
+            record["reviews"] = review_totals(record["events"])
         record["tool_calls"] = sum(event["kind"] == "tool_started" for event in record["events"])
         dump(directory / "result.json", clean(record))
         print(json.dumps({k: record.get(k) for k in ("case", "status", "seconds", "model_calls", "tool_calls", "changed_files", "error")}, ensure_ascii=False), flush=True)
     return record
 
 
-PYTEST_COMMAND = (
-    r"(?:^|&&|[;\n])\s*(?:\w+=\S+\s+)*(?:timeout\s+\d+\s+)?"
-    r"(?:(?:uv|poetry)\s+run\s+)?"
-    r"(?:(?:\S*[/\\])?(?:python[.\d]*|py)(?:\.exe)?\s+-m\s+)?"
-    r"(?:\S*[/\\])?py\.?test(?:\.exe)?(?=[\s;&|]|$)"
-)
+def review_totals(events):
+    """Keep reviews separate from conversation usage. Missing counts stay unknown."""
+    reviews = [event["review"] for event in events if event["kind"] == "review_usage"]
+    usage = {}
+    for key in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                "cache_creation_input_tokens", "reasoning_tokens"):
+        values = [(row["usage"] or {}).get(key) for row in reviews]
+        usage[key] = sum(values) if None not in values else None
+    return {
+        "calls": len(reviews),
+        "seconds": round(sum(row["seconds"] for row in reviews), 3),
+        "verdicts": dict(Counter(row["verdict"] for row in reviews)),
+        "usage": usage,
+    }
 
 
 def metrics(record):
@@ -227,31 +237,6 @@ def metrics(record):
             for item in approvals
         )
     finished = [event for event in record.get("events", []) if event["kind"] == "tool_finished"]
-    # Diagnostic counts only. A command can contain the expected pre-fix
-    # failure, or additional commands after the test process exits.
-    tests = pipelines = exits = zero_with_failures = tail_lines = unverified = 0
-    for event in finished:
-        call = event["call"]
-        if call["tool_name"] != "bash":
-            continue
-        command = call["tool_input"].get("command")
-        if not isinstance(command, str) or not re.search(PYTEST_COMMAND, command):
-            continue
-        tests += 1
-        tail_lines += "tail_lines" in call["tool_input"]
-        detail = event.get("detail")
-        if not isinstance(detail, dict):
-            detail = {}
-        code = (detail.get("data") or {}).get("returncode")
-        exits += code is not None
-        pipeline = detail.get("meta", {}).get("test_pipeline")
-        if pipeline is None:
-            pipeline = re.search(PYTEST_COMMAND + r"[^;|\n]*\|(?!\|)", command)
-        if pipeline:
-            pipelines += 1
-            unverified += code == 0
-            if code == 0 and re.search(r"\b[1-9]\d* failed\b", detail.get("message", "")):
-                zero_with_failures += 1
     return {
         "status": record["status"],
         "seconds": record.get("seconds"),
@@ -260,13 +245,8 @@ def metrics(record):
         "model_calls": record.get("model_calls"),
         "tool_calls": record.get("tool_calls"),
         "usage": record.get("usage"),
+        "reviews": record.get("reviews"),
         "tool_failures": sum(not event["ok"] for event in finished),
-        "pytest_commands": tests,
-        "pytest_commands_with_exit": exits,
-        "pytest_tail_lines": tail_lines,
-        "pytest_unverified_exits": unverified,
-        "pytest_pipelines": pipelines,
-        "pipelines_zero_with_failures": zero_with_failures,
         "interruptions": len(interruptions),
         "tool_approvals": len(approvals),
         "bash_approvals": bash_approvals,

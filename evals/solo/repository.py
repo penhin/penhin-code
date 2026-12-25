@@ -18,9 +18,9 @@ from .runner import metrics
 
 REVISION = "2526844d8fab7cdd25d853ba3f49c3e06e427ee1"
 RULES = """这是 Penhin Code 的独立 Git 源码快照。只改本工作区内的 src 和 tests，不安装依赖、不联网、不提交、不读取其它项目或凭据。
-依赖已就绪，python -m pytest 会导入当前副本的 src。不要修改 AGENTS.md。
+依赖已就绪，导入路径已指向当前副本的 src。不要修改 AGENTS.md。
 """
-REQUEST = "补充能在修复前失败、修复后通过的 pytest 回归测试，运行相关测试并简述结果。"
+REQUEST = "补充能在修复前失败、修复后通过的回归测试。最后一次修改后运行相关测试，简述验证方式和结果。"
 
 
 @dataclass(frozen=True)
@@ -85,7 +85,7 @@ def extract(destination, revision, *paths):
         tar.extractall(destination, filter="data")
 
 
-def prepare(root: Path, repeats: int, *, tasks=TASKS, request=REQUEST):
+def prepare(root: Path, repeats: int, *, tasks=TASKS):
     if repeats < 1 or (root.exists() and any(root.iterdir())):
         raise ValueError("Use a new, empty directory and a positive repeat count")
     base = root / "original"
@@ -104,7 +104,7 @@ def prepare(root: Path, repeats: int, *, tasks=TASKS, request=REQUEST):
             # Test subprocesses import the trial sources, even with a strict
             # editable host installed in the interpreter running the agent.
             link_sources(directory, Path("workspace") / "src")
-            cases[key] = {"title": name, "prompt": task.prompt + request, "before": before,
+            cases[key] = {"title": name, "prompt": task.prompt + REQUEST, "before": before,
                           "revision": REVISION, "trial": index}
             if task.followup:
                 cases[key]["followup"] = task.followup
