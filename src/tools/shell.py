@@ -1,14 +1,12 @@
 """Foreground shell tool, command restrictions and review policy."""
 
 import re
-import json
-from dataclasses import dataclass
 import shlex
 import subprocess
 from pathlib import Path
 from typing import Annotated
 
-from penhin import CancellationToken, ToolContext, ToolResult, safe_value, tool
+from penhin import CancellationToken, ToolContext, ToolResult, tool
 from pydantic import Field
 from penhin_code.result import Result
 from penhin_code.tools.outputs import MAX_TOOL_OUTPUT_LINES
@@ -39,6 +37,7 @@ def bash_command_operations(command: str, *, redirects: bool = False) -> list[li
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=";|&<>")
         lexer.whitespace_split = True
+        lexer.commenters = ""
         tokens = list(lexer)
     except ValueError:
         return None
@@ -266,164 +265,60 @@ def run_bash(
         return Result.failure(redact_text(str(error)), code="command_failed")
 
 
-SAFE_SINGLE_WORD_PREFIXES = {
-    "grep",
-    "ls",
-    "pwd",
-    "pytest",
-    "rg",
-}
-
-SAFE_TWO_WORD_PREFIXES = {
-    ("git", "diff"),
-    ("git", "log"),
-    ("git", "show"),
-    ("git", "status"),
-    ("python", "-m"),
-    ("python3", "-m"),
-}
-
-def suggest_bash_prefix(command: str) -> str | None:
-    operations = bash_command_operations(command)
-    if operations is None or len(operations) != 1:
-        return None
-    tokens = operations[0]
-
-    if len(tokens) >= 2 and tuple(tokens[:2]) in SAFE_TWO_WORD_PREFIXES:
-        if tokens[:2] in (["python", "-m"], ["python3", "-m"]):
-            if len(tokens) >= 3 and tokens[2] == "pytest":
-                return " ".join(tokens[:3]) + ":*"
-            return None
-        return " ".join(tokens[:2]) + ":*"
-
-    if tokens[0] in SAFE_SINGLE_WORD_PREFIXES:
-        return tokens[0] + ":*"
-
-    return None
+# A preceding shell built-in can change the meaning of a later command.
+_SHELL_CONTEXT = frozenset("""
+    . alias bind builtin cd command declare dirs enable eval exec export getopts
+    hash let local mapfile popd pushd read readarray readonly set shift shopt
+    if then else elif fi case esac do done for in while until select time coproc function
+    source trap typeset ulimit umask unalias unset
+""".split())
 
 
-def bash_prefix_matches(command: str, prefix_rule: str) -> bool:
-    if not prefix_rule.endswith(":*"):
-        return command.strip() == prefix_rule.strip()
-
-    operations = bash_command_operations(command)
-    if operations is None or len(operations) != 1:
-        return False
-
-    prefix = prefix_rule[:-2].strip()
-    normalized_command = " ".join(operations[0])
-    return normalized_command == prefix or normalized_command.startswith(prefix + " ")
-
-
-ALLOW = "ALLOW"
-ASK_USER = "ASK_USER"
-REVIEW_SYSTEM = (
-    "You review a single developer shell command for automatic execution. "
-    "Reply with exactly ALLOW only when it is clearly routine and low risk. "
-    "Reply ASK_USER for uncertainty, writes, network access, credentials, destructive actions, "
-    "or anything outside routine local development checks."
-)
-
-
-@dataclass(frozen=True)
-class ReviewDecision:
-    decision: str
-    evidence: str
-
-
-def review_bash(command: object, runtime=None) -> ReviewDecision:
-    """Return an ephemeral decision; never persist or grant a session approval."""
-    if not isinstance(command, str) or not command.strip() or len(command) > 1_000:
-        return ReviewDecision(ASK_USER, "invalid_or_oversized")
-    operations = bash_command_operations(command)
-    if operations is None:
-        return ReviewDecision(ASK_USER, "compound_or_unsupported")
-    if command_preflight(command) is not None:
-        return ReviewDecision(ASK_USER, "high_risk_static")
-    if readonly_command_is_allowed(command):
-        return ReviewDecision(ALLOW, "static_readonly")
-    if len(operations) != 1 or operations[0][0] in READONLY_COMMANDS:
-        return ReviewDecision(ASK_USER, "unsupported_arguments")
-    try:
-        if runtime is None:
-            return ReviewDecision(ASK_USER, "reviewer_unavailable")
-        text = runtime.generate_text(
-            system=REVIEW_SYSTEM,
-            prompt=f"Command summary: {json.dumps(safe_value({'command': command}), ensure_ascii=False)}",
-            max_tokens=8,
-        ).strip()
-    except Exception:
-        return ReviewDecision(ASK_USER, "reviewer_unavailable")
-    return ReviewDecision(ALLOW if text == ALLOW else ASK_USER, "semantic" if text in {ALLOW, ASK_USER} else "reviewer_uncertain")
-
-
-PYTHON_COMMANDS = {"python", "python3", ".venv/bin/python", ".venv/Scripts/python.exe"}
-READONLY_COMMANDS = {"cat", "cd", "echo", "find", "git", "grep", "head", "ls", "pwd", "pytest", "rg", "sed", "tail", "wc"} | PYTHON_COMMANDS
-READONLY_GIT_SUBCOMMANDS = {"diff", "grep", "log", "show", "status"}
-
-
-def _known_flags(args, short: str, long: set[str], values: set[str] = frozenset()) -> bool:
-    """Accept only documented inspection flags; unknown variants need review."""
-    pending = False
-    for arg in args:
-        if pending:
-            pending = False
-        elif arg == "--":
-            return True
-        elif arg in values:
-            pending = True
-        elif arg.startswith("--"):
-            name, separator, _value = arg.partition("=")
-            if name not in long and not (separator and name in values):
-                return False
-        elif arg.startswith("-") and arg != "-":
-            if not all(char in short or char.isdigit() for char in arg[1:]):
-                return False
-    return not pending
-
-
-def _routine_operation(tokens: list[str]) -> bool:
-    name, args = tokens[0], tokens[1:]
-    if name in PYTHON_COMMANDS:
-        return args in (["--version"], ["-V"]) or len(args) >= 2 and args[0] == "-m" and args[1] in {"pytest", "unittest"}
+def _local_query(tokens: list[str]) -> bool:
+    """Small, offline shortcut for common inspection commands."""
+    name, *args = tokens
     if name == "echo":
         return True
-    if name == "cd":
-        return len(args) == 1 and not args[0].startswith("-")
-    if name == "pytest":
-        return True  # Local test execution is routine; it still runs project code.
     if name == "git":
-        return bool(args) and args[0] in READONLY_GIT_SUBCOMMANDS and _known_flags(
-            args[1:], "psbuzUnwMCRrh", {"--short", "--stat", "--numstat", "--name-only", "--name-status", "--cached", "--staged", "--check", "--oneline", "--no-pager", "--no-ext-diff", "--no-textconv", "--color", "--no-color", "--patch", "--quiet", "--exit-code", "--all", "--porcelain"},
-            {"-n", "-U", "-S", "-G", "--max-count", "--format", "--pretty", "--porcelain", "--color"},
+        if args == ["branch", "--show-current"]:
+            return True
+        return bool(args) and args[0] in {"status", "diff", "log"} and all(
+            (not arg.startswith("-") and ":" not in arg)
+            or arg in {"--", "-s", "-b", "--short", "--porcelain", "--stat", "--name-only",
+                       "--name-status", "--oneline", "--staged", "--cached", "--check"}
+            or re.fullmatch(r"-[0-9]+", arg)
+            for arg in args[1:]
         )
-    if name == "find":
-        predicates = {"-type", "-name", "-iname", "-path", "-ipath", "-maxdepth", "-mindepth"}
-        pending = False
-        for arg in args:
-            if pending:
-                pending = False
-            elif arg in predicates:
-                pending = True
-            elif arg.startswith("-") and arg not in {"-not", "-a", "-o", "-print", "-print0", "-prune"}:
-                return False
-        return not pending
-    if name == "sed":
-        # Only simple line selection, not sed's write/execute/in-place language.
-        return len(args) >= 2 and args[0] == "-n" and bool(re.fullmatch(r"\d+(?:,\$|,\d+)?p", args[1])) and all(not arg.startswith("-") for arg in args[2:])
-    flags = {
-        "ls": ("alhAFRdSrt1", {"--all", "--almost-all", "--human-readable", "--recursive", "--directory"}, set()),
-        "pwd": ("LP", set(), set()),
-        "cat": ("nbsETvA", {"--number", "--show-all"}, set()),
-        "head": ("ncvq", {"--quiet", "--verbose"}, {"-n", "-c", "--lines", "--bytes"}),
-        "tail": ("ncvq", {"--quiet", "--verbose"}, {"-n", "-c", "--lines", "--bytes"}),
-        "wc": ("lwmcL", {"--lines", "--words", "--chars", "--bytes"}, set()),
-        "rg": ("nilsoqvFwcxHNrU", {"--files", "--hidden", "--line-number", "--count", "--files-with-matches", "--fixed-strings", "--no-heading", "--ignore-case", "--no-ignore", "--no-messages"}, {"-e", "-f", "-g", "-t", "-A", "-B", "-C", "-m", "--glob", "--iglob", "--regexp", "--file", "--type", "--max-count", "--max-depth"}),
-        "grep": ("nilsqvFwcxHrRE", {"--line-number", "--count", "--fixed-strings", "--recursive", "--ignore-case"}, {"-e", "-f", "-A", "-B", "-C", "-m", "--regexp", "--file", "--include", "--exclude", "--exclude-dir"}),
-    }
-    return name in flags and _known_flags(args, *flags[name])
+    if name in {"pwd", "ls", "cat", "head", "tail", "wc", "rg", "grep"}:
+        return all(not arg.startswith("-") or re.fullmatch(r"-[alhnciw0-9]+", arg) for arg in args)
+    return False
 
 
-def readonly_command_is_allowed(command: str) -> bool:
+def approval_parts(command: str) -> tuple[str, ...] | None:
+    """Empty means all local queries. None means review the entire command."""
+    if not command or len(command) > 1_000 or SHELL_PATH is None:
+        return None
+    if Path(SHELL_PATH).name.lower().removesuffix(".exe") not in {"sh", "bash", "dash"}:
+        return None
+    # shlex drops quotes. Refuse to split quoted operators, escapes or expansions.
+    bare = re.sub(r"'[^';&|<>]*'|\"[^\";&|<>]*\"", "", command)
+    if "\\" in command or re.search(r"""[#*?{}\[\]'"\r]""", bare):
+        return None
     operations = bash_command_operations(command)
-    return bool(operations) and all(_routine_operation(tokens) for tokens in operations)
+    if not operations:
+        return None
+    if all(_local_query(tokens) for tokens in operations):
+        return ()
+    parts = re.split(r"&&|\|\||;", command)
+    if len(parts) < 2 or len(parts) != len(operations):
+        return None
+    pending = []
+    for raw, tokens in zip(parts, operations):
+        name = tokens[0]
+        if not re.fullmatch(r"[\w./+-]+", name) or name in _SHELL_CONTEXT:
+            return None
+        if name == "printf" and any(arg.startswith("-v") or "%" in arg for arg in tokens[1:]):
+            return None
+        if not _local_query(tokens):
+            pending.append(raw.strip(" \t"))
+    return tuple(dict.fromkeys(pending))

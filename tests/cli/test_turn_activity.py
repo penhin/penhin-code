@@ -44,7 +44,7 @@ def test_live_command_folds_after_answer_and_ignores_approval_time(make_runner, 
             seen.append(terminal.transcript.render())
 
     runner, provider = make_runner(
-        text("Checking now") + call("bash", {"command": "echo command-output"}),
+        text("Checking now") + call("bash", {"command": "printf command-output"}),
         text("The check is complete"), on_event=observe,
     )
     monkeypatch.setattr(ui, "active_terminal", terminal)
@@ -200,7 +200,7 @@ def test_task_status_columns_align_and_keep_detail_text(width):
 
 def test_narrow_screen_shows_command_before_approval_then_folds_it(make_runner, monkeypatch):
     adapter = main.TerminalAgentAdapter()
-    runner, provider = make_runner(call("bash", {"command": "echo check-this"}), text("Verified"), on_event=adapter.emit)
+    runner, provider = make_runner(call("bash", {"command": "printf check-this"}), text("Verified"), on_event=adapter.emit)
 
     async def exercise(pipe):
         terminal = ui.TerminalInterface(lambda _: pytest.fail("unexpected prompt"))
@@ -214,7 +214,7 @@ def test_narrow_screen_shows_command_before_approval_then_folds_it(make_runner, 
             run = asyncio.create_task(asyncio.to_thread(main.drive_session, runner, "check", adapter=adapter))
             await until(lambda: terminal._selection is not None)
             assert terminal._selection.inline
-            await until(lambda: "echo check-this" in "\n".join(screen_lines(terminal)))
+            await until(lambda: "printf check-this" in "\n".join(screen_lines(terminal)))
             assert len(provider.requests) == 1
             pipe.send_text("1\r")
             assert (await asyncio.wait_for(run, 5)).status == "complete"
@@ -222,7 +222,7 @@ def test_narrow_screen_shows_command_before_approval_then_folds_it(make_runner, 
             assert "check-this" not in terminal.transcript.render()
             assert terminal.composer.text == "preserve me"
             pipe.send_text("\x0f")
-            await until(lambda: "echo check-this" in terminal.transcript.render())
+            await until(lambda: "printf check-this" in terminal.transcript.render())
             assert len(provider.requests) == 2
         finally:
             terminal.close()

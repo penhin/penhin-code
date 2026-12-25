@@ -2,38 +2,85 @@
 
 import json
 import os
+import subprocess
 
 import pytest
 
-from penhin_code.tools.shell import ALLOW, ASK_USER, review_bash
-from penhin_code.tools.shell import run_bash
+from penhin_code.tools.shell import approval_parts, run_bash
 from penhin_code.tools.workspace import using_workspace
 from tests.helpers import call, results, text
 
 
 @pytest.mark.parametrize("command", [
     "ls; wc -l README.md; head -5 README.md",
-    "find . -type f -not -path '*/.git/*' -not -path '*/.venv/*' | head -50",
     "rg -n '/api/orders' . | head -20",
-    ".venv/bin/python -m pytest -q && git diff --stat",
-    ".venv/Scripts/python.exe -m pytest -q",
-    "cat orders.csv; echo ---; python3 --version",
-    "cd src && ls -la",
+    "cat orders.csv; echo ---; git diff --stat",
+    "git status",
+    "git diff --stat",
+    "git status && git diff --stat",
+    "git branch --show-current",
 ])
 def test_routine_compound_checks_do_not_require_review(command):
-    assert review_bash(command).decision == ALLOW
+    assert approval_parts(command) == ()
 
 
 @pytest.mark.parametrize("command", [
+    "git diff --pretty --output=note.txt", "git diff --color --output=note.txt",
+    "rg -n word#fragment . --pre command", "git status && git diff --unknown",
+    "git diff *", "git show HEAD:.env", "git diff --{stat,output=note.txt}",
+    "cd src && cat local-link", "git status " + "x" * 1000,
+    ".venv/bin/python -m pytest -q && git diff --stat",
+    "cat orders.csv; echo ---; python3 --version",
     "sed -i 's/a/b/' note.txt", "sed -n '1w out.txt' note.txt",
     "find . -delete", "find . -exec touch surprise ';'",
     "rg --pre './run' word .", "git diff --output=out.txt",
     "git diff --ext-diff", "git status; touch surprise",
+    "git branch new-branch", "git branch -D old",
+    "git branch --set-upstream-to=origin/main", "git branch --show-current --force",
     "ls > out.txt", "cat $(touch surprise)", "ls $UNTRUSTED",
     "cat ~root/.bashrc", "printf -v result hi",
 ])
 def test_mutating_flags_and_uncertain_shell_are_not_statically_allowed(command):
-    assert review_bash(command).decision == ASK_USER
+    assert approval_parts(command) != ()
+
+
+def test_session_bash_grant_ignores_preview_lines_but_keeps_timeout(make_runner):
+    command = "touch preview-lines"
+    runner, _ = make_runner(
+        call("bash", {"command": command}, "first"),
+        call("bash", {"command": command, "tail_lines": 1}, "preview"),
+        call("bash", {"command": command, "timeout_seconds": 30}, "longer"),
+        text(), mode="default",
+    )
+
+    assert runner.run("run").status == "waiting"
+    assert runner.resume(runner.input_request.id, "2").status == "waiting"
+    assert runner.core.inspect().waiting.payload["arguments"]["timeout_seconds"] == 30
+    assert runner.resume(runner.input_request.id, "1").status == "complete"
+    assert [result["error"] for result in results(runner)] == [None, None, None]
+
+
+def test_git_query_cannot_authorize_output_or_a_different_target(make_runner, tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    first = "git diff --output=one.txt"
+    second = "git diff --output=two.txt"
+    runner, _ = make_runner(
+        call("bash", {"command": "git diff --stat"}, "query"),
+        call("bash", {"command": first}, "write"),
+        call("bash", {"command": second}, "other"),
+        text(),
+    )
+
+    assert runner.run("inspect").status == "waiting"
+    assert runner.core.inspect().waiting.payload["arguments"]["command"] == first
+    assert set(dict(runner.input_request.options)) == {"1", "2", "4"}
+    with pytest.raises(ValueError):
+        runner.resume(runner.input_request.id, "3")
+    assert runner.resume(runner.input_request.id, "2").status == "waiting"
+    assert runner.core.inspect().waiting.payload["arguments"]["command"] == second
+    assert runner.resume(runner.input_request.id, "4").status == "complete"
+    assert (tmp_path / "one.txt").is_file()
+    assert not (tmp_path / "two.txt").exists()
 
 
 def test_report_counts_permission_prompts_once_through_restart_and_reply(make_runner):
@@ -41,26 +88,26 @@ def test_report_counts_permission_prompts_once_through_restart_and_reply(make_ru
     session, _ = make_runner(
         call("bash", {"command": "git status --short"}, "routine"),
         call("bash", {"command": "cat .env"}, "blocked"),
-        call("bash", {"command": command}, "requested"),
+        call("bash", {"command": command}, "requested"), text("ASK_USER"),
         mode="auto-review",
     )
     assert session.run("check").status == "waiting"
     first = session.snapshot()
-    assert first["waiting"]["payload"]["reason"] == "bash.compound_or_unsupported"
-    assert first["report"]["approval_reasons"] == {"bash.compound_or_unsupported": 1}
+    assert first["waiting"]["payload"]["reason"] == "bash.ask"
+    assert first["report"]["approval_reasons"] == {"bash.ask": 1}
     session.close()
 
     resumed, _ = make_runner(
         call("bash", {"command": command}, "granted"),
         call("edit", {"creates": [{"path": "note.txt", "content": "new"}]}, "write"),
-        text(), mode="auto-review", session_id=session.core.id,
+        text("ASK_USER"), text(), mode="auto-review", session_id=session.core.id,
     )
     assert resumed.run().status == "waiting"
     assert resumed.resume(first["request"]["id"], "2").status == "waiting"
-    assert resumed.snapshot()["waiting"]["payload"]["reason"] == "edit"
+    assert resumed.snapshot()["waiting"]["payload"]["reason"] == "edit.ask"
     assert resumed.resume(resumed.input_request.id, "4").status == "complete"
     assert resumed.snapshot()["report"]["approval_reasons"] == {
-        "bash.compound_or_unsupported": 1, "edit": 1,
+        "bash.ask": 1, "edit.ask": 1,
     }
 
 
@@ -102,7 +149,7 @@ def test_auto_review_batches_updates_and_creation_in_one_diff(tmp_path, make_run
             "creates": [{"path": "docs/new.txt", "content": "new file\n"}],
         }, "edit-1")
 
-    runner, _ = make_runner(call("read", {"path": "note.txt"}), change, text(), mode="auto-review")
+    runner, _ = make_runner(call("read", {"path": "note.txt"}), change, text("ASK_USER"), text(), mode="auto-review")
     assert runner.run("update").status == "waiting"
     assert "2 file(s)" in runner.input_request.message
     assert "--- /dev/null" in runner.input_request.message
@@ -112,7 +159,7 @@ def test_auto_review_batches_updates_and_creation_in_one_diff(tmp_path, make_run
 
 
 def test_create_rechecks_nonexistence_after_approval(tmp_path, make_runner):
-    runner, _ = make_runner(call("edit", {"creates": [{"path": "new.txt", "content": "agent"}]}), text(), mode="auto-review")
+    runner, _ = make_runner(call("edit", {"creates": [{"path": "new.txt", "content": "agent"}]}), text("ASK_USER"), text(), mode="auto-review")
     assert runner.run("create").status == "waiting"
     (tmp_path / "new.txt").write_text("user")
     assert runner.resume(runner.input_request.id, "1").status == "complete"
@@ -127,7 +174,7 @@ def test_existing_empty_file_can_be_filled_using_its_snapshot(tmp_path, make_run
         snapshot = json.loads(request.messages[-1]["content"][0]["content"])["value"]["data"]["snapshot_id"]
         return call("edit", {"path": "empty.py", "snapshot_id": snapshot, "old": "", "new": "value = 1\n"}, "edit-empty")
 
-    runner, _ = make_runner(call("read", {"path": "empty.py"}), fill, text(), mode="auto-review")
+    runner, _ = make_runner(call("read", {"path": "empty.py"}), fill, text("ASK_USER"), text(), mode="auto-review")
     assert runner.run("fill empty file").status == "waiting"
     assert "+value = 1" in runner.input_request.message
     assert runner.resume(runner.input_request.id, "1").status == "complete"
@@ -158,3 +205,45 @@ def test_exclusive_creation_preserves_a_racing_file_and_rolls_back_batch(tmp_pat
     assert original.read_text() == "before"
     assert (tmp_path / "new.txt").read_text() == "external"
     assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("command", [
+    "git status",
+    "git diff --stat",
+    "git status && git diff --stat",
+    "git branch --show-current",
+])
+def test_default_mode_runs_readonly_checks_without_approval(command, make_runner, tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    runner, _ = make_runner(call("bash", {"command": command}, "check"), text(), mode="default")
+
+    assert runner.run("inspect").status == "complete"
+    assert results(runner)[0]["error"] is None
+
+
+@pytest.mark.parametrize("command", [
+    "git diff --output=out.txt",
+    "rg --pre ./run word .",
+    "git branch new-branch",
+    "touch surprise.txt",
+    ".venv/bin/python -m pytest -q",
+])
+def test_default_mode_asks_before_unproven_commands(command, make_runner):
+    runner, _ = make_runner(call("bash", {"command": command}, "check"), text(), mode="default")
+
+    assert runner.run("inspect").status == "waiting"
+    assert runner.core.inspect().waiting.payload["arguments"]["command"] == command
+    assert set(dict(runner.input_request.options)) == {"1", "2", "4"}
+    assert runner.resume(runner.input_request.id, "4").status == "complete"
+
+
+def test_non_posix_shell_conservatively_asks(monkeypatch, make_runner):
+    import penhin_code.tools.shell as shell_module
+
+    monkeypatch.setattr(shell_module, "SHELL_PATH", "C:/Windows/System32/cmd.exe")
+    monkeypatch.setattr(shell_module, "SHELL_NAME", "cmd")
+    assert approval_parts("git status") is None
+
+    runner, _ = make_runner(call("bash", {"command": "git status"}, "check"), text(), mode="default")
+    assert runner.run("inspect").status == "waiting"
+    assert runner.resume(runner.input_request.id, "4").status == "complete"

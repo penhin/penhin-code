@@ -131,15 +131,17 @@ def test_deadline_cancels_the_model_and_keeps_a_failed_record(trial):
     assert not grade["passed"]
 
 
-@pytest.mark.parametrize("tool", ["edit", "bash"])
-def test_automatic_approval_rejects_entire_mixed_write_and_commands(trial, tmp_path, tool):
+@pytest.mark.parametrize("command", [None, "echo test > unexpected.txt", "pwd"])
+def test_automatic_approval_rejects_entire_mixed_write_and_commands(trial, tmp_path, command):
+    tool = "bash" if command else "edit"
+
     def respond(request):
         prompt = request.messages[-1]["content"]
         if isinstance(prompt, str) and "feed.json" in prompt:
             return call("delegate", {"task": "write"})
         if prompt == "write":
             if tool == "bash":
-                return call("bash", {"command": "echo test > unexpected.txt"})
+                return call("bash", {"command": command})
             return call("edit", {"creates": [
                 {"path": "feed.json", "content": "{}"}, {"path": "unexpected.txt", "content": "extra"},
             ]})

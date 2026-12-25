@@ -11,7 +11,7 @@ from dotenv import dotenv_values, load_dotenv
 from penhin import AuthService, AuthenticationRequired, CircuitBreaker, ModelClient
 from penhin.auth import CredentialStoreUnavailable, provider_auth_ids
 from penhin.auth.oauth import OAuthError
-from penhin.models import model_profiles
+from penhin.models import LLMRequest, LLMResponse, LLMUsage, model_profiles
 
 from penhin_code.auth import auth_service
 from penhin_code.config import (
@@ -65,6 +65,39 @@ def model_context_window(provider: str, model: str) -> int:
 def model_thinking_levels(provider: str, model: str) -> tuple[str, ...]:
     option = model_option(provider, model)
     return option.thinking_levels if option is not None else ()
+
+
+class ReviewProvider:
+    """One independent, non-streaming decision on the session's transport."""
+
+    retry_errors = ()  # A failed review yields to the user immediately.
+
+    def __init__(self, parent: ModelClient):
+        self.parent = parent
+        self.usage: LLMUsage | None = None
+        self.requested = False
+
+    def client(self) -> ModelClient:
+        profile = self.parent.profile
+        level = self.parent.thinking_level
+        if profile:
+            levels = profile.thinking_levels
+            current = level or profile.default_thinking_level
+            if "low" in levels and current in levels and levels.index(current) > levels.index("low"):
+                level = "low"
+        return ModelClient(
+            self, self.parent.model, provider_id=self.parent.provider_id,
+            thinking_level=level, retry_delays=(), request_options=self.parent.request_options,
+        )
+
+    def create_message(self, request: LLMRequest) -> LLMResponse:
+        # Penhin 0.1.2 has no per-call effort/usage hook on generate_text.
+        # Borrow under its lease so refresh, lifetime and ownership stay with the parent.
+        with self.parent._borrow_provider() as provider:
+            self.requested = True
+            response = provider.create_message(request)
+            self.usage = response.usage
+            return response
 
 
 def parse_model_reference(

@@ -116,7 +116,7 @@ def test_permission_guidance_follows_current_mode(make_runner):
     assert "permission mode: default" in default
     assert "permission mode: auto-review" in review
     assert "permission mode: full-access" in full
-    assert "diffs for approval" in review and "diffs for approval" not in default + full
+    assert "independent review" in review and "independent review" not in default + full
     assert all("permission_denied" not in system for system in (default, review, full))
 
 

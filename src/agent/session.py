@@ -292,6 +292,7 @@ class Session:
         self._control_depth = 0
         self._streamed = False
         self._read_for_assignment = False
+        self._approved_call = None
         self.cancellation = CancellationToken()
         self._report_id = None
         self._sync_report()
@@ -773,6 +774,9 @@ class Session:
             if self.member and self.member.required_check and any(t.name == "run_required_check" for t in tools):
                 tools = (*tools, shell.bash)
             answer = self.approval.answer(wait.payload, reply, tools)
+            if not answer:
+                for part in wait.payload.get("requires_approval", ()):
+                    self.report.record("declined_calls", self._decline_key("bash", part))
         elif wait is not None:
             if isinstance(wait.payload, dict) and wait.payload.get("kind") == "ask_user":
                 self.accept_clarification_reply(reply)
@@ -786,7 +790,13 @@ class Session:
             if self.planning.awaiting:
                 return RunResult("waiting")
             return await self._advance(new_turn=False)
-        result = await self.agent.resume(self.core, wait.id, answer, cancellation=self.cancellation)
+        # Core revalidates the call on resume. Keep preflight, skip a second model verdict.
+        if wait.kind == "permission" and answer:
+            self._approved_call = wait.call_id
+        try:
+            result = await self.agent.resume(self.core, wait.id, answer, cancellation=self.cancellation)
+        finally:
+            self._approved_call = None
         return self._after_run(result)
 
     @property
@@ -912,7 +922,12 @@ class Session:
     def _permission(self, item, arguments, _context):
         changes_files = item.name in files.FILE_CHANGES
         workspace_tool = changes_files or item.name in {"bash", "run_required_check", "read"}
-        if workspace_tool and self.report.declined_call(self._decline_key(item.name, arguments)):
+        refused = workspace_tool and self.report.declined_call(self._decline_key(item.name, arguments))
+        if item.name == "bash" and not refused and self.report.user_declined():
+            # A different read-only prelude must not erase a refusal this turn.
+            parts = shell.approval_parts(arguments.get("command")) or ()
+            refused = any(self.report.declined_call(self._decline_key("bash", part)) for part in parts)
+        if refused:
             return Permission("deny", "The user declined this action. Do not retry it in this turn.")
         state = self.memory_state
         if state and workspace_tool:
@@ -945,13 +960,31 @@ class Session:
                 self.workspace.claims.reserve(self.report.edit_paths(arguments))
             except (ValueError, RuntimeError, OSError) as error:
                 return Permission("deny", str(error))
+        task = ""
+        preexisting = None
+        if self._approved_call is not None and self._approved_call == _context.invocation_id:
+            self._approved_call = None
+        elif self.permission_mode == "auto-review" and (item.name == "bash" or changes_files):
+            # Only actual user turns and their steering, never tool output or earlier requests.
+            state = self.core.state
+            start = state.metadata.get("review_start")
+            if start is not None:
+                task = "\n".join(list(visible_requests(state))[start:])
+            dirty = self.report.state.get("preexisting")
+            if dirty is not None:
+                preexisting = bool(dirty)
         return self.approval.permission(
-            item, arguments,
+            item, arguments, task=task, preexisting=preexisting,
             mode=self.permission_mode,
             planning_active=self.planning.active,
             runtime=self.model,
             workspace=self.workspace,
+            on_review=self._record_review,
         )
+
+    def _record_review(self, review):
+        self.report.record("reviews", review)
+        self._notify("review_usage", review=review)
 
     def _visible_history(self, messages):
         from .context import is_snipped
@@ -1097,7 +1130,8 @@ class Session:
         return not task.blocker and not self.report.outstanding_edits(task.outstanding)
 
     def _drive(self, operation, *, query=None):
-        metadata = self.core.state.metadata
+        state = self.core.state
+        metadata = state.metadata
         if metadata.get("coordinator") and self.mode != "coordinator":
             raise ValueError("Use the interactive Coordinator to run this project conversation")
         queued = metadata.get("queued_task")
@@ -1115,17 +1149,18 @@ class Session:
             report.start(required_check=self.member.required_check if self.member else None)
             # Consume a queued assignment only as its own turn starts. Tasks
             # still waiting for a worker stay resumable across terminal exits.
+            changes = {}
             if queued:
-                self.update_metadata(coding_report=report_id, queued_task=None)
-                handoff = self.revision
+                changes["queued_task"] = None
             elif self.mode == "coordinator":
-                # Preserve the source across a clarification, pause or restart.
-                self.update_metadata(coding_report=report_id, worker_report=self.project.reporting)
+                changes["worker_report"] = self.project.reporting
             elif metadata.get("task_plan") or metadata.get("archived"):
-                # An independent Solo turn has no access to a previous assignment.
-                self.update_metadata(coding_report=report_id, task_plan=None, archived=False)
-            else:
-                self.update_metadata(coding_report=report_id)
+                changes.update(task_plan=None, archived=False)
+            self.update_metadata(
+                coding_report=report_id, review_start=sum(1 for _ in visible_requests(state)), **changes
+            )
+            if queued:
+                handoff = self.revision
             self.report = report
             self._report_id = (self.core.id, report_id)
         if self.mode == "coordinator" or self.member:

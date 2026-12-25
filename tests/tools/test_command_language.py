@@ -4,36 +4,36 @@ import pytest
 
 from penhin_code.agent.session import PLAN_CHOICES
 from penhin_code.interaction import Choice, InputRequest
-from penhin_code.permissions import APPROVAL_CHOICES
+from penhin_code.permissions import ApprovalFlow
 from penhin_code.cli import main, outputs, ui
 
 
 @pytest.mark.parametrize(
     "language, expected",
     [
-        ("en", ("allow once", "allow this invocation for this session", "allow command prefix this session: git status", "reject")),
-        ("zh", ("允许一次", "本会话允许此调用", "本会话允许命令前缀：git status", "拒绝")),
+        ("en", ("allow once", "allow the listed commands for this session", "reject")),
+        ("zh", ("允许一次", "本会话允许所列待确认命令", "拒绝")),
     ],
 )
 def test_tool_approval_localizes_only_display_labels(monkeypatch, language, expected):
     monkeypatch.setattr(ui, "get_language", lambda: language)
-    prompt = Mock(return_value="3")
+    prompt = Mock(return_value="2")
     monkeypatch.setattr(main.ui, "prompt_select", prompt)
-    options = (
-        *APPROVAL_CHOICES[:2],
-        Choice("3", "allow command prefix this session: git status", "permission.allow_prefix", zh="本会话允许命令前缀：git status"),
-        *APPROVAL_CHOICES[2:],
-    )
-    request = InputRequest("unchanged-request", "tool_approval", "git status --short", options)
+    message, options = ApprovalFlow.request({
+        "tool": "bash",
+        "arguments": {"command": "git status && npm test"},
+        "requires_approval": ["npm test"],
+    })
+    request = InputRequest("unchanged-request", "tool_approval", message, options)
 
-    assert main.TerminalAgentAdapter().answer(request) == "3"
+    assert main.TerminalAgentAdapter().answer(request) == "2"
 
     prompt.assert_called_once_with(
-        "git status --short",
+        message,
         tuple((choice.action, label) for choice, label in zip(options, expected)),
         group_by_prefix=False,
     )
-    assert request == InputRequest("unchanged-request", "tool_approval", "git status --short", options)
+    assert request == InputRequest("unchanged-request", "tool_approval", message, options)
 
 
 @pytest.mark.parametrize("language, labels", [("en", ("Implement plan", "Revise plan")), ("zh", ("实施计划", "计划有问题"))])

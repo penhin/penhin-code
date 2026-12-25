@@ -302,7 +302,7 @@ def test_short_correction_finds_an_older_plan_without_reopening_other_work(open_
 
 def test_file_delivery_only_offers_the_agreed_check_and_keeps_tool_approval(open_project, monkeypatch):
     done = Queue()
-    command = "echo verified"
+    command = "printf verified"
     worker = Provider(
         call("write", {"path": "source", "content": "ready"}, "write"),
         call("run_required_check", {"command": command + "; echo ok"}, "masked"),

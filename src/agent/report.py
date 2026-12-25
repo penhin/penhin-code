@@ -109,6 +109,7 @@ class CodingReport:
                 "preexisting": dirty_paths(),
                 "commands": [],
                 "approval_reasons": {},
+                "reviews": [],
                 "failures": [],
                 "usage": [],
                 "compactions": [],

@@ -364,14 +364,15 @@ def _read_directory(path: str, limit: int | None, offset: int, pattern: str | No
 def edit_approval_preview(arguments: dict, outputs) -> Result:
     """Prepare a bounded review, or explain why this edit cannot be applied."""
     try:
-        preview = redact_text(edit_preview(arguments))
+        diff = edit_preview(arguments)
+        preview = redact_text(diff)
         if len(preview.encode("utf-8")) > 12_000:
             saved = outputs.save(preview)
             preview = (
                 bound_text(preview, max_bytes=12_000).text
                 + f"\nFull diff: {saved['output']}"
             )
-        return Result.success(preview)
+        return Result.success(preview, complete=preview == diff)
     except (OSError, ValueError, KeyError, TypeError) as error:
         return Result.failure(
             f"File change cannot be applied: {redact_text(str(error))}",

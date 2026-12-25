@@ -217,7 +217,7 @@ def test_can_find_read_and_continue_solo_without_resuming_pending_work(open_proj
     old.run("earlier request")
     identifier = old.status().session_id
     old.close()
-    paused = open_project(provider=Provider(call("bash", {"command": "echo waiting"})))
+    paused = open_project(provider=Provider(call("bash", {"command": "printf waiting"})))
     paused.run("unfinished work")
     paused_id = paused.status().session_id
     paused.close()

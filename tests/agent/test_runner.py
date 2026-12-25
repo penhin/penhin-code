@@ -51,7 +51,7 @@ def test_steering_follows_the_whole_tool_batch_and_survives_reopening(make_runne
 
 def test_steering_a_text_reply_keeps_declined_calls_in_the_same_task(make_runner):
     updates = Steering()
-    command = {"command": "echo example"}
+    command = {"command": "printf example"}
 
     def final_response(_):
         updates.submit("Explain the refusal")
@@ -240,7 +240,7 @@ def test_rejected_edit_preflight_keeps_the_same_result_in_later_requests(make_ru
 
 
 def test_rejected_command_distinguishes_user_decision_from_policy(make_runner):
-    runner, provider = make_runner(call("bash", {"command": "echo hello"}), text())
+    runner, provider = make_runner(call("bash", {"command": "printf hello"}), text())
     assert runner.run("greet").status == "waiting"
     assert runner.resume(runner.input_request.id, "4").status == "complete"
     projected = json.loads(provider.requests[-1].messages[-1]["content"][0]["content"])
@@ -293,7 +293,7 @@ def test_longer_timeout_can_recover_after_two_timeouts(make_runner):
 
 
 def test_declined_command_cannot_prompt_again_in_the_same_turn(make_runner):
-    command = {"command": "echo nope"}
+    command = {"command": "printf nope"}
     runner, _ = make_runner(call("bash", command, "a"), call("bash", command, "b"),
                             call("bash", {**command, "timeout_seconds": 30}, "longer"), text(),
                             call("bash", command, "c"), text())
@@ -302,6 +302,24 @@ def test_declined_command_cannot_prompt_again_in_the_same_turn(make_runner):
     assert runner.report.summary()["commands"] == []
     assert [item["error"] for item in results(runner)] == ["permission_denied"] * 3
     assert runner.run("now run it").status == "waiting"
+
+
+@pytest.mark.parametrize("first, retry", [
+    ("pwd && touch denied", "touch denied"),
+    ("touch denied", "touch denied && pwd"),
+    ("pwd && touch denied", "git status; touch denied"),
+])
+def test_declined_command_cannot_be_repackaged_in_a_simple_chain(make_runner, tmp_path, first, retry):
+    runner, _ = make_runner(
+        call("bash", {"command": first}, "first"),
+        call("bash", {"command": retry, "tail_lines": 5}, "retry"),
+        call("bash", {"command": "pwd"}, "allowed"),
+        text(),
+    )
+    assert runner.run("check").status == "waiting"
+    assert runner.resume(runner.input_request.id, "4").status == "complete"
+    assert [item["error"] for item in results(runner)] == ["permission_denied", "permission_denied", None]
+    assert not (tmp_path / "denied").exists()
 
 
 def test_timeout_preserves_output_without_prescribing_or_replaying_a_retry(make_runner):
@@ -497,7 +515,7 @@ def test_shell_permission_choices(tmp_path, make_runner, reply, expected):
     assert (tmp_path / "created.txt").exists() == expected
     assert runner.approval.is_approved(
         bash, {"command": "touch created.txt"}
-    ) == (reply in {"2", "3"})
+    ) == (reply == "2")
 
 
 def test_invalid_nested_arguments_never_reach_tools(tmp_path, make_runner):
@@ -536,9 +554,10 @@ def test_auto_review_allows_inspection_reviews_edit_and_waits_for_uncertain_shel
     runner, provider = make_runner(
         call("read", {"path": "note.txt"}, "read-1"),
         call("edit", {"path": "note.txt", "old": "before", "new": "after"}, "edit-1"),
+        text("ASK_USER"),
         call("bash", {"command": "pwd"}, "bash-1"),
         call("bash", {"command": "printf content > created.txt"}, "bash-2"),
-        text(),
+        text("ASK_USER"), text(),
         mode="auto-review",
     )
     assert runner.run("inspect and update").status == "waiting"
@@ -549,7 +568,7 @@ def test_auto_review_allows_inspection_reviews_edit_and_waits_for_uncertain_shel
     assert runner.resume(runner.input_request.id, "1").status == "waiting"
     assert (tmp_path / "note.txt").read_text() == "after"
     assert [item["error"] for item in results(runner)] == [None, None, None]
-    assert len(provider.requests) == 4
+    assert len(provider.requests) == 6
     assert runner.resume(runner.input_request.id, "1").status == "complete"
     assert (tmp_path / "created.txt").read_text() == "content"
 
@@ -668,18 +687,47 @@ def test_limit_can_continue_without_repeating_completed_tool(make_runner):
     assert len(provider.requests) == 2
 
 
-@pytest.mark.parametrize("reply", ["3", "permission.allow_prefix"])
-def test_prefix_approval_is_scoped_to_the_offered_command_family(make_runner, reply):
-    runner, _ = make_runner(call("bash", {"command": "git status --short"}), text())
-    runner.run("inspect")
-    assert "3" in dict(runner.input_request.options)
-    runner.resume(runner.input_request.id, reply)
-    assert runner.approval.is_approved(
-        bash, {"command": "git status --porcelain"}
+@pytest.mark.parametrize("reply", ["2", "permission.allow_session"])
+def test_compound_approval_scopes_the_grant_to_pending_commands(make_runner, tmp_path, reply):
+    (tmp_path / "note.txt").write_text("note")
+    check = "printf checked"
+    command = f"cat note.txt && {check}"
+    runner, _ = make_runner(
+        call("bash", {"command": command}, "mixed"),
+        call("bash", {"command": check, "tail_lines": 1}, "standalone"),
+        call("bash", {"command": f"{check} && pwd"}, "reused"),
+        call("bash", {"command": f"{check} && printf changed"}, "changed"),
+        text(),
     )
-    assert not runner.approval.is_approved(
-        bash, {"command": "git push"}
-    )
+    assert runner.run("check the note").status == "waiting"
+    assert not runner.report.summary()["commands"]
+    first = runner.snapshot()["waiting"]["payload"]
+    assert first["arguments"]["command"] == command
+    assert first["requires_approval"] == [check]
+    assert runner.resume(runner.input_request.id, reply).status == "waiting"
+    assert runner.snapshot()["waiting"]["payload"]["requires_approval"] == ["printf changed"]
+    assert runner.resume(runner.input_request.id, "4").status == "complete"
+    assert [c["command"] for c in runner.report.summary()["commands"]] == [command, check, f"{check} && pwd"]
+    assert runner.report.summary()["approval_reasons"] == {"bash.default": 2}
+    assert results(runner)[-1]["error"] == "permission_denied"
+
+
+def test_mixed_approval_survives_restart_and_preserves_shell_short_circuit(make_runner, tmp_path):
+    command = "cat note.txt && false && touch skipped || touch done"
+    (tmp_path / "note.txt").write_text("note")
+    first, _ = make_runner(call("bash", {"command": command}))
+    assert first.run("run the chain").status == "waiting"
+    request = first.input_request
+    first.close()
+
+    resumed, _ = make_runner(text(), session_id=first.core.id)
+    assert resumed.input_request == request
+    assert resumed.resume(request.id, "2").status == "complete"
+    assert not (tmp_path / "skipped").exists()
+    assert (tmp_path / "done").exists()
+    assert [item["command"] for item in resumed.report.summary()["commands"]] == [command]
+    assert resumed.approval.is_approved(bash, {"command": "touch done"})
+    assert not resumed.approval.is_approved(bash, {"command": "cat note.txt"})
 
 
 def test_plugin_session_approval_does_not_cover_different_arguments(

@@ -8,6 +8,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from threading import Timer
 from time import monotonic
+from unittest.mock import patch
 
 from penhin import redact_text
 from penhin.context import estimate_text_tokens
@@ -179,7 +180,9 @@ def play_turn(workspace: Path, case: Case, turn: dict, deadline: float, *, allow
         timer.daemon = True
         timer.start()
         try:
-            drive(session, case, turn, updates, deadline, allow_check)
+            # The exercise allows only its assigned check, even for read-only commands.
+            with patch("penhin_code.permissions.approval_parts", return_value=None):
+                drive(session, case, turn, updates, deadline, allow_check)
         finally:
             timer.cancel()
             turn["outputs"] = read_outputs(workspace, case)
