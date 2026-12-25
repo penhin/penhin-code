@@ -1,38 +1,23 @@
 # AGENTS.md
 
-- Preserve backward compatibility when it provides meaningful value. When obsolete paths can be retired safely, prefer simplifying the system over adding compatibility layers, fallbacks, or migrations.
-- Choose the simplest implementation that fully meets the current requirements. Keep abstractions, configuration, and indirection proportional to present needs.
-- Build the system in layers. Start with the smallest production-worthy version that works end to end, then add capabilities incrementally on that foundation.
-- When simplicity and long-term design are in tension, prioritize a small but durable foundation: defer optional complexity, while avoiding solutions that are knowingly intended to be replaced. If a temporary compromise is necessary, isolate it, document its limitations, and define a clear path for replacement.
-- Keep components modular and maintain clear separation between concerns.
-- Prefer established, well-maintained libraries when they reduce overall complexity or improve reliability. Reimplement common functionality only when there is a clear reason.
-- Use the dependencies already present in the project before writing new implementations or adding packages. Check a library’s documentation and types before determining that it lacks a needed capability.
-- Make architectural decisions with the long term in mind. Favor solutions that can evolve with the product and remain maintainable as requirements grow.
+Penhin Code 优先让用户在一个会话里用自然语言完成日常开发。项目约定留在项目里，模型根据需求和证据选择做法，宿主负责工具执行、权限、状态和可核实的记录。不要为某种语言、测试框架或评测题在通用流程里加特例。
 
-## 用 Penhin Code 改进自身
+## 修改代码
 
-以真实任务的交付质量、自主性和用户负担判断进步。区分模型决策、宿主行为和评测环境的影响，引入新机制前先验证问题的普遍性和方案的必要性。
+- 从可交付的最小实现开始，按职责分层，按需扩展。先查现有依赖的文档和类型。确需新增能力时优先选维护良好的库，自行实现通用功能要有明确理由。
+- 保留有实际价值的兼容性，安全移除过时路径。必要的临时方案要隔离，写明限制和替换条件。
+- 先验证受影响的行为，再按风险和项目要求扩大范围。修复本次引入或用户要求解决的问题，如实说明无关失败和未验证项。环境、测试与发布见[开发指南](docs/development.md)。
 
-改进 Penhin Code 的行为时，优先在独立源码副本里让本地 Penhin Code 亲自排查、写回归测试和修改源码。外层开发者负责设计真实任务、观察过程和独立验收。正在接受评估的 Penhin Code 直接完成分配的工作，避免递归启动自身。
+## 改进助手行为
 
-按出现顺序记录偏差，每轮聚焦一个可复现的问题。先把失败证据交回原会话修正，再用加载了新源码的进程重跑原任务和一个未提前透露的变体。记录剩余缺陷后再进入下一轮。实机运行受阻时，继续可做的离线验证，注明阻碍和人工接手的部分。运行和验收方法见[评测指南](evals/README.md)。
+按[评测指南](evals/README.md#用真实任务改进助手)评价真实任务的交付质量、自主性和用户负担。按出现顺序记录偏差，区分模型决策、宿主行为和评测环境。每轮聚焦一个可复现的问题。增加默认机制前先验证问题的普遍性和方案的必要性。
 
-## README
+优先让本地 Penhin Code 在独立源码副本里排查、写回归测试和修改源码。受评的 Penhin Code 直接完成任务，避免递归启动自身。
 
-根目录的 `README.md` 只面向 Penhin Code 用户，保持简短。优先说明产品用途、安装、首次使用和最常用的操作。
+外层开发者出题、观察并独立验收。先把失败证据交回原会话修正，再用加载新源码的进程重跑原任务和未透露的变体。记录剩余缺陷。实机受阻时继续离线验证，注明阻碍和人工接手的部分。
 
-详细用法和配置放在 [使用指南](docs/usage.md)，开发环境、内部实现、测试和发布流程放在 [开发指南](docs/development.md) 或其他专题文档。新增功能时，只有影响用户上手或日常操作的变化才需要更新 README。
+## 维护文档
 
-## Agent skills
-
-### Issue tracker
-
-Track issues and specs in [GitHub Issues](https://github.com/penhin/penhin-code/issues).
-
-### Triage labels
-
-Use the default canonical [triage labels](https://github.com/penhin/penhin-code/labels).
-
-### Domain docs
-
-Use [CONTEXT.md](CONTEXT.md) for shared domain language and `docs/adr/` for architecture decisions.
+- 根目录 [README](README.md) 只面向用户，简述用途、安装、首次使用和常用操作。影响上手或日常操作时才更新。详细用法和配置写入[使用指南](docs/usage.md)。
+- 在对应指南原处更新结论。原始会话、对照数据和逐次调研留在本地。共用术语见 [CONTEXT.md](CONTEXT.md)，长期架构决策放在 `docs/adr/`。
+- 问题与规格用 [GitHub Issues](https://github.com/penhin/penhin-code/issues) 跟踪，沿用[默认分类标签](https://github.com/penhin/penhin-code/labels)。

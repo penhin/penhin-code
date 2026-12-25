@@ -13,16 +13,19 @@
 
 ### Changed
 
-- Tool results for the model omit duplicate directory listings, old edit snapshots and completed question state. File reads can resume inside a long line with `snapshot_id` and the returned `next_offset`. A supplied `limit` must be positive.
-- The model receives tools for the current task and a shorter system prompt. Planning exposes only `read` and `ask_user`. Shell results show the exit code, both output streams and references for truncated logs.
+- `auto-review` runs ordinary project edits and simple shell writes directly. Protected files and other commands get an independent review against your request. Repeated blocks pause automatic review until you approve an action.
+- Read-only queries can run without prompting when every step in a pipeline or command chain qualifies. Simple command chains still show which parts need permission.
+- Session approvals cover exact commands in the current workspace. Changing the output preview length keeps the approval. Broad command-prefix grants have been removed.
+- The model receives tools for the current task and a shorter system prompt. Planning exposes only `read` and `ask_user`. Tool results omit duplicate directory listings, old edit snapshots and completed question state.
 - Pending `edit` and `bash` approvals from earlier versions expire when their tool descriptions change. Review the new request before continuing.
 - Use `/settings` for language, theme and permissions, and `/chat` for history, restore, fork, rename and compaction. Ctrl+T switches work modes. Shift+Tab cycles permissions.
 - Use `/memory --accept` or `/memory --reject` for suggested project decisions in every permission mode. Workers can receive selected topics directly.
-- File reads support multiple search terms and reusable snapshots. Rereading a page preserves the requested line numbering.
-- Shell commands run in the foreground. Select an interpreter with `shell_path` and limit output previews with `tail_lines`. Recognized test pipelines with uncertain results are flagged.
+- File reads support multiple search terms and reusable snapshots. Rereading a page preserves the requested line numbering. Resume inside a long line with `snapshot_id` and the returned `next_offset`. A supplied `limit` must be positive.
+- Shell commands run in the foreground. Select an interpreter with `shell_path` and limit previews with `tail_lines`. Results include the exit code, both output streams and references for truncated logs. Reports no longer infer test outcomes.
 
 ### Removed
 
+- Removed workspace test command suggestions, Python-specific approval shortcuts and test runner detection. Project commands follow the same review policy across languages.
 - Removed `task_output`, `task_stop` and `run_in_background`. Reissue pending commands from older shell contracts. Saved output references remain readable.
 
 ### Fixed

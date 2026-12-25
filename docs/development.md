@@ -1,56 +1,82 @@
 # Penhin Code 开发指南
 
-Penhin Code 是 [Penhin](https://github.com/penhin/penhin) 的终端编程应用。内核负责模型调用、会话持久化、执行恢复和插件生命周期。本仓库负责工作区工具、权限、协作调度与终端交互。日常操作见[使用指南](usage.md)，术语见 [CONTEXT.md](../CONTEXT.md)。
+日常任务以 Solo 和默认权限为起点。用户说清目标和约束，助手自行查项目、动手、验证、说明结果。遇到能自行修正的错误就继续，缺少会改变结果的决定时再提问。工具授权单独处理。
+
+[从源码运行](#从源码运行) · [选择测试](#按改动选择验证) · [发布](#验证与发布) · [使用指南](usage.md) · [术语](../CONTEXT.md)
+
+## 先判断改动放在哪里
+
+以「CSV 姓名里的逗号会把一列拆成两列」为例。有的项目有现成测试，有的只有导出脚本和几份样例。两者都能通过读回文件来核对结果。
+
+| 责任 | 在这个例子里 |
+| --- | --- |
+| 项目提供约定 | 说明、脚本或 CI 给出导出入口、格式和必要检查。反复需要交代的约定可写入项目的 `AGENTS.md` |
+| 模型选择做法 | 复现问题，定位实现，保护已有改动。修改后用相关检查或样例核对列数和字段值，说明结果和遗漏 |
+| 宿主执行并记录 | 提供文件读取、差异预览、快照校验和命令执行。落实权限，保留退出码、输出、失败和中断记录 |
+| 开发者独立验收 | 从真实入口读回导出文件，再换一个包含引号的姓名。核对文件差异和用户实际收到的答复 |
+
+**宿主不按语言、框架或题目推荐命令、豁免审批或判定成功。** 即使命令以 0 退出，也可能只打印了帮助。项目要求的检查可以显式登记为协作交接条件。针对具体题目的判分逻辑留在 `evals/`。
+
+## 改进默认体验
+
+按[评测指南](../evals/README.md#用真实任务改进助手)复现用户需要接手的那一步。宿主丢了错误输出，就修工具结果。项目命令缺少说明，就补项目文档。模型拿到证据仍判断失误，先换个任务验证，再考虑改工具说明或任务指引。
+
+新增常驻提示、工具、依赖、模型请求或审批前，先试试能否删掉重复信息、复用现有工具或按需启用。例如，列目录可以直接用 `read`。已知且可一起批准或拒绝的独立修改，可以一次 `edit` 展示全部差异。需要先看执行结果才能决定的操作分开做。
+
+用原任务和变体复验。先核对交付和权限边界，再比较用户纠偏、确认次数、耗时和模型用量。简单任务应能在不开启规划、协作、智能审批或插件的情况下完成。
 
 ## 从源码运行
 
-需要 Python 3.11+ 和 Git。在仓库根目录运行以下命令。
+在仓库根目录使用 Python 3.11+ 和 Git。以下命令用于开发 Penhin Code 本身。
 
 ```sh
 uv sync --extra dev
 uv run penhin
-uv run python -m pytest -q
 ```
 
-也可以激活虚拟环境后用 pip 安装。后文的 `python` 指该环境的解释器。
+也可以在已激活的虚拟环境里安装。下文的 `python` 指项目环境的解释器，使用 uv 时可在命令前加 `uv run`。
 
 ```sh
 python -m pip install --config-settings editable_mode=strict -e ".[dev]"
 penhin --help
-python -m pytest -q
 ```
 
-发行包名为 `penhin-code`，导入名为 `penhin_code`。`src/` 的映射和依赖范围见 [pyproject.toml](../pyproject.toml)。IDE 请选择项目的 `.venv`。新增、移动或删除 Python 文件后，执行 `uv sync --extra dev --reinstall-package penhin-code` 或重跑上面的 pip 安装命令，刷新 `build/__editable__.*` 下的源码链接。
+[pyproject.toml](../pyproject.toml) 把 `src/` 映射为 `penhin_code`。新增、移动或删除 Python 文件后，用 `uv sync --extra dev --reinstall-package penhin-code` 或重跑 pip 安装来刷新源码链接。
 
-需要同时修改内核时，可在同一虚拟环境执行 `python -m pip install -e "../penhin[providers,keyring]" -e ".[dev]"`。联调期间直接使用虚拟环境的解释器，或用 `uv run --no-sync` 保留本地依赖。
+[Penhin 内核](https://github.com/penhin/penhin)管理模型调用、会话持久化、执行恢复和插件生命周期。联调本地内核时，在虚拟环境运行 `python -m pip install -e "../penhin[providers,keyring]" -e ".[dev]"`，随后直接使用该解释器或 `uv run --no-sync`。
 
-## 修改位置与测试
+## 按改动选择验证
 
-从仓库根目录运行 `python -m pytest -q`，在末尾加表中的路径即可单独验证一组行为。
+先运行相关测试，例如 `python -m pytest -q tests/tools`。跨模块改动再扩大范围。离线模型和终端模拟分别见 [helpers.py](../tests/helpers.py) 和 [terminal.py](../tests/terminal.py)。
 
-| 行为 | 代码入口 | 测试路径 |
+| 改动 | 代码入口 | 测试路径 |
 | --- | --- | --- |
-| 单会话执行、上下文、执行报告 | [agent/](../src/agent/) 下的 `session.py`、`context.py`、`report.py` | `tests/agent` |
-| 多会话调度、项目记忆、依赖和工作树 | [coordinator/](../src/coordinator/) 下的 `scheduler.py`、`project.py`、`tasks.py`、`worktree.py` | `tests/coordinator` |
-| 终端启动、命令和展示 | [cli/](../src/cli/) 下的 `main.py`、`commands.py`、`ui.py` | `tests/cli` |
-| 文件、Shell、进程、输出和工作区占用 | [tools/](../src/tools/) | `tests/tools` |
-| 模型、配置、认证、权限、增强模块和 JSON 入口 | [src/](../src/) 根层模块 | `tests/` 根层的对应测试文件 |
-| 评测执行与评分 | [评测指南](../evals/README.md) | `tests/evals` |
+| 会话、上下文、执行报告 | [agent/](../src/agent/) | `tests/agent` |
+| 文件、命令、输出和审批 | [tools/](../src/tools/)、[permissions.py](../src/permissions.py) | `tests/tools`、`tests/test_permissions.py` |
+| 交互、指令、展示 | [cli/](../src/cli/) | `tests/cli` |
+| 协作、记忆、工作树 | [coordinator/](../src/coordinator/) | `tests/coordinator` |
+| 模型、配置、认证、插件和 JSON 入口 | [src/](../src/) 根层模块 | [tests/](../tests/) 根层的对应文件 |
+| 评测执行和评分 | [evals/](../evals/README.md) | `tests/evals` |
 
-日常测试支持浅克隆。修改历史评测时，另在含有固定提交 `2526844` 的仓库中运行 `python -m pytest -q -m history tests/evals`。CI 将这些用例放在单独的 Linux 任务中。
+日常测试支持浅克隆。涉及固定历史快照时，在包含 `2526844` 的仓库另跑 `python -m pytest -q -m history tests/evals`。调整包或依赖方向时检查 [test_package_boundaries.py](../tests/test_package_boundaries.py)。
 
-共用的离线模型和工具结果辅助函数在 [tests/helpers.py](../tests/helpers.py)，终端模拟在 [tests/terminal.py](../tests/terminal.py)。涉及发布包或目录调整时，先运行 `python -m pytest -q tests/test_package_boundaries.py` 检查包配置和依赖方向。
+### 容易遗漏的边界
 
-## 容易出错的地方
+- **精简上下文**时，分别检查模型请求和原始会话记录。[Session](../src/agent/session.py) 按角色和状态提供工具，[context.py](../src/agent/context.py) 构造请求。恢复会话前先核实结果未知的外部写入。
+- **续读文件**时，沿用 `snapshot_id`，把 `next_offset` 原样传给 `offset`。普通文本按行，超长行用从 1 开始的「行:列」，列按 Unicode 码点计算。目录按条目，`output:` 日志按 UTF-8 字节。
+- **命令授权**绑定工作区、工具指纹和执行参数。简单命令链只保存待确认项，仍将整条原文交给 Shell。人工通过后重做预检，同一调用免去二次模型审核。允许从执行失败中恢复，尊重用户在本轮的拒绝。
+- **智能审批**参照 [Claude Code 的客户端判断顺序](https://code.claude.com/docs/en/permission-modes#how-auto-mode-evaluates-actions)。用 [会话测试](../tests/tools/test_auto_review.py) 分别核对本地放行、整批审核、用户决定和实际落盘。只读测试要把同一种操作放进不同管道和条件分支，再加入写入、执行或不确定的步骤。模拟模型能验证请求次数和内容，不能衡量线上误判率。
+- **任务交接**前的校验要覆盖最后一次修改。验证失败时下游等待，独立任务继续。检查原负责人重启后能否修正并只放行一次。
+- **扩展**通过 `penhin.plugins` 入口点发现，由 [modules.py](../src/modules.py) 管理启停和宿主资源。只在具备所需资源的入口提供命令。插件外部写入结果未知时可抛出 `penhin.ToolOutcomeUnknown`。
 
-- **工具列表**由 [Session](../src/agent/session.py) 根据会话状态生成。[上下文模块](../src/agent/context.py) 按可用工具补充角色和交接规则。参数和返回值写在工具说明里，审批、任务范围和快照由宿主校验。设计依据和请求大小见 [Pi 对照记录](2026-12-24-pi-bash.md#penhin-code-调整后的请求)。
-- **会话恢复**由 `Session` 统一处理。终端和 [JSON 入口](../src/core_host.py) 使用会话操作和快照。外部写入可能已生效但结果未知时，先核对实际状态，避免重复执行。
-- **运行中补充要求**由终端为一次前台任务创建 `Steering`，跨审批和澄清沿用。`_SteerableAgent` 在工具结果整批提交后、下一次模型请求前保存用户消息。纯文本回复期间收到补充时，继续使用原任务的审批记录和轮次上限。Penhin 0.1.2 尚未公开这一写入时机，`_model_turn` 和 `_acommit` 的依赖集中在这个子类。内核提供运行中追加用户消息的公开接口后，用该接口替换子类。升级内核时运行 [终端队列](../tests/cli/test_prompt_queue.py) 和 [会话测试](../tests/agent/test_runner.py)。
-- **上下文精简**在普通模型请求和历史摘要中共用同一套工具结果处理。目录列表只显示一次，编辑完成后只返回新快照。命令的 `stdout`、`stderr` 和 `returncode` 在 `value` 里。测试应分别检查模型请求和原始会话记录。
-- **文件续读**将 `next_offset` 原样传给下一次 `read` 的 `offset`，同时传回 `snapshot_id`。普通行用整数行号，超长行内部用 `"行:列"`，行、列从 1 开始，列按 Unicode 码点计算。续段不重复行号。目录仍按条目翻页，`output:` 日志仍按 UTF-8 字节翻页。显式传入的 `limit` 必须大于零。
-- **任务交接**由调度器核对负责人、声明的文件和最后一次编辑后的校验结果。测试同时检查失败时下游保持等待、无关工作能继续、重启后原负责人修正并只放行一次。
-- **工具审批**由 [permissions.py](../src/permissions.py) 决策，具体工具负责校验和预览。命令验收应检查真实退出码，避免用 `pytest | tail` 掩盖失败。
-- **扩展**通过 `penhin.plugins` 入口点发现。安装目录、启停和宿主资源由 [modules.py](../src/modules.py) 管理。终端插件命令使用 `/插件名:命令名`。需要草稿或设备的命令只在具备相应资源的入口启用。插件外部写入结果未知时可抛出 `penhin.ToolOutcomeUnknown`。
+### 升级 Penhin 内核
+
+当前对 Penhin 0.1.2 的两处适配依赖内部接口。内核提供对应公开能力后可移除。
+
+| 适配 | 依赖和替换条件 | 复验 |
+| --- | --- | --- |
+| [`_SteerableAgent`](../src/agent/session.py) | 借助 `_model_turn` 和 `_acommit` 在整批工具结果提交后、下次请求前追加用户消息。公开接口需保留本轮审批和轮次上限 | [队列](../tests/cli/test_prompt_queue.py)、[会话](../tests/agent/test_runner.py) |
+| [`ReviewProvider`](../src/models.py) | 借助 `_borrow_provider` 复用认证和连接。待单次生成支持单独设置推理强度并回传用量后替换。审核用量与主对话分开 | [智能审批](../tests/tools/test_auto_review.py) |
 
 ## 验证与发布
 
@@ -60,10 +86,6 @@ uv run python -m compileall -q src evals
 uv build
 ```
 
-[测试工作流](../.github/workflows/test.yml)在 Linux、Windows 和 macOS 上运行测试并从仓库外检查已安装的 wheel。联调内核候选包时，可用下列命令验证两份制品，路径替换为实际构建产物。
+[CI](../.github/workflows/test.yml) 在 Linux、Windows 和 macOS 上运行测试并从仓库外检查已安装的 wheel。联调两份制品时，用实际路径运行 `python tests/wheel_smoke.py --core-wheel CORE_WHEEL --host-wheel HOST_WHEEL`。
 
-```sh
-python tests/wheel_smoke.py --core-wheel /path/to/penhin-0.1.2-py3-none-any.whl --host-wheel dist/penhin_code-0.1.2-py3-none-any.whl
-```
-
-发布前同步 [项目版本](../pyproject.toml) 和 [CHANGELOG](../CHANGELOG.md)。手动运行[发布工作流](../.github/workflows/publish.yml)可在分支上验证构建。推送与版本匹配的 `v<版本>` 标签会触发 PyPI 发布和 GitHub Release。
+同步[版本](../pyproject.toml)和 [CHANGELOG](../CHANGELOG.md)。手动运行[发布工作流](../.github/workflows/publish.yml)可验证构建。推送匹配的 `v<版本>` 标签会触发 PyPI 发布和 GitHub Release。
