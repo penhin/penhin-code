@@ -45,6 +45,10 @@ class Offline:
         last = request.messages[-1]["content"]
         if request.model == "vision":
             from penhin.providers import openai, anthropic, gemini
+            if hasattr(request, "images"):
+                assert isinstance(self.client, SimpleNamespace)
+                assert set(request.images) == {len(request.messages) - 1}
+                assert "[Penhin 图片" not in last
             if self.provider == "openai":
                 image = self.client.responses.create(**openai.request_kwargs(request))
             elif self.provider == "openai-codex":
@@ -759,7 +763,20 @@ def test_images_reach_native_payload_and_survive_reopen(tmp_path, provider):
     assert result["type"] == "result", result.get("message")
     turn, = result["turns"]
     assert turn["images"] == [PIXEL] and turn["question"] == result["title"] == "看图"
+    checkpoint = Session.load(session_store(tmp_path), result["session"])
+    assert "[Penhin 图片" in checkpoint.state.messages[0]["content"]
+    assert "iVBORw0KG" not in str(checkpoint.state.messages)
     assert invoke(tmp_path, "read", session=result["session"])[-1] == result
+
+
+def test_images_follow_a_text_only_turn_on_reopen(tmp_path):
+    session = invoke(tmp_path, "run", text="hello")[-1]["session"]
+    result = invoke(tmp_path, "run", session=session, text="看图", provider="gemini", model="vision",
+                    images=[PIXEL])[-1]
+    assert result["type"] == "result", result.get("message")
+    earlier, latest = result["turns"]
+    assert earlier["question"] == "hello" and not earlier.get("images")
+    assert latest["images"] == [PIXEL]
 
 
 def test_invalid_images_never_start_a_session(tmp_path):

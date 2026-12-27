@@ -20,13 +20,14 @@ import httpx
 from penhin import ModelClient, auth
 from penhin.auth.oauth import _flows
 from penhin_code import auth as app_auth
-from penhin_code import balance
 
-def query_balance(url, headers):
-    assert url == 'https://api.deepseek.com/user/balance'
-    assert headers['Authorization'] == 'Bearer ' + os.environ['EXPECTED_KEY']
-    return 'ok', {'balance_infos': [{'currency':'CNY', 'total_balance':'13.4900'}]}
-balance.read_usage = query_balance
+def query_balance(request):
+    assert str(request.url) == 'https://api.deepseek.com/user/balance'
+    assert request.headers['Authorization'] == 'Bearer ' + os.environ['EXPECTED_KEY']
+    return httpx.Response(200, json={'balance_infos': [{'currency':'CNY', 'total_balance':'13.4900'}]})
+
+client = httpx.Client
+httpx.Client = lambda **kw: client(transport=httpx.MockTransport(query_balance), **kw)
 
 def no_keyring(*args, **kwargs):
     raise auth.CredentialStoreUnavailable("no keyring in tests")
@@ -63,7 +64,7 @@ class Callback:
         self.done.wait(timeout)
 
 _flows.LoopbackCallback = Callback
-_flows.httpx = SimpleNamespace(Client=lambda **kw: httpx.Client(transport=httpx.MockTransport(token)))
+_flows.httpx = SimpleNamespace(Client=lambda **kw: client(transport=httpx.MockTransport(token)))
 auth.open_browser = lambda url: None
 
 import io

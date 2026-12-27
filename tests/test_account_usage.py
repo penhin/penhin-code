@@ -1,10 +1,11 @@
 """Read the active account without running a model or refreshing its login."""
 
 import os
+from types import SimpleNamespace
 
 import httpx
 import pytest
-from penhin import AuthService, ModelClient
+from penhin import AuthService, ModelClient, providers
 from penhin.auth import OAuthCredential
 
 from penhin_code import auth, models
@@ -64,3 +65,37 @@ def test_expired_subscription_is_read_only_and_unsupported_is_distinct(tmp_path,
     assert account_usage("openai") == {
         "kind": "api", "provider": "openai", "status": "unsupported", "custom": False,
     }
+
+
+def test_public_query_owns_the_protocol_and_failure_does_not_retry_with_legacy_http(tmp_path, account, monkeypatch):
+    from penhin_code.account_usage import account_usage
+
+    account.save_api_key("deepseek", "fake-personal")
+    endpoint = "https://example.invalid/"
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", endpoint)
+    models.load_environment(tmp_path)
+    seen = []
+
+    def query(resolved, *, base_url):
+        seen.append((resolved.provider, base_url))
+        raise OSError("offline")
+
+    monkeypatch.setattr(providers, "query_account_usage", query, raising=False)
+    monkeypatch.setattr(httpx, "Client", lambda **kw: pytest.fail("retried in the host"))
+    assert account_usage("deepseek") == {"kind": "api", "provider": "deepseek", "status": "unavailable"}
+    assert seen == [("deepseek", endpoint)]
+
+
+def test_usage_listener_only_needs_the_public_model_interface():
+    from penhin_code.account_usage import watch_subscription
+
+    callbacks, events = [], []
+    watch_subscription(SimpleNamespace(watch_account_usage=callbacks.append), events.append)
+    callbacks[0](SimpleNamespace(
+        provider="anthropic", status="ok", credits=None, unlimited=False, plan=None,
+        windows=[SimpleNamespace(minutes=300, used_percent=12.5, resets_at=None)],
+    ))
+    assert events == [{
+        "kind": "subscription", "provider": "anthropic", "status": "ok", "credits": None,
+        "unlimited": False, "plan": None, "windows": [{"minutes": 300, "used": 12.5, "resets_at": None}],
+    }]

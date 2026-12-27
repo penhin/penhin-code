@@ -33,12 +33,17 @@ with chdir(home):
 assert catalog["models"] and not catalog["sessions"]
 models = {(m["provider"], m["model"]): m for m in catalog["models"]}
 assert models["deepseek", "deepseek-flash"]["method"] == "api_key"
-if host["version"]("penhin") == "0.1.2":
-    for provider in ("openai", "openai-codex"):
-        assert "high" in models[provider, "gpt-6.3-astra"]["levels"]
-from penhin_code import balance
-balance.read_usage = lambda url, headers: ("ok", {"balance_infos": [{"currency": "CNY", "total_balance": "1.25"}]})
-with chdir(home):
+for provider in ("openai", "openai-codex"):
+    assert "high" in models[provider, "gpt-6.3-astra"]["levels"]
+import httpx
+from unittest.mock import patch
+
+def balance(request):
+    assert str(request.url) == "https://api.deepseek.com/user/balance"
+    return httpx.Response(200, json={"balance_infos": [{"currency": "CNY", "total_balance": "1.25"}]})
+
+client = httpx.Client
+with chdir(home), patch.object(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(balance), **kw)):
     usage = host["dispatch"]({"op": "usage", "workspace": True}, io.StringIO())
 assert usage["kind"] == "api" and usage["balances"] == [{"currency": "CNY", "amount": "1.25"}]
 host["record_usage"](home, "deepseek", "deepseek-flash", {

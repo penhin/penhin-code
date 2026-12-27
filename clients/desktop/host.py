@@ -32,11 +32,15 @@ from penhin_code.models import (
     load_environment, model_thinking_levels, provider_base_url_key, setting_source, validate_model,
 )
 from penhin_code.permissions import configured_permission_mode, normalize_permission_mode
-from penhin_code.subscription import watch_subscription
 from penhin_code.tools.files import FILE_CHANGES
 from penhin_code.tools.outputs import OutputStream
 from penhin_code.tools.workspace import is_ignored_name
 from penhin_code.usage_history import record_usage, usage_history
+
+try:
+    from penhin_code.account_usage import watch_subscription
+except ImportError:  # Older external PENHIN_PYTHON installation.
+    from penhin_code.subscription import watch_subscription
 
 
 # PENHIN_PYTHON can select a host older than this embedded script. Remove this
@@ -229,7 +233,7 @@ def credential_change(setting, provider, command, stream):
 
 
 # The published 0.1.2 wheel predates this profile in the development kernel.
-# Remove the supplement when the Windows lock advances. Never remap the request ID.
+# Remove after both desktop locks and the minimum core advance. Never remap the request ID.
 EXTRA_MODELS = {}
 if version("penhin") == "0.1.2":
     for account in ("openai", "openai-codex"):
@@ -360,10 +364,10 @@ def image_parts(images):
         yield mime, encoded, raw
 
 
-def attached(directory, text):
+def load_attachment(directory, text):
     match = IMAGE_REF.search(text)
     if not match:
-        return text, []
+        return text, [], ()
     path = directory / (match[1] + ".images")
     try:
         from penhin_code.atomic_io import local_state_path
@@ -371,56 +375,73 @@ def attached(directory, text):
         info = local_state_path(directory, path)
         if info and info.st_size <= 17_000_000:
             images = json.loads(path.read_text(encoding="utf-8"))
-            tuple(image_parts(images))
-            return text[:match.start()], images
+            return text[:match.start()], images, tuple(image_parts(images))
     except (ValueError, OSError):
         pass
     # A CLI fork or a partially copied workspace can still display its text.
-    return text[:match.start()] + "\n\n[图片不可用]", []
+    return text[:match.start()] + "\n\n[图片不可用]", [], ()
 
 
-class ImageClient:
-    """Penhin 0.1.2 accepts text queries. Add images to the current SDK request only.
+def attached(directory, text):
+    question, urls, _ = load_attachment(directory, text)
+    return question, urls
 
-    Keep bytes out of prompts, checkpoints and token estimates. Replace this adapter
-    when the core accepts image parts across the built-in providers.
-    """
 
-    def __init__(self, client, directory):
-        self.client, self.directory = client, directory
+def configure_images(model, directory):
+    if not hasattr(model, "project_user_images"):
+        configure_legacy_images(model, directory)
+        return
 
-    def __getattr__(self, name):
-        attr = getattr(self.client, name)
-        if name in ("responses", "messages", "models"):
-            return ImageClient(attr, self.directory)
-        if name not in ("stream", "create", "generate_content", "generate_content_stream"):
-            return attr
+    from penhin.models import InputImage
 
-        def send(*args, **kwargs):
-            body = kwargs.get("json", kwargs)
-            for message in body.get("input", ()):
-                if message.get("role") == "user":
-                    part = message["content"][0]
-                    part["text"], urls = attached(self.directory, part["text"])
-                    message["content"].extend(dict(type="input_image", image_url=url) for url in urls)
-            for message in body.get("messages", ()):
-                if message["role"] == "user" and isinstance(message["content"], str):
-                    text, urls = attached(self.directory, message["content"])
-                    if urls:
-                        message["content"] = [dict(type="text", text=text)] + [
-                            dict(type="image", source=dict(type="base64", media_type=mime, data=data))
-                            for mime, data, _ in image_parts(urls)
-                        ]
-            for message in body.get("contents", ()):
-                if message.role == "user" and message.parts and message.parts[0].text:
-                    from google.genai.types import Part
-                    part = message.parts[0]
-                    part.text, urls = attached(self.directory, part.text)
-                    message.parts.extend(Part.from_bytes(data=raw, mime_type=mime)
-                                         for mime, _, raw in image_parts(urls))
-            return attr(*args, **kwargs)
+    def project(text):
+        question, _, parts = load_attachment(directory, text)
+        return question, tuple(InputImage(raw, mime) for mime, _, raw in parts)
 
-        return send
+    model.project_user_images = project
+
+
+def configure_legacy_images(model, directory):
+    """Remove this SDK adapter when the minimum Penhin supports project_user_images."""
+    class ImageClient:
+        def __init__(self, client):
+            self.client = client
+
+        def __getattr__(self, name):
+            attr = getattr(self.client, name)
+            if name in ("responses", "messages", "models"):
+                return ImageClient(attr)
+            if name not in ("stream", "create", "generate_content", "generate_content_stream"):
+                return attr
+
+            def send(*args, **kwargs):
+                body = kwargs.get("json", kwargs)
+                for message in body.get("input", ()):
+                    if message.get("role") == "user":
+                        part = message["content"][0]
+                        part["text"], urls = attached(directory, part["text"])
+                        message["content"].extend(dict(type="input_image", image_url=url) for url in urls)
+                for message in body.get("messages", ()):
+                    if message["role"] == "user" and isinstance(message["content"], str):
+                        text, _, parts = load_attachment(directory, message["content"])
+                        message["content"] = text
+                        if parts:
+                            message["content"] = [dict(type="text", text=text)] + [
+                                dict(type="image", source=dict(type="base64", media_type=mime, data=data))
+                                for mime, data, _ in parts
+                            ]
+                for message in body.get("contents", ()):
+                    if message.role == "user" and message.parts and message.parts[0].text:
+                        from google.genai.types import Part
+                        part = message.parts[0]
+                        part.text, _, parts = load_attachment(directory, part.text)
+                        message.parts.extend(Part.from_bytes(data=raw, mime_type=mime)
+                                             for mime, _, raw in parts)
+                return attr(*args, **kwargs)
+
+            return send
+
+    model.provider.client = ImageClient(model.provider.client)
 
 
 def title(conversation):
@@ -741,7 +762,7 @@ def dispatch(command, stream):
         if model:
             watch_subscription(model, lambda usage: emit("subscription", usage=usage))
         if model and provider in IMAGE_PROVIDERS and (command.get("images") or any(directory.glob("*.images"))):
-            model.provider.client = ImageClient(model.provider.client, directory)
+            configure_images(model, directory)
         permission = configured_permission_mode()
         # Reuse the host's cross-chunk redaction without saving a second copy of the answer.
         with (

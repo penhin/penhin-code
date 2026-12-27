@@ -1,12 +1,48 @@
-"""Read the selected provider account independently of model execution and local totals."""
+"""Read the selected account and expose desktop usage fields independently of local totals."""
 
-from penhin import AuthenticationRequired
-from penhin.auth import CredentialStoreUnavailable, provider_auth_ids, provider_key_name
+from penhin import AuthenticationRequired, providers
+from penhin.auth import CredentialStoreUnavailable, ResolvedAuth, provider_auth_ids, provider_key_name
 
 from penhin_code.auth import auth_resolver
-from penhin_code.balance import api_balance, supports_balance
 from penhin_code.models import configured_provider, provider_connection, setting_source
-from penhin_code.subscription import refresh_subscription
+
+
+def _subscription(usage) -> dict:
+    return dict(
+        kind="subscription", provider=usage.provider, status=usage.status, plan=usage.plan,
+        windows=[dict(minutes=w.minutes, used=w.used_percent, resets_at=w.resets_at) for w in usage.windows],
+        credits=usage.credits, unlimited=usage.unlimited,
+    )
+
+
+def watch_subscription(model, on_usage):
+    """Expose optional quota updates from the current model without opening a new connection."""
+    if watch := getattr(model, "watch_account_usage", None):
+        watch(lambda usage: on_usage(_subscription(usage)))
+    else:
+        from penhin_code._legacy_account_usage import watch_subscription as legacy_watch
+
+        legacy_watch(model, on_usage)
+
+
+def _query(resolved: ResolvedAuth, url: str) -> dict:
+    credential = resolved.credential
+    if query := getattr(providers, "query_account_usage", None):
+        usage = query(resolved, base_url=url)
+        if credential.type == "oauth":
+            return _subscription(usage)
+        result = dict(status=usage.status, balances=[
+            dict(currency=b.currency, amount=b.amount) for b in usage.balances
+        ])
+    else:
+        from penhin_code._legacy_account_usage import api_balance, refresh_subscription
+
+        if credential.type == "oauth":
+            return refresh_subscription(resolved.provider, credential, url)
+        result = api_balance(resolved.provider, credential.key, url)
+    if result["status"] == "unsupported":
+        return dict(status="unsupported", custom=bool(url))
+    return result
 
 
 def account_usage(provider: str | None = None) -> dict:
@@ -30,14 +66,11 @@ def account_usage(provider: str | None = None) -> dict:
             result["kind"] = "subscription"
             if url:
                 return dict(result, status="unsupported", custom=True)
-            return refresh_subscription(provider, credential, base_url=url)
-
-        if not supports_balance(provider, url):
-            return dict(result, status="unsupported", custom=bool(url))
-        key = provider_key_name(provider)
-        if (key and resolved.source == "environment" and setting_source(key) == "Project env"
-                and "${" in credential.key):
-            return dict(result, status="unsupported", custom=True)
-        return {**result, **api_balance(provider, credential.key, url)}
+        else:
+            key = provider_key_name(provider)
+            if (key and resolved.source == "environment" and setting_source(key) == "Project env"
+                    and "${" in credential.key):
+                return dict(result, status="unsupported", custom=True)
+        return {**result, **_query(resolved, url)}
     except (AuthenticationRequired, CredentialStoreUnavailable, OSError, ValueError):
         return dict(result, status="unavailable")

@@ -7,9 +7,12 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from penhin import ModelClient
 from penhin.auth import OAuthCredential
+from penhin.providers.openai import CodexHTTPError, OpenAICodexProvider
 
-from penhin_code.subscription import refresh_subscription, subscription_info, watch_subscription
+from penhin_code import account_usage as accounts
+from penhin_code.account_usage import account_usage, watch_subscription
 
 
 CODEX = "openai-codex"
@@ -19,9 +22,14 @@ TOKEN = "header." + base64.urlsafe_b64encode(json.dumps(CLAIMS).encode()).decode
 AUTH = OAuthCredential(TOKEN, "refresh-secret", 4_000_000_000, "test-account")
 
 
-@pytest.fixture
-def replies(monkeypatch):
-    monkeypatch.delenv("PENHIN_OPENAI_CODEX_BASE_URL", raising=False)
+@pytest.fixture(params=["installed", "legacy"])
+def replies(monkeypatch, request):
+    if request.param == "legacy":
+        monkeypatch.delattr(accounts.providers, "query_account_usage", raising=False)
+    connection = SimpleNamespace(options={}, project_auth=None)
+    monkeypatch.setattr(accounts, "provider_connection", lambda provider: connection)
+    resolver = SimpleNamespace(resolve=lambda provider: SimpleNamespace(credential=AUTH, provider=provider))
+    monkeypatch.setattr(accounts, "auth_resolver", lambda: resolver)
     responses = []
     client = httpx.Client
 
@@ -38,13 +46,12 @@ def replies(monkeypatch):
         return client(transport=httpx.MockTransport(serve), **kwargs)
 
     monkeypatch.setattr(httpx, "Client", offline)
-    return responses
+    return responses, connection, resolver
 
 
 def test_read_only_account_quota_returns_only_usage(replies):
-    hint = subscription_info(CODEX, AUTH)
-    assert hint["plan"] == "Pro" and not hint["windows"] and hint["credits"] is None
-    replies.append(httpx.Response(200, json={
+    responses, _, _ = replies
+    responses.append(httpx.Response(200, json={
         "plan_type": "plus", "email": "user@example.invalid", "account_id": "test-account",
         "rate_limit": {
             "primary_window": {"limit_window_seconds": 18000, "used_percent": 0, "reset_at": 1900000000},
@@ -52,7 +59,7 @@ def test_read_only_account_quota_returns_only_usage(replies):
         },
         "credits": {"balance": "0", "unlimited": False},
     }))
-    assert refresh_subscription(CODEX, AUTH) == {
+    assert account_usage(CODEX) == {
         "kind": "subscription", "provider": CODEX, "status": "ok", "plan": "Plus",
         "windows": [
             {"minutes": 300, "used": 0, "resets_at": 1900000000},
@@ -62,12 +69,15 @@ def test_read_only_account_quota_returns_only_usage(replies):
     }
 
 
-def test_unsupported_credentials_and_gateways_never_make_requests(replies, monkeypatch):
-    for credential in (None, replace(AUTH, expires_at=0), replace(AUTH, account_id=None)):
-        assert refresh_subscription(CODEX, credential)["status"] == "unauthorized"
-    assert refresh_subscription("anthropic", AUTH)["status"] == "unsupported"
-    monkeypatch.setenv("PENHIN_OPENAI_CODEX_BASE_URL", ORIGIN + ".invalid")
-    assert refresh_subscription(CODEX, AUTH)["status"] == "unsupported"
+def test_unsupported_credentials_and_gateways_never_make_requests(replies):
+    _, connection, resolver = replies
+    assert account_usage("anthropic")["status"] == "unsupported"
+    connection.options = {"base_url": ORIGIN + ".invalid"}
+    assert account_usage(CODEX)["status"] == "unsupported"
+    connection.options = {}
+    for credential in (replace(AUTH, expires_at=0), replace(AUTH, account_id=None)):
+        resolver.resolve = lambda provider: SimpleNamespace(credential=credential, provider=provider)
+        assert account_usage(CODEX)["status"] == "unauthorized"
 
 
 @pytest.mark.parametrize(("response", "expected"), [
@@ -82,11 +92,12 @@ def test_unsupported_credentials_and_gateways_never_make_requests(replies, monke
     }), "unavailable"),
 ])
 def test_missing_and_malformed_quotas_do_not_invent_zero_or_leak_data(replies, response, expected):
-    replies.append(response)
-    assert refresh_subscription(CODEX, AUTH) == {
-        **subscription_info(CODEX, AUTH), "status": expected,
+    responses, _, _ = replies
+    responses.append(response)
+    assert account_usage(CODEX) == {
+        "kind": "subscription", "provider": CODEX, "status": expected, "plan": "Pro",
+        "windows": [], "credits": None, "unlimited": False,
     }
-    assert subscription_info(CODEX, replace(AUTH, access_token="opaque"))["plan"] is None
 
 
 def test_existing_codex_transport_reports_only_official_response_headers():
@@ -100,11 +111,13 @@ def test_existing_codex_transport_reports_only_official_response_headers():
         "x-codex-credits-unlimited": "true",
     }
     transport = httpx.MockTransport(lambda request: httpx.Response(429, headers=headers))
-    with httpx.Client(transport=transport) as client:
-        provider = SimpleNamespace(client=client, access_token=TOKEN)
-        watch_subscription(SimpleNamespace(provider_id=CODEX, provider=provider), seen.append)
-        client.post("https://other.invalid/codex/responses")
-        client.post(ORIGIN + "/codex/responses")
+    for base_url in ("https://other.invalid", ORIGIN):
+        with httpx.Client(transport=transport) as client:
+            provider = OpenAICodexProvider(TOKEN, "test-account", base_url=base_url, client=client)
+            with ModelClient(provider, "test", provider_id=CODEX, retry_delays=()) as model:
+                watch_subscription(model, seen.append)
+                with pytest.raises(CodexHTTPError, match="429"):
+                    model.call_with_retry("", [{"role": "user", "content": "hello"}])
     assert seen == [{
         "kind": "subscription", "provider": CODEX, "status": "ok", "plan": "Pro",
         "windows": [{"minutes": 300, "used": 100, "resets_at": 1900000000}],
@@ -132,7 +145,7 @@ def test_usage_failure_cannot_interrupt_the_image_wrapped_chat_stream(tmp_path):
     from pathlib import Path
     import runpy
 
-    image_client = runpy.run_path(str(Path(__file__).resolve().parents[1] / "host.py"))["ImageClient"]
+    configure_images = runpy.run_path(str(Path(__file__).resolve().parents[1] / "host.py"))["configure_images"]
     received = []
 
     def fail(usage):
@@ -140,12 +153,17 @@ def test_usage_failure_cannot_interrupt_the_image_wrapped_chat_stream(tmp_path):
         raise RuntimeError("Window closed")
 
     def serve(request):
-        return httpx.Response(200, headers={"x-codex-credits-balance": "0.125"}, text="event")
+        terminal = {"type": "response.completed", "response": {
+            "status": "completed", "output": [{"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "done"}]}],
+        }}
+        return httpx.Response(200, headers={"x-codex-credits-balance": "0.125"},
+                              text="data: " + json.dumps(terminal) + "\n\n")
 
     with httpx.Client(transport=httpx.MockTransport(serve)) as client:
-        provider = SimpleNamespace(client=client, access_token=TOKEN)
-        watch_subscription(SimpleNamespace(provider_id=CODEX, provider=provider), fail)
-        provider.client = image_client(client, tmp_path)
-        with provider.client.stream("POST", ORIGIN + "/codex/responses", json={"input": []}) as reply:
-            assert list(reply.iter_lines()) == ["event"]
+        provider = OpenAICodexProvider(TOKEN, "test-account", base_url=ORIGIN, client=client)
+        with ModelClient(provider, "test", provider_id=CODEX, retry_delays=()) as model:
+            watch_subscription(model, fail)
+            configure_images(model, tmp_path)
+            assert model.generate_text(system="", prompt="hello") == "done"
     assert received[0]["credits"] == "0.125"

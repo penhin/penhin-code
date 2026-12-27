@@ -1,9 +1,9 @@
-"""Exercise the desktop balance adapter against an in-memory HTTP transport."""
+"""Retain the locked Penhin 0.1.2 balance adapter's offline safety checks."""
 
 import httpx
 import pytest
 
-from penhin_code.balance import api_balance, read_usage
+from penhin_code._legacy_account_usage import api_balance, read_usage
 
 
 @pytest.fixture
