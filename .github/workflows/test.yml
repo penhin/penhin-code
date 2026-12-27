@@ -36,6 +36,52 @@ jobs:
           penhin-core --help
           python -I -c "import pathlib, sys, penhin, penhin_code; from penhin_code.agent.session import Session; from penhin import Agent; assert all(pathlib.Path(p.__file__).resolve().is_relative_to(pathlib.Path(sys.prefix).resolve()) for p in (penhin, penhin_code))"
 
+  desktop:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build the host and select the kernel from the desktop locks
+        run: |
+          python -m pip wheel --no-deps -w dist .
+          python - <<'PY'
+          import subprocess, sys, tomllib
+          from pathlib import Path
+
+          def kernel(name):
+              lock = Path("clients/desktop/packaging") / name
+              packages = tomllib.loads(lock.read_text(encoding="utf-8"))["packages"]
+              return next(p for p in packages if p["name"] == "penhin")["wheels"][0]
+
+          wheel = kernel("pylock.linux.toml")
+          assert wheel == kernel("pylock.toml"), "Check both kernel versions before updating the desktop host"
+          url = wheel["url"] + "#sha256=" + wheel["hashes"]["sha256"]
+          subprocess.run([sys.executable, "-m", "pip", "download", "--no-deps", "-d", "dist", url], check=True)
+          PY
+          python tests/wheel_smoke.py --core-wheel dist/penhin-*.whl --host-wheel dist/penhin_code-*.whl
+      - name: Test the desktop adapters and cross-client recovery against the wheels
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign nsis
+          python -m pip install dist/*.whl pytest pefile==2024.8.26
+          python -m pytest -q tests/test_core_host.py tests/test_package_boundaries.py tests/agent/test_session_writers.py
+          python -m pytest -q clients/desktop/tests
+          cargo test --locked --manifest-path clients/desktop/Cargo.toml --no-default-features --lib
+          node --test clients/desktop/tests/*.test.cjs
+      - name: Exercise the WebView scripts with offline fixtures
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save playwright@1.55.0
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          export PENHIN_PYTHON="$(command -v python)"
+          "$NODE_PATH/.bin/playwright" install --with-deps chromium
+          for suite in workspace models review; do
+            node "clients/desktop/tests/$suite.browser.cjs"
+          done
+
   history:
     runs-on: ubuntu-latest
     steps:
