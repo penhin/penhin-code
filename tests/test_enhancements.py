@@ -3,7 +3,7 @@
 import asyncio
 
 import pytest
-from penhin import Plugin, PluginBusy, PluginRuntime
+from penhin import Plugin, PluginBusy, PluginRuntime, tool
 from penhin.capabilities import AudioInput
 from penhin.plugins import PluginCapabilityError
 from penhin_code.modules import EnhancementManager, discover_enhancements
@@ -50,6 +50,29 @@ def test_discovery_is_sorted_unique_and_never_imports_factories(installed):
         {"name": "voice-input", "enabled": False},
     ]
     assert all(point.loads == 0 for point in installed)
+
+
+def test_restricted_turn_keeps_live_plugin_hooks_without_exposing_tools():
+    @tool
+    def probe():
+        """A tool for unrestricted turns."""
+        return "ok"
+
+    async def scenario():
+        runtime = PluginRuntime()
+        manager = EnhancementManager(runtime)
+        hooks = manager.agent_plugins(allow_tools=False)
+        plugin = Plugin("counter", "1", tools=(probe,))
+        await runtime.activate(plugin)
+        try:
+            with hooks.lease():
+                assert hooks.active == (plugin,) and not hooks.catalog()
+                assert "counter__probe" in manager.agent_plugins(allow_tools=True).catalog()
+        finally:
+            await runtime.close()
+        assert not hooks.active
+
+    asyncio.run(scenario())
 
 
 def test_enable_disable_uses_public_id_and_is_idempotent(installed):

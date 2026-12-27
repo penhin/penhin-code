@@ -198,23 +198,6 @@ class SessionStatus:
 CODING_TOOLS = (files.read, shell.bash, files.edit, files.write, ask_user)
 
 
-class _PluginHooks:
-    """Keep active plugin lifecycle and context hooks when plugin tools are unavailable."""
-
-    def __init__(self, runtime: PluginRuntime):
-        self.runtime = runtime
-
-    @property
-    def active(self):
-        return self.runtime.active
-
-    def lease(self):
-        return self.runtime.lease()
-
-    def catalog(self):
-        return {}
-
-
 class Steering:
     """Unsent instructions shared by the editor and one foreground conversation."""
 
@@ -460,9 +443,8 @@ class Session:
         self._write(start)
 
     def _agent_plugins(self):
-        if self.planning.active or self.mode == "coordinator" or self._project_state:
-            return _PluginHooks(self.plugins)
-        return self.plugins
+        restricted = self.planning.active or self.mode == "coordinator" or self._project_state is not None
+        return self.enhancements.agent_plugins(allow_tools=not restricted)
 
     def _refresh_tools(self):
         self.agent.tools = self._host_tools()
