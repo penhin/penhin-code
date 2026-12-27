@@ -6,7 +6,6 @@ from penhin.auth.oauth import OAuthError
 from penhin.models import model_profiles
 from penhin_code import models as runtime
 from penhin_code.models import (
-    model_options,
     parse_model_reference,
     validate_model,
 )
@@ -15,10 +14,11 @@ from penhin_code.models import configured_context_window
 
 def test_model_choices_come_from_the_core():
     for provider in provider_auth_ids():
-        assert model_options(provider)
-        assert {item.id for item in model_options(provider)} == {
-            item.model for item in model_profiles(provider)
-        }
+        for profile in model_profiles(provider):
+            for level in profile.thinking_levels:
+                assert parse_model_reference(f"{provider}/{profile.model}:{level}", provider) == (
+                    provider, profile.model, level,
+                )
     validate_model("openai", "custom-model")
     assert parse_model_reference("deepseek/deepseek-v4-pro:max", "openai") == (
         "deepseek",
@@ -27,16 +27,39 @@ def test_model_choices_come_from_the_core():
     )
 
 
+def test_thinking_choice_uses_only_the_levels_offered_for_this_model(monkeypatch):
+    monkeypatch.setattr(runtime, "get_provider_thinking_level", lambda provider: "medium")
+    choose = runtime.effective_thinking_level
+    assert choose("openai", ("medium", "high"), "high") == "high"
+    assert choose("openai", ("medium", "high")) == "medium"
+    assert choose("openai", ("low", "high")) == "high"
+    assert choose("openai", ("low", "max")) == "low"
+    assert choose("openai", ()) is None
+    with pytest.raises(ValueError, match="medium"):
+        choose("openai", (), "medium")
+
+
 def test_codex_catalog_excludes_api_only_models():
-    assert "gpt-5.5" in {item.id for item in model_options("openai")}
-    assert "gpt-5.5" not in {item.id for item in model_options("openai-codex")}
+    assert parse_model_reference("openai/gpt-5.5", "openai-codex") == ("openai", "gpt-5.5", None)
     with pytest.raises(ValueError, match="Unknown model"):
         parse_model_reference("openai-codex/gpt-5.5", "openai-codex")
 
 
 def test_context_window_override(monkeypatch):
     monkeypatch.setenv("PENHIN_CONTEXT_WINDOW", "64000")
-    assert configured_context_window("openai", "custom") == 64000
+    assert configured_context_window() == 64000
+    monkeypatch.setenv("PENHIN_CONTEXT_WINDOW", "0")
+    with pytest.raises(ValueError, match="must be positive"):
+        configured_context_window()
+
+
+@pytest.mark.parametrize("override", [None, "invalid"])
+def test_context_window_uses_the_client_default_without_an_override(monkeypatch, override):
+    if override is None:
+        monkeypatch.delenv("PENHIN_CONTEXT_WINDOW", raising=False)
+    else:
+        monkeypatch.setenv("PENHIN_CONTEXT_WINDOW", override)
+    assert configured_context_window() is None
 
 
 @pytest.mark.parametrize("required", [False, True])
@@ -63,7 +86,7 @@ def test_refresh_failure_allows_interactive_login_but_required_auth_still_fails(
     monkeypatch.setattr(auth, "resolve", failed_refresh)
     monkeypatch.setattr(runtime, "load_environment", lambda: None)
     monkeypatch.setattr(runtime, "configured_provider", lambda: "openai-codex")
-    monkeypatch.setattr(runtime, "configured_model", lambda provider: model_options(provider)[0].id)
+    monkeypatch.setattr(runtime, "configured_model", lambda provider: model_profiles(provider)[0].model)
     manager = runtime.ModelManager(auth)
     manager.initialize(required=False)
     assert not manager.available()

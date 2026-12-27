@@ -58,7 +58,11 @@ def interrupted_runner(make_runner):
     runner.control(lambda: runner._loop.run(
         runner.plugins.activate(Plugin("fixture", "1", tools=(write_once,)))
     ))
-    assert runner.run("write once").status == "cancelled"
+    attempt = runner.run("write once")
+    assert runner.snapshot(attempt)["status"] == "cancelled"
+    action = runner.next_action()
+    assert action.status == "interrupted" and action.interrupted_call_id == "write-1"
+    assert not action.can_start_task and not action.can_continue and action.request is None
     assert runner.recovery_info()["call_id"] == "write-1"
     return runner, provider, writes
 
@@ -204,6 +208,17 @@ def test_recording_an_outcome_does_not_imply_continuation(make_runner, interacti
     assert len(provider.requests) == 1
     assert results(runner)[0]["value"] == "Verified one write"
     assert restored == ["New work to keep"]
+
+
+def test_unlinked_evidence_cannot_hide_or_resolve_an_interrupted_call(make_runner, monkeypatch):
+    runner, provider, writes = interrupted_runner(make_runner)
+    logged = {"call_id": "write-1", "outputs": []}
+    commands = [None, {}, {"call_id": "another"}, logged]
+    monkeypatch.setattr(runner.report, "summary", lambda: {"commands": commands})
+    snapshot = runner.snapshot()
+    assert snapshot["status"] == "interrupted" and snapshot["executing"] == "write-1"
+    assert snapshot["recovery"]["commands"] == [logged]
+    assert len(provider.requests) == 1 and writes == ["once"]
 
 
 def test_inspecting_saved_output_does_not_resolve_or_resume_the_tool(

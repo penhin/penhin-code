@@ -97,8 +97,7 @@ def _run_cli(monkeypatch, scenario, args):
             main.main(args)
         finally:
             assert ui.active_terminal is None
-            assert ui.restore_queued_prompts is None
-            assert all(item._closed for item in terminals)
+            assert all(item._closed and item._prompt_queue is None for item in terminals)
             if failures:
                 raise failures[0]
     return terminals[0]

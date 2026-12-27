@@ -137,6 +137,39 @@ def test_restore_queued_commands_preserves_draft_without_running_them(tmp_path, 
     run_terminal(tmp_path, monkeypatch, plugin, scenario)
 
 
+def test_resubmitted_plugins_edit_the_preserved_draft_in_order(tmp_path, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    received = []
+
+    async def wait(ctx):
+        started.set()
+        await until(release.is_set)
+
+    async def append(ctx):
+        editor = ctx.require(DraftEditor)
+        draft = await editor.read()
+        received.append((ctx.args, draft.text))
+        await editor.replace(f"{draft.text} {ctx.args[0]}", expected_revision=draft.revision)
+
+    plugin = Plugin("work", "1", requires=(DraftEditor,), contributions=(
+        Command("wait", "Wait", wait), Command("append", "Append", append),
+    ))
+
+    async def scenario(terminal, pipe):
+        pipe.send_text("/work:wait \r")
+        await until(started.is_set)
+        pipe.send_text('/work:append "first part"\r/work:append second\rdraft\x11!')
+        await until(lambda: terminal.composer.text.endswith("draft!"))
+        pipe.send_text("\r")
+        await until(lambda: terminal.composer.text == "draft!")
+        assert not received
+        release.set()
+        await until(lambda: terminal.composer.text == "draft! first part second")
+        assert received == [(("first part",), "draft!"), (("second",), "draft! first part")]
+
+    run_terminal(tmp_path, monkeypatch, plugin, scenario)
+
+
 def test_restore_queue_during_question_keeps_pending_commands_and_answer_separate(tmp_path, monkeypatch):
     started, ask, answered, release = (threading.Event() for _ in range(4))
     answers, executed = [], []

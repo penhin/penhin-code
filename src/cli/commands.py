@@ -2,24 +2,32 @@
 
 from __future__ import annotations
 
+import asyncio
 import shlex
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Literal
 
 from penhin.commands import RegisteredCommand
 from prompt_toolkit.completion import Completer, Completion, FuzzyCompleter, WordCompleter
+from prompt_toolkit.document import Document
 
 from penhin_code.agent.session import Session
 from penhin_code.cli import providers, ui
+from penhin_code.cli.completions import (
+    InlineCompletion, emoji_completions, issue_completions, path_completions,
+)
+from penhin_code.cli.local_shell import parse_shell
 from penhin_code.cli.modules import handle_module_command
+from penhin_code.cli.spelling import dictionary
 from penhin_code.cli.threads import show_overview
 from penhin_code.cli.ui import tr
 from penhin_code.config import (
-    LANGUAGES, get_language, get_permission_mode, set_language, set_permission_mode,
+    LANGUAGES, editor_options, get_language, get_permission_mode, set_editor_option, set_language, set_permission_mode,
 )
 from penhin_code.permissions import PERMISSION_CYCLE, PERMISSION_MODES
 from penhin_code.result import Result
 from penhin_code.skills import load_skill
+from penhin_code.tools.workspace import current_workspace, using_workspace
 
 
 CommandHandler = Callable[[list[str], Session | None], None]
@@ -33,7 +41,7 @@ class CommandSpec:
     description_zh: str = ""
     suggest: Callable[[Session | None], bool] | None = lambda _: True
     split: Callable[[str], list[str]] = str.split
-    requires_idle: bool = False
+    execution: Literal["queued", "idle", "immediate"] = "queued"
 
     @property
     def label(self) -> str:
@@ -207,6 +215,71 @@ def handle_theme_command(args, context=None):
     )
     ui.set_theme(name)
     ui.print_info(tr("Theme: {name}", "界面配色：{name}", name=options[name]))
+
+
+def handle_editor_command(args, context=None):
+    options = editor_options()
+    labels = {
+        "opening": tr("Opening prompt from local Git", "根据本地 Git 提供开场提示"),
+        "spelling": tr("Underline English typos locally", "本地标注英文拼写错误"),
+        "suggestions": tr("Suggest a follow-up · extra model usage", "建议后续提问 · 额外模型用量"),
+        "reminders": tr("Check for one omission · extra model usage", "检查一处可能遗漏 · 额外模型用量"),
+    }
+    states = {"off": tr("Off", "关闭"), "on": tr("On", "开启")}
+    title = tr("Editor", "编辑器")
+    if ui.active_terminal is not None:
+        policy = ui.active_terminal.hints.policy
+        if policy.calls:
+            title += tr(
+                " · {calls} calls · {accepted} accepted · {tokens} tokens reported ({metered} calls)",
+                " · {calls} 次请求 · 采纳 {accepted} 条 · 已回报 {tokens} token（{metered} 次）",
+                calls=policy.calls, accepted=policy.acceptances, tokens=policy.input_tokens + policy.output_tokens,
+                metered=policy.metered,
+            )
+    key = args[0] if args else ui.prompt_select(title, tuple(
+        (name, f"{label}  ·  {states['on' if options[name] else 'off']}") for name, label in labels.items()
+    ), group_by_prefix=False)
+    if key not in labels or len(args) > 2 or len(args) == 2 and args[1] not in states:
+        ui.print_error(tr("Usage", "用法") + " /settings editor " + "|".join(labels) + " on|off")
+        return
+    choice = args[1] if len(args) == 2 else ui.prompt_select(
+        labels[key], tuple(states.items()), initial_value="on" if options[key] else "off", group_by_prefix=False,
+    )
+    if key == "spelling" and choice == "on":
+        try:
+            dictionary()
+        except (ImportError, ValueError, OSError):
+            ui.print_error(tr("Install penhin-code[spell] for local spelling.", "请安装 penhin-code[spell] 以启用本地拼写检查。"))
+            return
+    set_editor_option(key, choice == "on")
+    if ui.active_terminal is not None:
+        ui.active_terminal.refresh_editor_options()
+    ui.print_info(f"{labels[key]}  ·  {states[choice]}")
+
+
+def handle_queue_command(args, context=None):
+    if args or ui.active_terminal is None:
+        ui.print_error(tr("Use /queue in the interactive terminal.", "请在交互终端中使用 /queue。"))
+        return
+    ui.active_terminal.choose_pending()
+
+
+def handle_aside_command(args, context=None):
+    if not args:
+        ui.print_error(tr("Usage: /btw <question>", "用法：/btw <问题>"))
+        return
+    if context is None or context.model is None:
+        ui.print_error(tr("Use /login to ask a side question.", "请先用 /login 登录再旁问。"))
+        return
+    try:
+        question = args[0]
+        snapshot = context.side_question(question)
+        if ui.active_terminal is None:
+            ui.print_info(snapshot.answer())
+        else:
+            ui.active_terminal.show_aside(question, snapshot)
+    except Exception as error:
+        ui.print_error(tr("Side question failed: {error}", "旁问失败：{error}", error=error))
 
 
 def handle_plan_command(args, context=None):
@@ -388,8 +461,12 @@ class CommandRouter:
                 CommandSpec("language", "Interface language", handle_language_command, "界面语言"),
                 CommandSpec("theme", "Color theme", handle_theme_command, "界面配色"),
                 CommandSpec("permission", "Tool permissions", handle_permission_command, "工具权限"),
+                CommandSpec("editor", "Draft hints and spelling", handle_editor_command, "草稿提示与拼写检查"),
             ), "修改偏好设置"),
             CommandSpec("/help", "List commands", self._help, "查看命令列表"),
+            CommandSpec("/btw", "Ask about recent messages without tools", handle_aside_command,
+                        "根据最近的对话旁问，不调用工具", suggest=None,
+                        split=lambda text: text.split(maxsplit=1), execution="immediate"),
             CommandSpec("/chat", "Manage conversation", _menu(
                 ("Current conversation", "当前会话"),
                 CommandSpec("rename", "Rename conversation", handle_rename_command, "重命名会话"),
@@ -398,16 +475,19 @@ class CommandRouter:
                 CommandSpec("restore", "Restore a checkpoint", handle_restore_command, "恢复至检查点"),
                 CommandSpec("compact", "Compact context", handle_compact_command, "压缩上下文"),
             ), "管理当前会话", suggest=None),
-            CommandSpec("/status", "View session status", providers.handle_status_command, "查看会话状态", suggest=None),
+            CommandSpec("/status", "View session status", providers.handle_status_command, "查看会话状态",
+                        suggest=None, execution="immediate"),
+            CommandSpec("/queue", "Cancel a pending message", handle_queue_command, "取消一条待发送消息",
+                        suggest=None, execution="immediate"),
             CommandSpec("/logout", "Log out", providers.handle_logout_command, "退出登录", suggest=None),
             CommandSpec("/memory", "Manage project memory", handle_memory_command, "管理项目记忆", suggest=None),
-            CommandSpec("/access", "Manage private inputs", handle_access_command, "管理专属输入", suggest=None, requires_idle=True),
+            CommandSpec("/access", "Manage private inputs", handle_access_command, "管理专属输入", suggest=None, execution="idle"),
             CommandSpec(
                 "/module",
                 "Manage modules",
                 handle_module_command,
                 "管理增强模块",
-                suggest=None, split=shlex.split, requires_idle=True,
+                suggest=None, split=shlex.split, execution="idle",
             ),
         )
         self._commands = {command.name: command for command in registered}
@@ -442,9 +522,9 @@ class CommandRouter:
             **{name: command.title for name, command in snapshot.items()},
         }
 
-    def requires_idle(self, name: str) -> bool:
+    def execution(self, name: str) -> str:
         command = self._commands.get(name)
-        return command is not None and command.requires_idle
+        return command.execution if command else "queued"
 
     def capture_plugin(self, text: str) -> PluginInvocation | None:
         name = text.split(maxsplit=1)[0] if text.strip() else ""
@@ -514,10 +594,63 @@ class LocalCommandCompleter(Completer):
         self._router = router
         self._context = context
 
-    def get_completions(self, document, _complete_event):
+    async def get_completions_async(self, document, complete_event):
+        results = self.get_completions(document, complete_event)
+        # Directory walks and git config must not stall keyboard input. Keep
+        # ordinary typing and the existing top-level slash menu synchronous.
         text = document.text_before_cursor
-        if not text.startswith("/") or any(character.isspace() for character in text):
+        if text.startswith(("!", "$")):
+            background = "/" in text
+        else:
+            token = document.get_word_before_cursor(WORD=True)
+            background = token.startswith("#") or (token.startswith("/") and token != text)
+        if background:
+            results = await asyncio.to_thread(list, results)
+        for item in results:
+            yield item
+
+    def get_completions(self, document, complete_event):
+        text = document.text_before_cursor
+        if text.startswith("/") and not any(character.isspace() for character in text):
+            yield from self._commands(document, complete_event)
             return
+        if text.startswith(("$", "!")):
+            if "/" not in text or not parse_shell(text):
+                return
+            if document.current_char and not document.current_char.isspace():
+                return
+            # The project can reserve files before this session's next tool
+            # call refreshes the workspace visibility filter.
+            try:
+                state = getattr(self._context, "memory_state", None)
+                if state is not None and state.settings.private_inputs:
+                    return
+            except (OSError, ValueError):
+                return
+            with using_workspace(self._context.workspace if self._context else current_workspace()):
+                yield from path_completions(text[1:], complete_event)
+            return
+        token = document.get_word_before_cursor(WORD=True)
+        if not token.startswith(("/", "#", ":")) or text.lstrip().startswith(("/", "!", "$")):
+            return
+        if document.current_char and not document.current_char.isspace() and document.current_char not in ".,!?，。！？)]）":
+            return
+        if text.count("`") % 2 or text.count("```") % 2 or text.count("~~~") % 2:
+            return
+        if token.startswith("#"):
+            with using_workspace(self._context.workspace if self._context else current_workspace()):
+                yield from issue_completions(token)
+        elif token.startswith(":"):
+            yield from emoji_completions(token)
+        else:
+            # Prefixes only in prose. Fuzzy matches for ordinary path fragments
+            # would keep popping up as the user types.
+            for item in self._commands(Document(token), complete_event):
+                if item.text.casefold().startswith(token.casefold()) and item.text != token:
+                    yield InlineCompletion(item.text, start_position=-len(token), display_meta=item.display_meta)
+
+    def _commands(self, document, complete_event):
+        text = document.text_before_cursor
         if text == "/":
             for name, label in self._router.suggestions(self._context).items():
                 yield Completion(name, start_position=-1, display_meta=label)
@@ -536,7 +669,7 @@ class LocalCommandCompleter(Completer):
             WordCompleter(names, sentence=True, meta_dict=descriptions),
             pattern=r"^[^\s/]+",
         )
-        matches = list(fuzzy.get_completions(document, _complete_event))
+        matches = list(fuzzy.get_completions(document, complete_event))
         query = text.casefold()
 
         def priority(completion):

@@ -245,6 +245,110 @@ def test_grouped_selection_filter_and_reverse_navigation_keep_highlight_visible(
             asyncio.run(exercise(pipe))
 
 
+def test_transcript_pages_follow_viewport_and_leave_draft_alone(runtime_status):
+    size = [Size(rows=12, columns=44)]
+
+    async def exercise(pipe):
+        terminal = ui.TerminalInterface(lambda _: pytest.fail("Navigation submitted a draft"))
+        window = terminal.output
+        task = asyncio.create_task(terminal.app.run_async(set_exception_handler=False))
+        try:
+            await until(lambda: terminal.app.is_running)
+            terminal.add_message("list", "Log", "\n".join(f"line {i}" for i in range(200)))
+            pipe.send_text("draft\x1b[D")
+            await until(lambda: window.vertical_scroll > 0 and terminal.composer.document.cursor_position == 4)
+            draft = terminal.composer.document
+            for rows in (12, 80):
+                size[0] = Size(rows=rows, columns=44)
+                terminal.app._redraw()
+                height = window.render_info.window_height
+                bottom = window.vertical_scroll
+                pipe.send_text("\x1b[5~")
+                await until(lambda: window.render_info.vertical_scroll < bottom)
+                assert window.vertical_scroll == bottom - height // 2
+                assert "Ctrl+PgDn" in screen_lines(terminal)[height]
+                pipe.send_text("\x1b[6~")
+                await until(lambda: window.render_info.bottom_visible)
+                assert window.vertical_scroll == bottom
+                assert "Ctrl+PgDn" not in screen_lines(terminal)[height]
+            pipe.send_text("\x1b[5;5~")
+            await until(lambda: window.render_info.top_visible)
+            assert "line 0" in screen_lines(terminal)[0]
+            pipe.send_text("\x1b[5~\x1b[6~\x1b[6~")
+            await until(lambda: window.render_info.vertical_scroll > 0)
+            assert window.vertical_scroll == 2 * (height // 2)
+            pipe.send_text("\x1b[6;5~")
+            await until(lambda: window.render_info.bottom_visible)
+            assert terminal.composer.document == draft
+            size[0] = Size(rows=12, columns=44)
+            terminal.composer.buffer.reset()
+            pipe.send_text("?")
+            await until(lambda: any("Alt+/" in line for line in screen_lines(terminal)))
+            assert any("Esc close" in line for line in screen_lines(terminal))
+            assert any("Ctrl+PgUp/PgDn" in line for line in screen_lines(terminal))
+            assert window.render_info.window_height > 0
+        finally:
+            terminal.app.exit()
+            await asyncio.wait_for(task, 5)
+
+    with create_pipe_input() as pipe:
+        output = Vt100_Output(StringIO(), lambda: size[0])
+        with create_app_session(input=pipe, output=output):
+            asyncio.run(exercise(pipe))
+
+
+def test_reading_hint_counts_replies_once_and_click_resumes_following(runtime_status, monkeypatch):
+    monkeypatch.setattr(ui, "get_language", lambda: "zh")
+
+    async def exercise(pipe):
+        terminal = ui.TerminalInterface(lambda _: pytest.fail("A click submitted the draft"))
+        task = asyncio.create_task(terminal.app.run_async(set_exception_handler=False))
+        try:
+            await until(lambda: terminal.app.is_running)
+            stream = terminal.start_stream("Penhin")
+            stream.write("earlier\n" * 40)
+            await until(lambda: terminal.output.render_info.vertical_scroll > 0)
+            pipe.send_text("草稿\x1b[5~")
+            await until(lambda: not terminal.output.render_info.bottom_visible)
+            height = terminal.output.render_info.window_height
+            previous = screen_lines(terminal)[:height]
+            stream.write("more")
+            stream.write(" text")
+            stream.finish()
+            await until(lambda: "1 条新回复" in screen_lines(terminal)[height])
+            terminal._begin_selection("Menu", (("one", "First"), ("two", "Second")))
+            await until(lambda: "Menu" in screen_lines(terminal)[0])
+            assert not any("新回复" in row for row in screen_lines(terminal))
+            terminal.transcript.begin_turn()
+            terminal.add_message("agent", "Penhin", "intermediate")
+            terminal.add_tool_call("read", {"path": "notes"})
+            terminal.add_message("agent", "Penhin", "final answer")
+            terminal.transcript.finish_turn(1)
+            pipe.send_text("\x1b")
+            await until(lambda: terminal._selection is None and "草稿" in screen_lines(terminal)[height + 1])
+            assert "2 条新回复" in screen_lines(terminal)[height]
+            assert screen_lines(terminal)[:height] == previous
+            # Click the indicator on the existing border, using one-based terminal coordinates.
+            x = screen_lines(terminal)[height].index("↓") + 1
+            pipe.send_text(f"\x1b[<0;{x};{height + 1}M\x1b[<0;{x};{height + 1}m")
+            await until(lambda: terminal.output.render_info.bottom_visible)
+            assert "新回复" not in screen_lines(terminal)[height]
+            terminal.add_message("agent", "Penhin", "latest reply")
+            await until(lambda: any("latest reply" in line for line in screen_lines(terminal)))
+            pipe.send_text("\x1b[5~")
+            await until(lambda: not terminal.output.render_info.bottom_visible)
+            assert "新回复" not in screen_lines(terminal)[height]
+            assert terminal.composer.text == "草稿"
+        finally:
+            terminal.app.exit()
+            await asyncio.wait_for(task, 5)
+
+    with create_pipe_input() as pipe:
+        output = Vt100_Output(StringIO(), lambda: Size(rows=14, columns=40))
+        with create_app_session(input=pipe, output=output):
+            asyncio.run(exercise(pipe))
+
+
 def test_repeated_concurrent_lifecycles_streaming_resize_and_render_failure(runtime_status, monkeypatch):
     size = [Size(rows=24, columns=100)]
 

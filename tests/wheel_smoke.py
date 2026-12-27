@@ -86,14 +86,15 @@ class Provider:
         return response
 
 if os.environ.get("PENHIN_WHEEL_FAIL_COMMIT"):
-    class FailingStore(core_host.FileSessionStore):
-        def save(self, state, *, expected_revision):
-            if any(isinstance(message["content"], list) and any(
-                block.get("tool_name") == "edit" for block in message["content"]
-            ) for message in state.messages):
-                raise OSError("wheel fixture result save failure")
-            return super().save(state, expected_revision=expected_revision)
-    core_host.FileSessionStore = FailingStore
+    from penhin import FileSessionStore
+    save = FileSessionStore.save
+    def fail_result_commit(self, state, *, expected_revision):
+        if any(isinstance(message["content"], list) and any(
+            block.get("tool_name") == "edit" for block in message["content"]
+        ) for message in state.messages):
+            raise OSError("wheel fixture result save failure")
+        return save(self, state, expected_revision=expected_revision)
+    FileSessionStore.save = fail_result_commit
 
 def no_model(*args, **kwargs):
     raise AssertionError("Read-only status and reconciliation must not connect a model")

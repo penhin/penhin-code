@@ -188,6 +188,78 @@ def test_summary_reports_only_actual_exit_codes_without_test_pipeline_notes(monk
     assert len(report.splitlines()) == 2
 
 
+def test_report_keeps_command_positions_and_only_lists_explicit_comparisons(display):
+    commands = [
+        {"returncode": 0},
+        {"returncode": 0, "timeout": True, "edited_files": "unknown"},
+        {"returncode": 0, "cancelled": True},
+    ]
+    commands.extend({"call_id": "duplicate", "returncode": 1, "edited_files": "changed"} for _ in range(6))
+    report = outputs.report_text({"status": "complete", "commands_before_last_edit": 1, "commands": commands})
+    assert report.splitlines() == [
+        "Turn ended",
+        "Commands: 9 recorded, 1 exited with code 0",
+        "8 ran after the last built-in edit (0 exited with code 0)",
+        "Edited files changed after …, #5, #6, #7, #8, #9.",
+        "Could not compare edited files after #2.",
+    ]
+
+
+def test_legacy_cli_zero_count_includes_false_but_not_a_missing_code(display):
+    report = outputs.report_text({"commands": [{"returncode": False}, {}]})
+    assert "Commands: 2 recorded, 1 exited with code 0" in report
+
+
+@pytest.mark.parametrize("offset", [-1, 2, True])
+def test_invalid_edit_offset_does_not_establish_command_order(display, offset):
+    report = outputs.report_text({
+        "commands_before_last_edit": offset,
+        "commands": [{"returncode": 0, "edited_files": "changed"}],
+        "changes": [{"path": "note", "operation": "modified", "preexisting_change": None}],
+    })
+    assert report.splitlines()[-1] == "The order of file changes and commands is unknown."
+    assert "#" not in report
+
+
+def test_report_shows_first_five_changes_in_report_order_with_existing_work_marked(display):
+    changes = [
+        {"path": path, "operation": "modified", "preexisting_change": path == "z"}
+        for path in ("z", "a", "c", "b", "d", "e", "f")
+    ]
+    report = outputs.report_text({"status": "complete", "changes": changes})
+    assert report.splitlines()[1:] == [
+        "modified: z (already modified before this task)",
+        "modified: a", "modified: c", "modified: b", "modified: d",
+        "… and 2 more files",
+    ]
+
+
+def test_report_distinguishes_command_order_and_current_file_contents(monkeypatch):
+    monkeypatch.setattr(outputs.ui, "get_language", lambda: "zh")
+    summary = {
+        "status": "complete",
+        "commands_before_last_edit": 1,
+        "commands": [{"returncode": 0}],
+    }
+    assert "最后一次内置编辑后未运行命令" in outputs.report_text(summary)
+    summary["commands"].extend([
+        {"returncode": 0, "edited_files": "changed"},
+        {"returncode": 1, "edited_files": "unknown"},
+        {"returncode": 0, "edited_files": "same", "command": "echo help"},
+    ])
+    report = outputs.report_text(summary)
+    assert "最后一次内置编辑后运行了 3 条命令，2 条退出码为 0" in report
+    assert "命令 #2 结束后有变化" in report
+    assert "无法比对命令 #3" in report
+    assert "通过" not in report and "echo help" not in report
+    external = {"commands": [{"returncode": 0}], "changes": [
+        {"operation": "modified", "path": "config", "preexisting_change": False},
+    ]}
+    assert "无法确定文件变动与命令的先后顺序" in outputs.report_text(external)
+    external["edit_outcomes"] = {}
+    assert "无法确定文件变动与命令的先后顺序" not in outputs.report_text(external)
+
+
 def test_browser_cancel_does_not_read_output(monkeypatch, display):
     def cancel(*args, **kwargs):
         raise EOFError()

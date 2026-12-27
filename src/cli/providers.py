@@ -12,6 +12,7 @@ from penhin.auth import (
     provider_display_name,
     provider_key_name,
 )
+from penhin.models import model_profiles
 
 from penhin_code.agent.session import Session
 from penhin_code.auth import auth_resolver, credential_store
@@ -19,32 +20,28 @@ from penhin_code.cli import ui
 from penhin_code.cli.ui import tr
 from penhin_code.config import (
     get_provider_model,
-    get_provider_thinking_level,
     set_credential_backend,
 )
 from penhin_code.models import (
-    ModelOption,
-    model_options,
+    effective_thinking_level,
     model_thinking_levels,
     parse_model_reference,
+    provider_connection,
+    ProjectConnectionError,
     setting_source,
     supports_custom_model,
     validate_model,
 )
 
 
-def _model_label(item: ModelOption) -> str:
-    return item.name if item.name == item.id else f"{item.name} ({item.id})"
-
-
 def _select_provider_model(provider: str) -> str:
     current = get_provider_model(provider)
     options = tuple(
         (
-            item.id,
-            _model_label(item) + (tr("  (current)", "  （当前）") if item.id == current else ""),
+            profile.model,
+            profile.model + (tr("  (current)", "  （当前）") if profile.model == current else ""),
         )
-        for item in model_options(provider)
+        for profile in model_profiles(provider)
     )
     if supports_custom_model(provider):
         options += (("__custom__", tr("Custom model ID", "自定义模型 ID")),)
@@ -65,13 +62,14 @@ def _select_authenticated_model() -> tuple[str, str]:
     choices: list[tuple[str, str]] = []
     for provider in provider_auth_ids():
         try:
-            if not auth_resolver().status(provider).get("configured"):
+            scoped = provider_connection(provider).project_auth
+            if not (scoped or auth_resolver()).status(provider).get("configured"):
                 continue
-        except CredentialStoreUnavailable:
+        except (CredentialStoreUnavailable, ProjectConnectionError):
             continue
         choices.extend(
-            (f"{provider}/{item.id}", f"{provider_display_name(provider)}  {_model_label(item)}")
-            for item in model_options(provider)
+            (f"{provider}/{profile.model}", f"{provider_display_name(provider)}  {profile.model}")
+            for profile in model_profiles(provider)
         )
         if supports_custom_model(provider):
             choices.append((f"{provider}/__custom__", tr(
@@ -97,11 +95,13 @@ def _effective_thinking_level(provider: str, model: str, requested: str | None =
     levels = model_thinking_levels(provider, model)
     if not levels:
         return None
-    saved = get_provider_thinking_level(provider)
-    level = requested or (saved if saved in levels else "high" if "high" in levels else levels[0])
-    if level not in levels:
-        raise ValueError(tr("Thinking level {level!r} is not supported; choose {levels}", "不支持推理级别 {level!r}；可选：{levels}", level=level, levels=", ".join(levels)))
-    return level
+    try:
+        return effective_thinking_level(provider, levels, requested)
+    except ValueError:
+        raise ValueError(tr(
+            "Thinking level {level!r} is not supported; choose {levels}",
+            "不支持推理级别 {level!r}；可选：{levels}", level=requested, levels=", ".join(levels),
+        )) from None
 
 def _model_description(provider, model, level=None):
     name = provider_display_name(provider) if provider in provider_auth_ids() else provider
@@ -112,7 +112,10 @@ def _model_description(provider, model, level=None):
 def build_status_lines(context: Session | None = None) -> list[str]:
     if context is None:
         return [tr("No active conversation.", "没有活动会话。")]
-    usage = context.refresh_context_usage()
+    # The interactive command can run while the model holds the session lock.
+    # Refreshing the projection there would also block approvals and Escape.
+    if ui.active_terminal is None:
+        context.refresh_context_usage()
     view = context.status()
     title = " · ".join(filter(None, (context.mode.title(), view.name, view.session_id)))
     lines = [
@@ -132,9 +135,9 @@ def build_status_lines(context: Session | None = None) -> list[str]:
         "Permissions: {mode} · Commands run locally without a sandbox",
         "权限：{mode} · 命令在本机执行，无沙箱隔离", mode=ui.permission_label(view.permission_mode),
     ))
-    tokens = f"{usage['estimated_input_tokens']:,}"
-    if usage["context_window"]:
-        tokens += f" / {usage['context_window']:,}"
+    tokens = f"{view.estimated_input_tokens:,}"
+    if view.context_window:
+        tokens += f" / {view.context_window:,}"
     lines.append(tr("Context: ~{tokens} tokens", "上下文：约 {tokens} token", tokens=tokens))
     report = context.report.summary()
     if report.get("usage"):
@@ -316,7 +319,12 @@ def _save_login(provider: str, credential, store=None, *, context: Session | Non
         store = _file_fallback(error)
         from penhin import AuthService
         AuthService(store=store).save(provider, credential)
-    _apply_provider_selection(provider, model, context=context)
+    try:
+        _apply_provider_selection(provider, model, context=context)
+    except ProjectConnectionError as error:
+        ui.print_warning(tr("Credential saved. Connection blocked.", "已保存凭据，连接被阻止。"))
+        ui.print_error(str(error))
+        return
     ui.clear_temporary_surface()
     ui.print_info(tr("Signed in to {model}", "已登录 {model}", model=_model_description(provider, model)))
 
@@ -466,9 +474,9 @@ def handle_logout_command(args: list[str], context: Session | None = None):
             return
         from penhin import AuthService
         AuthService(store=store).logout(provider)
+        ui.print_info(tr("Removed the saved {name} credential.", "已移除本地保存的 {name} 凭据。", name=name))
         if context is not None and provider == context.status().provider:
             context.reload_model()
-        ui.print_info(tr("Removed the saved {name} credential.", "已移除本地保存的 {name} 凭据。", name=name))
         key_name = provider_key_name(provider)
         if key_name and os.getenv(key_name):
             ui.print_warning(tr("{key_name} is still configured in {source}.", "{source} 中仍配置了 {key_name}。", key_name=key_name, source=setting_source(key_name)))

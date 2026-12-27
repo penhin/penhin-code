@@ -2,19 +2,19 @@
 
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 
 import pytest
 
 
-PROGRAM = """
+OFFLINE_PROVIDER = """
 import json
 import os
 import sys
 from penhin import ModelClient
 from penhin.models import LLMResponse, LLMUsage
-from penhin_code import core_host
 
 class Provider:
     retry_errors = ()
@@ -39,16 +39,21 @@ class Provider:
             if block["type"] == "text":
                 callback(block["text"])
         return result
+"""
+
+PROGRAM = OFFLINE_PROVIDER + """
+from penhin_code import core_host
 
 if os.environ.get("PENHIN_TEST_FAIL_COMMIT"):
-    class FailingStore(core_host.FileSessionStore):
-        def save(self, state, *, expected_revision):
-            if any(isinstance(message["content"], list) and any(
-                block.get("tool_name") == "edit" for block in message["content"]
-            ) for message in state.messages):
-                raise OSError("simulated result save failure")
-            return super().save(state, expected_revision=expected_revision)
-    core_host.FileSessionStore = FailingStore
+    from penhin import FileSessionStore
+    save = FileSessionStore.save
+    def fail_result_commit(self, state, *, expected_revision):
+        if any(isinstance(message["content"], list) and any(
+            block.get("tool_name") == "edit" for block in message["content"]
+        ) for message in state.messages):
+            raise OSError("simulated result save failure")
+        return save(self, state, expected_revision=expected_revision)
+    FileSessionStore.save = fail_result_commit
 
 raise SystemExit(core_host.main(sys.argv[1:], connect=lambda *args: ModelClient(Provider(), "offline")))
 """

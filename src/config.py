@@ -137,3 +137,19 @@ def set_model_selection(provider: str, model: str, thinking_level: str | None) -
         **(levels if isinstance(levels, dict) else {}), provider: thinking_level or "",
     }
     save_config(config)
+
+
+EDITOR_DEFAULTS = {"opening": True, "spelling": False, "suggestions": False, "reminders": False}
+
+
+def editor_options() -> dict[str, bool]:
+    values = load_config().get("editor")
+    if not isinstance(values, dict):
+        return EDITOR_DEFAULTS.copy()
+    return {key: values.get(key, default) is True for key, default in EDITOR_DEFAULTS.items()}
+
+
+def set_editor_option(key: str, enabled: bool) -> None:
+    if key not in EDITOR_DEFAULTS:
+        raise ValueError(key)
+    save_config({**load_config(), "editor": {**editor_options(), key: enabled}})

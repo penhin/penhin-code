@@ -125,6 +125,7 @@ class Workspace:
     claims: FileClaims | None = None
     hidden_inputs: frozenset[Path] = frozenset()
     reader_inputs: frozenset[Path] = frozenset()
+    interrupt_search: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
         self.root = self.root.resolve()

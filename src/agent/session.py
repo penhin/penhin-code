@@ -9,26 +9,36 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
+from itertools import count
 from pathlib import Path
 from threading import Event, Lock, RLock
-from typing import Annotated, Literal, TYPE_CHECKING, TypedDict
+from typing import Annotated, Callable, Iterator, Literal, TYPE_CHECKING, TypedDict
 from uuid import uuid4
 
+from filelock import FileLock, Timeout
 from penhin import (
     Agent, AuthenticationRequired, AutoCompaction, CancellationToken, Context,
-    FileSessionStore, ModelClient, Permission, PluginRuntime, ResourceBudget, RunResult,
-    Session as CoreSession, Tool, ToolInput, ToolResult, ToolWait, load_plugin,
+    FileSessionStore, InterruptedTool, ModelClient, Permission, PluginRuntime, ResourceBudget, RunResult,
+    Session as CoreSession, SessionConflict, SessionView, Tool, ToolInput, ToolResult, ToolWait, load_plugin,
     redact_text, tool,
 )
 from pydantic import Field, model_validator
 
-from penhin_code.agent.context import WORKER_REPORT_PREFIX, create_compactor, prepare_context, visible_requests
+from penhin_code.agent.context import (
+    ASIDE_INPUT_TOKENS, WORKER_REPORT_PREFIX, Aside, create_compactor, instructions_changed,
+    prepare_aside, prepare_context, task_reports, visible_requests,
+)
+from penhin_code.agent.history import (
+    Conversation, checked_session_store, clarification_data, conversation_status,
+    load_solo, local_checkpoint, session_store,
+)
 from penhin_code.agent.report import CodingReport
 from penhin_code.coordinator.tasks import TaskPlan
 from penhin_code.permissions import ApprovalAction, ApprovalFlow, normalize_permission_mode, remote_fingerprints
-from penhin_code.interaction import Choice, InputRequest
+from penhin_code.interaction import ApprovalFeedback, Choice, InputRequest, PlanFeedback, Reply, ToolCall
 from penhin_code.result import Result
 from penhin_code.modules import EnhancementManager
 from penhin_code.tools import files, shell
@@ -36,6 +46,7 @@ from penhin_code.tools.outputs import MAX_TOOL_RESULT_BYTES, bound_text
 from penhin_code.tools.workspace import Workspace, using_workspace
 
 if TYPE_CHECKING:
+    from penhin.models import LLMUsage
     from penhin_code.coordinator.project import ProjectState
     from penhin_code.coordinator.scheduler import Coordinator
     from penhin_code.coordinator.tasks import TeamMember
@@ -147,11 +158,23 @@ PLAN_CHOICES = (
 )
 
 
-@dataclass(frozen=True)
-class ToolCall:
-    tool_name: str
-    tool_input: dict
-    tool_use_id: str
+@dataclass(frozen=True, slots=True)
+class NextAction:
+    """Checkpoint actions before applying client and role restrictions."""
+
+    session_id: str
+    revision: int
+    status: str
+    request: InputRequest | None
+    interrupted_call_id: str | None
+
+    @property
+    def can_start_task(self) -> bool:
+        return self.status == "complete"
+
+    @property
+    def can_continue(self) -> bool:
+        return self.status == "pending"
 
 
 @dataclass(frozen=True)
@@ -192,33 +215,66 @@ class _PluginHooks:
 class Steering:
     """Unsent instructions shared by the editor and one foreground conversation."""
 
-    def __init__(self):
+    def __init__(self, *, identifiers: Iterator[int] | None = None):
         self._lock = Lock()
-        self._messages: list[str] = []
+        self._identifiers = identifiers if identifiers is not None else count(1)
+        self._messages: dict[int, str] = {}
+        self._urgent: set[int] = set()
 
-    def submit(self, text: str) -> None:
+    def submit(self, text: str, *, urgent=False) -> None:
         with self._lock:
-            self._messages.append(text)
+            identifier = next(self._identifiers)
+            self._messages[identifier] = text
+            if urgent:
+                self._urgent.add(identifier)
+
+    def has_urgent(self) -> bool:
+        with self._lock:
+            return bool(self._urgent)
 
     @property
     def pending(self) -> bool:
         with self._lock:
             return bool(self._messages)
 
-    def take(self) -> list[str]:
+    def snapshot(self) -> dict[int, str]:
         with self._lock:
-            messages, self._messages = self._messages, []
+            return self._messages.copy()
+
+    def remove(self, identifier: int) -> str | None:
+        with self._lock:
+            self._urgent.discard(identifier)
+            return self._messages.pop(identifier, None)
+
+    def drain(self) -> dict[int, str]:
+        with self._lock:
+            self._urgent.clear()
+            messages, self._messages = self._messages, {}
             return messages
 
-    def restore(self, messages: list[str]) -> None:
+    def take(self) -> list[str]:
+        return list(self.drain().values())
+
+    def restore(self, messages: dict[int, str]) -> None:
         with self._lock:
-            self._messages[:0] = messages
+            self._messages = messages | self._messages
 
 
 class _SteerableAgent(Agent):
     # Penhin 0.1.2 has no public pre-turn input hook. Keep both internal calls here
     # until the core can accept user messages under its existing exclusive lease.
     steering: Steering | None = None
+    rejection: tuple[str, str] | None = None
+
+    async def _finish_call(self, session: CoreSession, result: ToolResult) -> None:
+        # Core accepts only bool for permission replies. Attach the reason to
+        # the same durable result until resume supports a reason directly.
+        if self.rejection and result.error == "permission_denied" and result.value is None:
+            pending_id, reason = self.rejection
+            wait = session.inspect().waiting
+            if wait and wait.id == pending_id and wait.kind == "permission":
+                result = result.model_copy(update={"value": {"user_feedback": reason}})
+        await super()._finish_call(session, result)
 
     async def _model_turn(self, session: CoreSession, token: CancellationToken) -> None:
         updates = self.steering
@@ -232,12 +288,12 @@ class _SteerableAgent(Agent):
     @staticmethod
     async def _accept_steering(session: CoreSession, token: CancellationToken, updates: Steering) -> None:
         token.check()
-        messages = updates.take()
+        messages = updates.drain()
         if not messages:
             return
 
         def append(state):
-            state.messages.extend({"role": "user", "content": text} for text in messages)
+            state.messages.extend({"role": "user", "content": text} for text in messages.values())
             state.needs_response = True
 
         revision = session.revision
@@ -291,8 +347,10 @@ class Session:
         self._busy = Event()
         self._control_depth = 0
         self._streamed = False
+        self._unanswered_start: int | None = None
         self._read_for_assignment = False
         self._approved_call = None
+        self._instruction_versions: dict[str, str] = {}
         self.cancellation = CancellationToken()
         self._report_id = None
         self._sync_report()
@@ -318,14 +376,27 @@ class Session:
         """Keep the same input channel across tool approvals and clarification."""
         with self._lock:
             self.agent.steering = updates
+            self.workspace.interrupt_search = updates.has_urgent
             try:
                 yield
             finally:
+                self.workspace.interrupt_search = None
                 self.agent.steering = None
 
     @property
     def steering_active(self) -> bool:
         return self.agent.steering is not None
+
+    def side_question(
+        self, question: str, *, input_tokens: int = ASIDE_INPUT_TOKENS, output_tokens: int | None = None,
+        on_usage: Callable[[LLMUsage], None] | None = None,
+    ) -> Aside:
+        """Read a detached checkpoint without waiting for the foreground run lock."""
+        auth = self._runtime.auth if self._runtime else None
+        return prepare_aside(
+            self.core.state, self.model, question, auth=auth,
+            input_tokens=input_tokens, output_tokens=output_tokens, on_usage=on_usage,
+        )
 
     def _configure_project(self):
         if self.project:
@@ -352,20 +423,13 @@ class Session:
 
     @property
     def clarification(self) -> ClarificationState:
-        wait = self.core.inspect().waiting
-        if (
-            wait is None
-            or wait.kind != "tool"
-            or not isinstance(wait.payload, dict)
-            or wait.payload.get("kind") != "ask_user"
-        ):
-            return ClarificationState()
-        saved = self.core.state.metadata.get("clarification", {})
-        if saved.get("request_id") == wait.id:
-            return ClarificationState(**saved["state"])
-        return ClarificationState(
-            questions=wait.payload["questions"], awaiting="question"
-        )
+        return self._clarification(self.core.inspect().waiting) or ClarificationState()
+
+    def _clarification(self, wait) -> ClarificationState | None:
+        if wait is None or wait.kind != "tool":
+            return None
+        data = clarification_data(wait, self.core.state.metadata)
+        return ClarificationState(**data) if data is not None else None
 
     def update_metadata(self, **values) -> None:
         self.core.update_metadata(**values)
@@ -383,14 +447,14 @@ class Session:
             self.update_metadata(snipped_turns=hidden, snipped_generation=uuid4().hex)
             return count
 
-        return self.control(snip)
+        return self._write(snip)
 
     def start_planning(self) -> None:
         def start():
             if not self.can_start_task:
                 raise ValueError("Finish the pending interaction before entering planning mode")
             self.save_planning(PlanningState(active=True))
-        self.control(start)
+        self._write(start)
 
     def _agent_plugins(self):
         if self.planning.active or self.mode == "coordinator" or self._project_state:
@@ -433,9 +497,9 @@ class Session:
 
     @property
     def unfinished(self) -> bool:
-        return not self.core.inspect().can_accept_query or bool(
-            self.core.state.metadata.get("planning_submission")
-        )
+        """Outstanding execution. A plan awaiting review can be idle in the core."""
+        state, view = local_checkpoint(self.core)
+        return not view.can_accept_query or bool(state.metadata.get("planning_submission"))
 
     def set_permission_mode(self, mode: str, *, persist: bool = True) -> None:
         def change():
@@ -488,7 +552,60 @@ class Session:
         return self.control(inspect)
 
     def rename(self, name: str) -> None:
-        self.control(lambda: self.update_metadata(name=name))
+        self._write(lambda: self.update_metadata(name=name))
+
+    def conversation(self) -> Conversation:
+        """Capture the current history, including a cancelled or interrupted turn."""
+        return Conversation(self.core)
+
+    def _idle_solo(self) -> Conversation:
+        saved = self.conversation()
+        if not saved.solo or saved.status != "complete":
+            raise ValueError("Only idle Solo conversations can be archived or deleted")
+        return saved
+
+    def set_archived(self, archived: bool) -> None:
+        def change():
+            self._idle_solo()
+            self.update_metadata(archived=archived)
+
+        self._write(change)
+
+    def delete_archived(self) -> None:
+        """Delete a local Solo archive only while its revision is still current."""
+        def remove():
+            saved = self._idle_solo()
+            directory = saved.directory
+            if (directory is None or saved.workspace != str(self.workspace.root)
+                    or self.workspace.storage_root != self.workspace.root
+                    or directory != session_store(self.workspace.root).directory / saved.id):
+                raise ValueError("Deletion requires the workspace's default session store")
+            # Until FileSessionStore supports deletion, recognize only its own
+            # checkpoints, the host's reports and the existing image sidecars.
+            report = self.report.path.parent
+            lock = directory / ".lock"
+            if (directory.resolve() != directory or report.resolve() != report or lock.is_symlink()
+                    or lock.exists() and lock.stat().st_nlink != 1):
+                raise ValueError("Linked session files cannot be deleted")
+            with FileLock(str(lock), timeout=2), self.core.exclusive():
+                contents = list(directory.iterdir())
+                reports = list(report.iterdir()) if report.exists() else []
+                if (self.core.state.metadata.get("archived") is not True
+                        or any(p.is_symlink() or not p.is_file() for p in contents + reports)
+                        or any(not re.fullmatch(r"(?:[0-9]+\.json|\.head|\.lock|[a-f0-9]{32}\.images)", p.name)
+                               for p in contents)
+                        or any(not re.fullmatch(r"(?:[a-f0-9]{32}|latest)\.json", p.name) for p in reports)):
+                    raise ValueError("Only archives containing known session files may be deleted")
+                for path in reports + contents:
+                    if path != lock:
+                        path.unlink()
+                if report.exists():
+                    report.rmdir()
+            lock.unlink(missing_ok=True)
+            directory.rmdir()
+            self.cancel(closing=True)
+
+        self._write(remove)
 
     def status(self) -> SessionStatus:
         """A display snapshot; safe to read while a model call holds the run lock."""
@@ -499,15 +616,13 @@ class Session:
         provider = (model.provider_id if model else None) or (
             self._runtime.configured_provider() if self._runtime else configured_provider()
         )
-        state = self.core.state
+        state, view = local_checkpoint(self.core)
         used = self.context_usage.get("estimated_input_tokens")
         if used is None:
             used = sum(estimate_message_tokens(m) for m in self.project_snips(state.messages, state.metadata))
-        view = self.core.inspect()
-        waiting = view.waiting is not None or state.metadata.get("planning", {}).get("awaiting")
         return SessionStatus(
-            self.core.id, self.revision, state.metadata.get("name", ""),
-            "waiting" if waiting else view.status, provider or "not configured",
+            view.session_id, view.revision, state.metadata.get("name", ""),
+            conversation_status(view, state.metadata), provider or "not configured",
             model.model if model else configured_model(provider) or "not configured",
             model.thinking_level if model else None, self.permission_mode,
             model.context_window if model else None,
@@ -517,26 +632,29 @@ class Session:
     def snapshot(self, result: RunResult | None = None) -> dict:
         """Export the complete coding state without exposing storage interpretation."""
         def inspect():
-            view = self.core.inspect()
-            request = self.input_request
+            view, action = self._inspect_action()
+            request = action.request
+            status = result.status if result else action.status
             return {
                 "session": view.session_id, "revision": view.revision,
-                "status": "waiting" if request else result.status if result else view.status,
+                "status": "waiting" if request else status,
                 "text": result.text if result else "",
                 "waiting": view.waiting.model_dump(mode="json") if view.waiting else None,
-                "executing": view.interrupted_call_id,
-                "report": self.report.summary(), "recovery": self.recovery_info(),
+                "executing": action.interrupted_call_id,
+                "report": self.report.summary(), "recovery": self._recovery_info(action.interrupted_call_id),
                 "context": dict(self.context_usage),
                 "request": request.to_dict() if request else None,
             }
         return self.control(inspect)
 
     def reply_permission(self, request_id: str, *, approved: bool) -> RunResult:
-        """Answer the durable permission ID used by the JSON protocol."""
+        """Answer the durable permission ID used across processes."""
         def reply():
-            wait = self.core.inspect().waiting
-            request = self.input_request
-            if wait is None or wait.id != request_id or wait.kind != "permission" or request is None:
+            view, pending = self._inspect_action()
+            wait = view.waiting
+            request = pending.request
+            if (wait is None or wait.id != request_id or wait.kind != "permission"
+                    or request is None or request.kind != "tool_approval"):
                 raise ValueError("reply does not match a pending permission request")
             action = ApprovalAction.ALLOW_ONCE if approved else ApprovalAction.REJECT
             return self.resume(request.id, action.value)
@@ -544,8 +662,10 @@ class Session:
 
     def reply_question(self, request_id: str, answer: str) -> RunResult:
         def reply():
-            request = self.input_request
-            if request is None or request.id != request_id or request.kind == "tool_approval":
+            view, pending = self._inspect_action()
+            request = pending.request
+            if (view.waiting and view.waiting.kind == "permission"
+                    or request is None or request.id != request_id or request.kind == "tool_approval"):
                 raise ValueError("reply does not match a pending host question")
             return self.resume(request.id, answer)
         return self.control(reply)
@@ -568,9 +688,12 @@ class Session:
             raise ValueError("No pending clarification")
         self.update_metadata(clarification={"request_id": wait.id, "state": asdict(state)})
 
-    def accept_planning_reply(self, reply: str) -> None:
+    def accept_planning_reply(self, reply: str | PlanFeedback) -> None:
         """Interpret input only in its persisted stage; free text never approves."""
         state = self.planning
+        if isinstance(reply, PlanFeedback):
+            state = replace(state, awaiting="feedback")
+            reply = reply.text
         reply = reply.strip()
         if not reply:
             return
@@ -632,27 +755,37 @@ class Session:
         content = status + "\nPlanning dialogue (data): " + json.dumps(asdict(state), ensure_ascii=False)
         return f"<planning_state>\n{content.strip()}\n</planning_state>"
 
-    def _answered_clarification(self, wait) -> bool:
-        return (
-            wait is not None
-            and wait.kind == "tool"
-            and isinstance(wait.payload, dict)
-            and wait.payload.get("kind") == "ask_user"
-            and not self.clarification.awaiting
-        )
-
     def _clarification_result(self) -> ToolResult:
         return Result.success(
             "Clarification answers received. These are not plan or permission approval.",
             data=asdict(self.clarification),
         ).to_tool_result()
 
+    def next_action(self) -> NextAction:
+        """Read the local checkpoint even during shutdown. Writers still revalidate."""
+        return self._inspect_action()[1]
+
+    def _inspect_action(self) -> tuple[SessionView, NextAction]:
+        state, view = local_checkpoint(self.core)
+        status = conversation_status(view, state.metadata)
+        request = self._input_request(view, state.metadata) if status == "waiting" else None
+        return view, NextAction(view.session_id, view.revision, status, request, view.interrupted_call_id)
+
     @property
     def input_request(self) -> InputRequest | None:
-        wait = self.core.inspect().waiting
-        if self._answered_clarification(wait):
-            return None
-        state = self.clarification if wait is not None and self.clarification.awaiting else self.planning
+        return self.next_action().request
+
+    def _input_request(self, view: SessionView, metadata: dict) -> InputRequest | None:
+        wait = view.waiting
+        data = clarification_data(wait, metadata)
+        # A durable tool wait always takes priority over planning metadata.
+        if wait and data is None:
+            if wait.kind == "permission":
+                message, options = self.approval.request(wait.payload)
+                return InputRequest.create(view.session_id, view.revision, "tool_approval", message, options)
+            message = json.dumps(wait.payload, ensure_ascii=False, indent=2)
+            return InputRequest.create(view.session_id, view.revision, "text", message)
+        state = ClarificationState(**data) if data is not None else PlanningState(**metadata.get("planning", {}))
         kind, message, options = "", "", ()
         if state.awaiting in {"question", "answer"}:
             question = state.questions[0]
@@ -667,23 +800,13 @@ class Session:
             options = PLAN_CHOICES
         elif state.awaiting == "feedback":
             kind = "text"
-        elif wait:
-            if wait.kind == "permission":
-                kind = "tool_approval"
-                message, options = self.approval.request(wait.payload)
-            else:
-                kind, message = "text", json.dumps(wait.payload, ensure_ascii=False, indent=2)
         if not kind:
             return None
-        return InputRequest.create(self.core.id, self.revision, kind, message, options)
+        return InputRequest.create(view.session_id, view.revision, kind, message, options)
 
     @property
     def can_start_task(self) -> bool:
-        return (
-            self.core.inspect().can_accept_query
-            and self.input_request is None
-            and not self.core.state.metadata.get("planning_submission")
-        )
+        return self.next_action().can_start_task
 
     @staticmethod
     def _submission_fingerprint(submission) -> str:
@@ -744,17 +867,13 @@ class Session:
         if self.input_request:
             return RunResult("waiting", waiting=self.core.inspect().waiting)
         wait = self.core.inspect().waiting
-        if self._answered_clarification(wait):
-            if query is not None:
-                raise ValueError("Continue the pending clarification before adding a new query")
+        if (question_state := self._clarification(wait)) is not None and not question_state.awaiting:
             result = await self.agent.resume(
                 self.core, wait.id, self._clarification_result(), cancellation=self.cancellation,
             )
             return self._after_run(result)
         submission = self.core.state.metadata.get("planning_submission")
         if submission:
-            if query is not None:
-                raise ValueError("Continue the pending planning reply before adding a new query")
             if not self._clear_submitted_planning():
                 query = submission["query"]
             new_turn = False
@@ -773,7 +892,8 @@ class Session:
             tools = self.tools
             if self.member and self.member.required_check and any(t.name == "run_required_check" for t in tools):
                 tools = (*tools, shell.bash)
-            answer = self.approval.answer(wait.payload, reply, tools)
+            rejecting = isinstance(reply, ApprovalFeedback)
+            answer = self.approval.answer(wait.payload, "n" if rejecting else reply, tools)
             if not answer:
                 for part in wait.payload.get("requires_approval", ()):
                     self.report.record("declined_calls", self._decline_key("bash", part))
@@ -791,12 +911,17 @@ class Session:
                 return RunResult("waiting")
             return await self._advance(new_turn=False)
         # Core revalidates the call on resume. Keep preflight, skip a second model verdict.
+        if isinstance(reply, ApprovalFeedback):
+            reason = bound_text(redact_text(reply.text), max_bytes=4_000, max_lines=80).text
+            self.agent.rejection = (wait.id, reason)
         if wait.kind == "permission" and answer:
             self._approved_call = wait.call_id
+            self._instruction_versions = wait.payload.get("instruction_versions", {})
         try:
             result = await self.agent.resume(self.core, wait.id, answer, cancellation=self.cancellation)
         finally:
             self._approved_call = None
+            self.agent.rejection = None
         return self._after_run(result)
 
     @property
@@ -846,11 +971,33 @@ class Session:
         return self.control(reload)
 
     def restore_session(self, revision: int) -> None:
-        def restore():
-            self.core.restore(revision)
-            self._session_changed()
+        self._write(lambda: self._restore(revision))
 
-        self.control(restore)
+    def _restore(self, revision: int) -> None:
+        self.core.restore(revision)
+        self._session_changed()
+
+    def retract_unanswered(self, query: str) -> bool:
+        """Restore only the checkpoint preceding a fresh, cancelled Solo query."""
+        def retract():
+            start = self._unanswered_start
+            # The only permitted commits are the report metadata and the
+            # user message. Extra checkpoints include steering and compaction.
+            if start is None or self.revision != start + 2 or not self.cancellation.cancelled:
+                return False
+            state = self.core.state
+            if (not state.needs_response or state.pending or state.waiting
+                    or state.messages[-1:] != [{"role": "user", "content": query}]):
+                return False
+            report = self.report.summary()
+            if report.get("status") != "cancelled" or report.get("changes") != [] or report.get("save_error"):
+                return False
+            self._restore(start)
+            return True
+
+        # A second cancelled attempt can publish changes without advancing the
+        # checkpoint. Check its report and restore under the same writer lock.
+        return self._write(retract)
 
     @property
     def mode(self) -> str:
@@ -893,6 +1040,8 @@ class Session:
         return self.control(fork)
 
     def _session_changed(self) -> None:
+        self._unanswered_start = None
+        self._instruction_versions = {}
         self.interaction_identity = object()
         self.workspace.cache.clear()
         self.context_usage.clear()
@@ -920,9 +1069,21 @@ class Session:
         return hashlib.sha256(json.dumps([name, arguments], sort_keys=True).encode()).hexdigest()
 
     def _permission(self, item, arguments, _context):
+        # The user's approval for this exact call still gets normal preflight.
+        updates = self.agent.steering
+        if not updates or (self._approved_call is not None and self._approved_call == _context.invocation_id):
+            return self._tool_permission(item, arguments, _context)
+        if not updates.has_urgent():
+            decision = self._tool_permission(item, arguments, _context)
+            # A correction may arrive (or be recalled) during auto-review.
+            if decision.kind == "deny" or not updates.has_urgent():
+                return decision
+        return Permission("deny", "Tool did not run. An urgent user correction superseded this call.")
+
+    def _tool_permission(self, item, arguments, _context):
         changes_files = item.name in files.FILE_CHANGES
         workspace_tool = changes_files or item.name in {"bash", "run_required_check", "read"}
-        refused = workspace_tool and self.report.declined_call(self._decline_key(item.name, arguments))
+        refused = self.report.declined_call(self._decline_key(item.name, arguments))
         if item.name == "bash" and not refused and self.report.user_declined():
             # A different read-only prelude must not erase a refusal this turn.
             parts = shell.approval_parts(arguments.get("command")) or ()
@@ -955,11 +1116,18 @@ class Session:
         if item.name == "run_required_check" and self.member and self.member.required_check:
             # Preserve preflight, exact command approval, auto-review, and command-specific grants.
             item, arguments = shell.bash, {"command": self.member.required_check}
-        if changes_files and self.workspace.claims and not self.planning.active:
-            try:
-                self.workspace.claims.reserve(self.report.edit_paths(arguments))
-            except (ValueError, RuntimeError, OSError) as error:
-                return Permission("deny", str(error))
+        if changes_files and not self.planning.active:
+            paths = self.report.edit_paths(arguments)
+            if instructions_changed(paths, self._instruction_versions):
+                return Permission("deny", {
+                    "code": "project_instructions_changed",
+                    "message": "This edit did not run. Review the current project instructions and revise or reissue it.",
+                })
+            if self.workspace.claims:
+                try:
+                    self.workspace.claims.reserve(paths)
+                except (ValueError, RuntimeError, OSError) as error:
+                    return Permission("deny", str(error))
         task = ""
         preexisting = initial_remotes = None
         if self._approved_call is not None and self._approved_call == _context.invocation_id:
@@ -974,7 +1142,7 @@ class Session:
             dirty = self.report.state.get("preexisting")
             if dirty is not None:
                 preexisting = bool(dirty)
-        return self.approval.permission(
+        decision = self.approval.permission(
             item, arguments, task=task, preexisting=preexisting, initial_remotes=initial_remotes,
             mode=self.permission_mode,
             planning_active=self.planning.active,
@@ -982,6 +1150,10 @@ class Session:
             workspace=self.workspace,
             on_review=self._record_review,
         )
+        if decision.kind == "wait" and self._instruction_versions:
+            # Approval can resume in another process. Persist fingerprints only, never rule text.
+            decision.payload["instruction_versions"] = self._instruction_versions
+        return decision
 
     def _record_review(self, review):
         self.report.record("reviews", review)
@@ -992,29 +1164,34 @@ class Session:
 
         return [item for item in self.project_snips(messages) if not is_snipped(item)]
 
-    def _context(self, context: Context) -> Context:
-        prepared, self.context_usage = prepare_context(
-            self, self.model, self.tools, context, self._reduce_result,
+    def _context(self, context: Context, *, preview=False) -> Context:
+        prepared, self.context_usage, versions = prepare_context(
+            self, self.model, self.tools, context,
+            lambda result, ctx: self._reduce_result(result, ctx, preview=preview),
         )
+        if not preview:
+            self._instruction_versions = versions
         return prepared
 
-    def _reduce_result(self, result, _context):
+    def _reduce_result(self, result, _context, *, preview=False):
         content = result.model_dump_json()
         key = hashlib.sha256(content.encode("utf-8")).hexdigest()
         if key not in self._reduced_results:
+            summary = bound_text(redact_text(content), max_bytes=4_000, max_lines=80).text
+            error = redact_text(result.error)[:500] if result.error else None
+            if preview:
+                # Estimating context is read-only, even for oversized legacy results.
+                return ToolResult(value={"summary": summary, "truncated": True}, error=error)
             saved = self.workspace.outputs.save(content)
             self.report.record("outputs", saved)
-            preview = bound_text(
-                redact_text(content), max_bytes=4_000, max_lines=80
-            ).text
             self._reduced_results[key] = ToolResult(
                 value={
-                    "summary": preview,
+                    "summary": summary,
                     **saved,
                     "truncated": True,
                     "read_hint": "Use read(path=output, offset=1); follow next_offset for more.",
                 },
-                error=redact_text(result.error)[:500] if result.error else None,
+                error=error,
             )
         return self._reduced_results[key]
 
@@ -1031,6 +1208,9 @@ class Session:
         return ToolCall(name, {}, call_id)
 
     async def _observe(self, event):
+        # Even an uncommitted streamed fragment counts as an answer.
+        if event.kind not in {"run_start", "model_start", "model_error", "run_end"}:
+            self._unanswered_start = None
         if event.kind == "tool_end" and (
             self.mode == "coordinator" and event.data["name"] in {"delegate", "delegate_plan"}
             or self.member and self.member.file_delivery and event.data["name"] == "run_required_check"
@@ -1053,16 +1233,23 @@ class Session:
             self._notify(
                 "model_usage", usage=asdict(event.data), context=self.context_usage
             )
-        if event.kind == "tool_end" and event.data["result"].error:
-            self.report.record(
-                "failures",
-                {
-                    "call_id": event.call_id,
-                    "tool": event.data["name"],
-                    "error": event.data["result"].error,
-                    "detail": event.data["result"].value,
-                },
-            )
+        if event.kind == "tool_end":
+            result = event.data["result"]
+            # Keep explanations in the conversation only. Preserve the same
+            # declined-call accounting and UI as a rejection without text.
+            if (result.error == "permission_denied" and isinstance(result.value, dict)
+                    and "user_feedback" in result.value):
+                result = result.model_copy(update={"value": None})
+            if result.error:
+                self.report.record(
+                    "failures",
+                    {
+                        "call_id": event.call_id,
+                        "tool": event.data["name"],
+                        "error": result.error,
+                        "detail": result.value,
+                    },
+                )
         if self.mode == "coordinator" and self.project.checking_questions:
             return  # Only an unresolved question needs a user-facing message.
         if event.kind == "text_delta" and not self.planning.active:
@@ -1081,7 +1268,6 @@ class Session:
         elif event.kind in {"tool_start", "tool_end"}:
             if self.mode == "coordinator" and any(t.name == event.data["name"] for t in self.project.tools):
                 if event.kind == "tool_end" and event.data["name"] == "remember_project":
-                    result = event.data["result"]
                     if not result.error and isinstance(result.value, dict) and result.value.get("pending"):
                         self._notify("memory_suggested")
                 return  # Background task cards already show progress without private routing IDs.
@@ -1089,11 +1275,12 @@ class Session:
             if event.kind == "tool_start":
                 self._notify("tool_started", call=call)
             else:
-                result = event.data["result"]
                 if result.error == "permission_denied" and result.value is None:
                     self.report.record("declined_calls", self._decline_key(call.tool_name, call.tool_input))
                 if self.member and call.tool_name == "read" and not result.error:
                     self._read_for_assignment = True
+                if not self._project_state and call.tool_name in files.FILE_CHANGES and result.error is None:
+                    self.report.record_solo_edit(call.tool_input)
                 # A refused out-of-scope batch stays in failures. It cannot satisfy or add assigned edits.
                 if self._project_state and call.tool_name in files.FILE_CHANGES and not (
                     self.member and self.member.allowed_edits
@@ -1110,9 +1297,30 @@ class Session:
             self.core.id,
             self.core.state.metadata.get("coding_report", "latest"),
         )
-        if self._report_id != report_id:
+        # A reader can open the final checkpoint before its report is finished.
+        # Only keep local evidence when publication failed and it is still ours.
+        if self._report_id != report_id or not self.report.unsaved:
             self.report = CodingReport(self.workspace.root, *report_id, storage_root=self.workspace.storage_root)
             self._report_id = report_id
+
+    def _write(self, action):
+        """Serialize one host operation from before its first report write through finish."""
+        def execute():
+            try:
+                acquired = self.report.writer_lock().acquire(timeout=0)
+            except Timeout:
+                raise SessionConflict("this Session is already running") from None
+            with acquired:
+                # Check the durable revision before any approval, tool or report
+                # mutation. The Agent needs its own core lease for each advance.
+                with self.core.exclusive():
+                    self._sync_report()
+                return action()
+
+        return self.control(execute)
+
+    def revise_rejected_input(self) -> None:
+        self._write(lambda: self.report.revise_rejected_input())
 
     def _needs_submission(self):
         if not self.member or self.member.has_followup() or self.report.submission:
@@ -1130,7 +1338,7 @@ class Session:
         task = plan.tasks[self.member.title]
         return not task.blocker and not self.report.outstanding_edits(task.outstanding)
 
-    def _drive(self, operation, *, query=None):
+    def _drive(self, *, query: str | None = None, response: tuple[str, Reply] | None = None):
         state = self.core.state
         metadata = state.metadata
         if metadata.get("coordinator") and self.mode != "coordinator":
@@ -1142,12 +1350,42 @@ class Session:
             raise ValueError("Use the Coordinator to continue this planned task")
         if queued and query != queued:
             raise ValueError("Ask the Coordinator to continue this queued task")
-        self._sync_report()
+        # Reject or redisplay an inapplicable action while holding the writer
+        # lease. Neither is an attempt whose outcome should replace evidence.
+        view, action = self._inspect_action()
+        reply = None
+        if response is not None:
+            request_id, answer = response
+            if action.request is None or action.request.id != request_id:
+                raise ValueError("Input request is stale or belongs to another session")
+            reply = action.request.resolve(answer)
+        elif action.interrupted_call_id is not None:
+            raise InterruptedTool(f"reconcile invocation {action.interrupted_call_id!r} before continuing")
+        elif action.request:
+            return RunResult("waiting", waiting=view.waiting)
+        elif query is not None and action.can_continue:
+            if view.waiting:
+                raise ValueError("Continue the pending clarification before adding a new query")
+            if metadata.get("planning_submission"):
+                raise ValueError("Continue the pending planning reply before adding a new query")
+            raise ValueError("finish or resume the pending turn before adding a new query")
+
+        self._unanswered_start = None
+        replay = query is None and action.can_start_task and self.report.state.get("status") == "complete"
+
+        def finish(status):
+            # The core can return the previous answer without running another turn.
+            # Keep its original evidence even if the workspace has since changed.
+            if replay and self.revision == state.revision:
+                return self.report.summary()
+            return self.report.finish(status)
+
         handoff = None
-        if query is not None and self.can_start_task:
+        if query is not None and action.can_start_task:
             report_id = uuid4().hex
             report = CodingReport(self.workspace.root, self.core.id, report_id, storage_root=self.workspace.storage_root)
-            report.start(required_check=self.member.required_check if self.member else None)
+            solo = self.mode == "solo" and not self.member
+            report.start(required_check=self.member.required_check if self.member else None, link_task=solo)
             # Consume a queued assignment only as its own turn starts. Tasks
             # still waiting for a worker stay resumable across terminal exits.
             changes = {}
@@ -1160,18 +1398,25 @@ class Session:
                 changes["worker_report"] = self.project.reporting
             elif metadata.get("task_plan") or metadata.get("archived"):
                 changes.update(task_plan=None, archived=False)
+            retractable = solo and not changes
+            if solo:
+                # The core appends the query at this checkpoint's next message slot.
+                # Approvals, clarifications and retries continue the same report.
+                changes["task_reports"] = {**task_reports(state), str(len(state.messages)): report_id}
             self.update_metadata(
                 coding_report=report_id, review_start=sum(1 for _ in visible_requests(state)), **changes
             )
             if queued:
                 handoff = self.revision
+            elif retractable and not self.planning.active and not self.plugins.active:
+                self._unanswered_start = state.revision
             self.report = report
             self._report_id = (self.core.id, report_id)
         if self.mode == "coordinator" or self.member:
             # Refresh after a user decision or a change of reporting context.
             self.agent.tools = self._host_tools()
         try:
-            result = self._loop.run(operation())
+            result = self._loop.run(self._run(query, reply))
             if result.status == "complete" and self._needs_submission():
                 # Ask once on the same report. This step cannot redo work or grant permissions.
                 tools = self.agent.tools
@@ -1185,15 +1430,23 @@ class Session:
                     ))
                 finally:
                     self.agent.tools = tools
+        except SessionConflict:
+            # A different owner committed. Never publish this instance's local
+            # status or put a queued assignment back over the new checkpoint.
+            handoff = None
+            raise
         except BaseException:
-            self.report.finish(self.core.inspect().status)
+            # A failed attempt can still be resumed. Keep the checkpoint's
+            # recovery state independent of the outcome of this attempt.
+            status = self.core.inspect().status
+            finish("failed" if status == "pending" else status)
             raise
         finally:
             # Cancellation can race with the initial query checkpoint. Only
             # put the task back if the core never accepted any new input.
             if handoff is not None and self.revision == handoff:
                 self.update_metadata(queued_task=queued)
-        summary = self.report.finish(result.status)
+        summary = finish(result.status)
         if summary and result.status in {"complete", "cancelled", "limit"} and (
             self.mode != "coordinator" or summary.get("save_error")
         ):
@@ -1207,14 +1460,15 @@ class Session:
             pass  # Display/observer failures cannot change a completed operation.
 
     def run(self, query: str | None = None) -> RunResult:
-        return self.control(
-            lambda: self._drive(lambda: self._run(query), query=query)
-        )
+        return self._write(lambda: self._drive(query=query))
 
-    async def _run(self, query=None):
-        if self.input_request:
-            return RunResult("waiting", waiting=self.core.inspect().waiting)
+    def resume(self, request_id: str, reply: Reply) -> RunResult:
+        return self._write(lambda: self._drive(response=(request_id, reply)))
+
+    async def _run(self, query, reply):
         self._prepare()
+        if reply is not None:
+            return await self._answer(reply)
         if query and self.member:
             query = self.member.assignment(query)
         return await self._advance(query)
@@ -1233,18 +1487,6 @@ class Session:
             reserve_output_tokens=self.model.max_tokens,
             tool_result_bytes=MAX_TOOL_RESULT_BYTES,
         )
-
-    def resume(self, request_id: str, reply: str) -> RunResult:
-        return self.control(
-            lambda: self._drive(lambda: self._resume(request_id, reply))
-        )
-
-    async def _resume(self, request_id, reply):
-        request = self.input_request
-        if request is None or request.id != request_id:
-            raise ValueError("Input request is stale or belongs to another session")
-        self._prepare()
-        return await self._answer(request.resolve(reply))
 
     def _compactor(self, hint=None, *, manual=False):
         return create_compactor(self, lambda: self.model, hint, manual=manual)
@@ -1270,11 +1512,11 @@ class Session:
             finally:
                 self.refresh_context_usage()
 
-        return self.control(execute)
+        return self._write(execute)
 
     def refresh_context_usage(self):
         def refresh():
-            self._context(Context("", self.messages))
+            self._context(Context("", self.messages), preview=True)
             self.context_usage["scope"] = (
                 "current session's host projection; plugin transforms may add context"
             )
@@ -1327,26 +1569,27 @@ class Session:
         return self._busy.is_set()
 
     def resolve(self, call_id, result):
-        return self.control(
+        return self._write(
             lambda: self._loop.run(
                 self.agent.resolve_interrupted_async(self.core, call_id, result)
             )
         )
 
     def recovery_info(self):
-        view = self.core.inspect()
-        if view.status != "interrupted":
+        return self._recovery_info(self.core.inspect().interrupted_call_id)
+
+    def _recovery_info(self, call_id: str | None):
+        if call_id is None:
             return None
-        call = self._call(view.interrupted_call_id, "")
+        call = self._call(call_id, "")
+        commands = self.report.summary().get("commands")
         return {
-            "call_id": view.interrupted_call_id,
+            "call_id": call_id,
             "tool": call.tool_name,
             "arguments": call.tool_input,
             "commands": [
-                item
-                for item in self.report.summary().get("commands", [])
-                if item["call_id"] == view.interrupted_call_id
-            ],
+                item for item in commands if isinstance(item, dict) and item.get("call_id") == call_id
+            ] if isinstance(commands, list) else [],
         }
 
     def control(self, action):
@@ -1392,10 +1635,17 @@ class Session:
 
 
 
-def session_store(workspace: Path, state_dir: Path | None = None) -> FileSessionStore:
-    return FileSessionStore(
-        state_dir or workspace.resolve() / ".penhin" / "core-sessions"
-    )
+def open_solo_session(
+    workspace: Path, identifier: str | None = None,
+) -> tuple[CoreSession, Conversation]:
+    """Open an exact Solo conversation, including archived ones for read/restore."""
+    if identifier is None:
+        core = CoreSession(checked_session_store(workspace), metadata={"workspace": str(workspace.resolve())})
+        return core, Conversation(core)
+    loaded = load_solo(workspace, identifier)
+    if loaded is None:
+        raise ValueError("Expected a Solo conversation in this workspace")
+    return loaded
 
 
 def load_session(store: FileSessionStore, reference: str, workspace: Path) -> CoreSession:

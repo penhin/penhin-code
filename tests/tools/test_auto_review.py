@@ -1,11 +1,12 @@
 """Decisions through a real session with an offline model."""
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
+from types import SimpleNamespace
 
 import pytest
-from penhin.models import LLMUsage, ModelClient
+from penhin.models import CircuitBreaker, LLMUsage, ModelClient
 
-from penhin_code.models import ReviewProvider
+from penhin_code.permissions import review_action
 from tests.helpers import call, results, text
 
 
@@ -16,52 +17,84 @@ def review_input(request):
 
 
 @pytest.mark.parametrize("provider_id,model_id,level,expected", [
+    ("deepseek", "deepseek-flash", "high", "off"),
+    ("deepseek", "deepseek-flash", None, "off"),
+    ("openai", "gpt-6.1-terra", "high", "off"),
     ("openai", "gpt-6.1-terra", "off", "off"),
+    ("gemini", "gemini-3.6-flash", "high", "minimal"),
     ("gemini", "gemini-3.6-flash", "minimal", "minimal"),
-    ("gemini", "gemini-3.5-flash-lite", None, None),
+    ("gemini", "gemini-3.5-flash-lite", None, "minimal"),
     ("anthropic", "claude-sonnet-5-5", None, "low"),
     ("openai-codex", "gpt-6.2-astra", "xhigh", "low"),
     ("unknown", "custom", "high", "high"),
+    ("unknown", "custom", None, None),
 ])
 def test_review_uses_model_capabilities(provider_id, model_id, level, expected):
     from tests.helpers import Provider
 
     parent = ModelClient(Provider(text("ALLOW")), model_id, provider_id=provider_id, thinking_level=level)
     parent.continuation = object()
-    client = ReviewProvider(parent).client()
-    assert client.generate_text(system="review", prompt="request") == "ALLOW"
+    assert review_action(parent, "run tests", {"command": "npm test"}) == "allow"
     request, = parent.provider.requests
     assert request.thinking_level == expected
     assert request.continuation is None and parent.continuation is not None
     assert parent.thinking_level == level
 
 
-def test_review_effort_and_usage_are_isolated(make_runner, monkeypatch):
+@pytest.mark.parametrize("minimum,expected", [("medium", "medium"), (None, "high")])
+def test_review_respects_the_core_minimum_instead_of_guessing_from_display_order(monkeypatch, minimum, expected):
+    from tests.helpers import Provider
+
+    profile = SimpleNamespace(
+        context_window=128_000, thinking_levels=("high", "medium"), minimum_thinking_level=minimum,
+    )
+    monkeypatch.setattr(ModelClient, "profile", property(lambda _: profile))
+    parent = ModelClient(Provider(text("ALLOW")), "custom", thinking_level="high")
+    assert review_action(parent, "run tests", {"command": "npm test"}) == "allow"
+    request, = parent.provider.requests
+    assert request.thinking_level == expected
+    assert parent.thinking_level == "high"
+
+
+def test_review_does_not_consult_or_reset_the_main_breaker():
+    from tests.helpers import Provider
+
+    breaker = CircuitBreaker(failure_threshold=1)
+    breaker.record_failure()
+    parent = ModelClient(Provider(text("ALLOW")), "custom", circuit_breaker=breaker)
+    assert review_action(parent, "run tests", {"command": "npm test"}) == "allow"
+    assert parent.circuit_breaker is breaker and breaker.state == "open"
+
+
+@pytest.mark.parametrize("provider_id,model_id,effort,usage", [
+    ("deepseek", "deepseek-flash", "off", LLMUsage(312, 2, cache_read_input_tokens=64)),
+    ("openai", "gpt-6.2-astra", "low", LLMUsage(312, 24, cache_read_input_tokens=64, reasoning_tokens=18)),
+])
+def test_review_effort_and_usage_are_isolated(make_runner, monkeypatch, provider_id, model_id, effort, usage):
     events = []
     runner, provider = make_runner(
         call("bash", {"command": "printf ok | tee result"}), text("ALLOW"), text(),
         mode="auto-review", on_event=lambda kind, **data: events.append((kind, data)),
     )
     model = runner.model
-    model.provider_id, model.model, model.thinking_level = "deepseek", "deepseek-flash", "high"
+    model.provider_id, model.model, model.thinking_level = provider_id, model_id, "high"
     create = provider.create_message
 
     def respond(request):
         response = create(request)
         if not request.tools:
             assert model.thinking_level == "high"
-            return replace(response, usage=LLMUsage(312, 24, cache_read_input_tokens=64, reasoning_tokens=18))
+            return replace(response, usage=usage)
         return response
 
     monkeypatch.setattr(provider, "create_message", respond)
     assert runner.run("run the check").status == "complete"
-    assert [r.thinking_level for r in provider.requests] == ["high", "low", "high"]
+    assert [r.thinking_level for r in provider.requests] == ["high", effort, "high"]
     report = runner.report.summary()
     review, = report["reviews"]
     assert review["verdict"] == "allow" and review["seconds"] >= 0
-    assert review["thinking_level"] == "low"
-    assert review["usage"]["input_tokens"] == 312 and review["usage"]["output_tokens"] == 24
-    assert review["usage"]["cache_read_input_tokens"] == 64 and review["usage"]["reasoning_tokens"] == 18
+    assert review["thinking_level"] == effort
+    assert review["usage"] == asdict(usage)
     assert "printf" not in str(review) and "run the check" not in str(review)
     assert [data["review"] for kind, data in events if kind == "review_usage"] == [review]
     assert len(report["usage"]) == 2

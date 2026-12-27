@@ -95,7 +95,7 @@ def test_theme_repaints_the_active_terminal_and_survives_restart(tmp_path, monke
         original = accent(terminal)
         pipe.send_text("/settings \r")
         await until(lambda: terminal._selection is not None)
-        assert set(dict(terminal._selection.options)) == {"language", "permission", "theme"}
+        assert set(dict(terminal._selection.options)) == {"language", "permission", "theme", "editor"}
         pipe.send_text("theme\r")
         await until(lambda: terminal._selection is not None and terminal._selection.title == "Color theme")
         pipe.send_text("light\r")

@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -95,16 +96,19 @@ def test_grants_do_not_cross_workspaces_or_override_preflight(tmp_path):
 
 
 class FakeRuntime:
+    profile = None
+    thinking_level = "high"
+
     def __init__(self, reply: str = "", error: Exception | None = None):
         self.reply = reply
         self.error = error
         self.calls: list[dict] = []
 
-    def generate_text(self, **kwargs):
+    def generate_text_result(self, **kwargs):
         self.calls.append(kwargs)
         if self.error is not None:
             raise self.error
-        return self.reply
+        return SimpleNamespace(text=self.reply, usage=None, stop_reason="end_turn")
 
 
 def test_review_action_allows_only_exact_allow_for_json_input():
@@ -115,12 +119,23 @@ def test_review_action_allows_only_exact_allow_for_json_input():
 
     call = runtime.calls[0]
     assert call["max_tokens"] >= 1024
+    assert call["retry_delays"] == () and call["circuit_breaker"] is None
+    assert call["thinking_level"] == "high"
     assert json.loads(call["prompt"]) == {
         "task": "run the test suite",
         "action": action,
     }
     assert "not authorization" in call["system"]
     assert "BLOCK" in call["system"]
+
+
+def test_review_does_not_resubmit_a_failed_result_call():
+    runtime = FakeRuntime(error=AttributeError("provider error"))
+    events = []
+    assert review_action(runtime, "run tests", {"command": "npm test"}, on_review=events.append) == "unavailable"
+    assert len(runtime.calls) == 1
+    event, = events
+    assert event["verdict"] == "unavailable" and event["usage"] is None
 
 
 def test_review_action_sends_compact_json_with_unchanged_threshold():

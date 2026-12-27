@@ -1,4 +1,4 @@
-"""JSON automation interface to the same Penhin coding host used by the terminal."""
+"""JSON automation interface to the shared Penhin coding host."""
 
 from __future__ import annotations
 
@@ -8,12 +8,12 @@ import json
 import sys
 from pathlib import Path
 
-from penhin import FileSessionStore, ModelClient, Session as CoreSession, ToolResult
-from penhin_code.tools.workspace import Workspace
-
+from penhin import ToolResult
 from penhin_code.agent.session import Session as CodingSession
-from penhin_code.agent.session import load_session
+from penhin_code.agent.session import open_session
+from penhin_code.interaction import plain_text
 from penhin_code.modules import discover_enhancements
+from penhin_code.tools.workspace import Workspace
 
 
 def main(argv=None, *, connect=None) -> int:
@@ -63,9 +63,9 @@ def main(argv=None, *, connect=None) -> int:
     if not action and args.query is None and args.session is None:
         parser.error("provide a query or --session to continue")
     workspace = args.workspace.resolve()
-    state_dir = (args.state_dir or workspace / ".penhin" / "core-sessions").resolve()
+    state_dir = args.state_dir.resolve() if args.state_dir else None
     if args.status:
-        core = load_session(FileSessionStore(state_dir), args.session, workspace)
+        core = open_session(workspace, args.session, state_dir)
         session = CodingSession(core, workspace=Workspace(workspace))
         try:
             snapshot = session.snapshot()
@@ -81,33 +81,26 @@ def main(argv=None, *, connect=None) -> int:
         if kind == "text_delta":
             print(payload["text"], end="", file=sys.stderr, flush=True)
         elif kind == "tool_output":
-            from penhin_code.cli.tool_preview import terminal_text
-            print(terminal_text(payload["text"]), end="", file=sys.stderr, flush=True)
+            print(plain_text(payload["text"]), end="", file=sys.stderr, flush=True)
 
-    if connect is None and not args.resolve:
-        from penhin_code.auth import auth_service
-        from penhin_code.models import (
-            load_environment,
-            configured_provider_options,
-        )
+    if args.resolve:
+        connection = nullcontext(None)
+    elif connect is not None:
+        connection = connect(args.provider, args.model)
+    else:
+        from penhin_code.models import ProjectConnectionError, connect_model, load_environment
+
+        def notify(keys):
+            print(f"Connecting with settings from the project .env ({', '.join(keys)})",
+                  file=sys.stderr, flush=True)
 
         load_environment(workspace)
-        connect = lambda provider, model: ModelClient.connect(
-            provider,
-            model,
-            auth=auth_service(),
-            provider_options=configured_provider_options(provider),
-        )
-    connection = (
-        nullcontext(None) if args.resolve else connect(args.provider, args.model)
-    )
+        try:
+            connection = connect_model(args.provider, args.model, on_project_settings=notify)
+        except ProjectConnectionError as error:
+            raise SystemExit(str(error)) from None
     with connection as model:
-        store = FileSessionStore(state_dir)
-        core = (
-            load_session(store, args.session, workspace)
-            if args.session
-            else CoreSession(store, metadata={"workspace": str(workspace)})
-        )
+        core = open_session(workspace, args.session, state_dir)
         session = CodingSession(core, model, workspace=Workspace(workspace), on_event=observe)
         print(f"Session: {core.id}", file=sys.stderr, flush=True)
         try:

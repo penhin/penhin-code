@@ -1,6 +1,7 @@
 """Present task reports and browse saved evidence outside the model context."""
 
 from penhin import ToolResult
+from penhin_code.agent.report import command_facts, file_facts
 from penhin_code.cli import ui
 from penhin_code.cli.ui import tr
 from penhin_code.cli.tool_preview import terminal_text, tool_preview
@@ -17,19 +18,43 @@ def report_text(summary):
     lines = [labels.get(status, tr("Run: {status}", "本轮状态：{status}", status=status))]
     if summary.get("save_error"):
         lines.append(tr("Report could not be saved: {error}", "报告保存失败：{error}", error=summary["save_error"]))
-    changes = summary.get("changes", [])
+    changes = file_facts(summary) or ()
     for item in changes[:5]:
-        existing = tr(" (already modified before this task)", "（此任务开始前已有修改）") if item["preexisting_change"] else ""
-        lines.append(f"{item['operation']}: {item['path']}{existing}")
+        existing = tr(" (already modified before this task)", "（此任务开始前已有修改）") if item.preexisting_change else ""
+        operation = f"{item.operation}: " if item.operation else ""
+        lines.append(f"{operation}{item.path}{existing}")
     if len(changes) > 5:
         lines.append(tr("… and {count} more files", "…另有 {count} 个文件", count=len(changes) - 5))
-    commands = summary.get("commands", [])
-    if commands:
-        passed = sum(item.get("returncode") == 0 and not item.get("timeout") and not item.get("cancelled") for item in commands)
+    commands = command_facts(summary)
+    if commands.rows:
         lines.append(tr(
             "Commands: {count} recorded, {passed} exited with code 0",
             "命令：共 {count} 条记录，{passed} 条退出码为 0",
-            count=len(commands), passed=passed,
+            count=len(commands.rows), passed=sum(row.exited_zero for row in commands.rows),
+        ))
+    if commands.before_last_edit is not None:
+        recent = commands.rows[commands.before_last_edit:]
+        if recent:
+            lines.append(tr(
+                "{count} ran after the last built-in edit ({zero} exited with code 0)",
+                "最后一次内置编辑后运行了 {count} 条命令，{zero} 条退出码为 0",
+                count=len(recent), zero=sum(row.exited_zero for row in recent),
+            ))
+            for status, en, zh in (
+                ("changed", "Edited files changed after {numbers}.", "编辑目标在命令 {numbers} 结束后有变化。"),
+                ("unknown", "Could not compare edited files after {numbers}.",
+                 "无法比对命令 {numbers} 结束时的编辑目标。"),
+            ):
+                numbers = [f"#{row.number}" for row in recent if row.comparison_recorded and row.comparison == status]
+                if numbers:
+                    visible = numbers if len(numbers) <= 5 else ["…", *numbers[-5:]]
+                    lines.append(tr(en, zh, numbers=", ".join(visible)))
+        else:
+            lines.append(tr("No commands ran after the last built-in edit.", "最后一次内置编辑后未运行命令。"))
+    elif commands.rows and changes and "edit_outcomes" not in summary:
+        lines.append(tr(
+            "The order of file changes and commands is unknown.",
+            "无法确定文件变动与命令的先后顺序。",
         ))
     if summary.get("failures"):
         lines.append(tr("Earlier tool failures: {count}", "过程记录含 {count} 次工具失败", count=len(summary["failures"])))

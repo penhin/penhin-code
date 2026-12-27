@@ -193,6 +193,46 @@ def test_failed_command_pages_saved_log_without_rerunning_it(tmp_path, monkeypat
     assert len(terminal.cards) == 1
 
 
+@pytest.mark.parametrize(("summary", "count"), [
+    (None, 1),
+    ({}, 0),
+    ({"commands": []}, 0),
+    ({"commands": [{}, {}]}, 2),
+])
+def test_turn_counts_bash_steps_only_without_a_summary(summary, count):
+    history = ui.Transcript()
+    history.begin_turn()
+    step = history.add_tool_call("bash", {"command": "check"})
+    history.finish_tool_call(step, ok=False)
+    if summary is not None:
+        history.record_summary(summary)
+    answer = history.add_message("agent", "Penhin", "Done")
+    history.finish_turn(1)
+    assert answer.activity.commands == count
+    assert answer.activity.failures == 1
+
+
+@pytest.mark.parametrize(("paths", "removed", "counts"), [
+    (["b", "a"], 1, (4, 1)),
+    (["a", "b"], None, None),
+    (["a", "external"], 1, None),
+    ([], 1, None),
+])
+def test_turn_counts_batch_lines_once_only_for_matching_net_changes(paths, removed, counts):
+    history = ui.Transcript()
+    history.begin_turn()
+    batch = history.add_tool_call("edit", {"edits": [{"path": "a"}, {"path": "b"}]})
+    history.finish_tool_call(batch, ok=True, detail={
+        "data": {"change_set": [{"path": "a"}, {"path": "b"}]},
+        "meta": {"lines_added": 4, "lines_removed": removed},
+    })
+    history.record_summary({"changes": [{"path": path} for path in paths]})
+    answer = history.add_message("agent", "Penhin", "Done")
+    history.finish_turn(1)
+    assert answer.activity.changed == len(paths)
+    assert answer.activity.line_counts == counts
+
+
 def test_repeated_edits_do_not_inflate_the_turn_diff_or_imply_passing_tests():
     history = ui.Transcript()
     history.begin_turn()

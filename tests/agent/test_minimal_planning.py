@@ -4,6 +4,7 @@ import pytest
 
 from penhin_code.agent.session import PlanningState
 from penhin_code.cli.commands import handle_plan_command
+from penhin_code.interaction import PlanFeedback
 from tests.helpers import call, results, text
 
 
@@ -32,6 +33,25 @@ def test_plan_gate_survives_permission_changes_until_final_approval(
     assert "user approved" in provider.requests[-1].system.lower()
 
 
+def test_literal_feedback_keeps_the_plan_read_only_even_after_restart(tmp_path, make_runner):
+    runner, _ = make_runner(
+        text('{"content":"First plan"}'),
+        call("write", {"path": "out", "content": "unapproved"}),
+        text('{"content":"Revised plan"}'),
+        mode="full-access",
+    )
+    runner.start_planning()
+    runner.run("plan")
+    runner.resume(runner.input_request.id, PlanFeedback("1"))
+    assert results(runner)[0]["error"]
+    assert not (tmp_path / "out").exists()
+    session_id = runner.core.id
+    runner.close()
+    restored, _ = make_runner(session_id=session_id)
+    assert restored.input_request.message == "Revised plan"
+    assert restored.planning.active and restored.planning.feedback == ["1"]
+
+
 def test_plan_approval_does_not_approve_edit(tmp_path, make_runner):
     (tmp_path / "note.txt").write_text("before")
     runner, _ = make_runner(
@@ -43,6 +63,8 @@ def test_plan_approval_does_not_approve_edit(tmp_path, make_runner):
     runner.run("plan")
     assert runner.resume(runner.input_request.id, "1").status == "waiting"
     assert runner.input_request.kind == "tool_approval"
+    with pytest.raises(ValueError, match="pending plan review"):
+        runner.resume(runner.input_request.id, PlanFeedback("1"))
     assert (tmp_path / "note.txt").read_text() == "before"
     runner.resume(runner.input_request.id, "1")
     assert (tmp_path / "note.txt").read_text() == "after"
@@ -114,6 +136,12 @@ def test_new_user_turn_clears_old_plan_approval(make_runner):
     assert "Old task" not in provider.requests[0].system
 
 
+def assert_saved_status(session, expected):
+    assert session.conversation().status == expected
+    assert session.status().status == expected
+    assert session.snapshot()["status"] == expected
+
+
 def test_recorded_final_answer_recovers_without_an_extra_question(make_runner):
     runner, _ = make_runner(
         call(
@@ -127,6 +155,7 @@ def test_recorded_final_answer_recovers_without_an_extra_question(make_runner):
     runner.close()
     restored, _ = make_runner(text(), session_id=identifier)
     assert restored.input_request is None
+    assert_saved_status(restored, "pending")
     assert restored.run().status == "complete"
     assert results(restored)[0]["value"]["data"]["answers"][0]["answer"] == "B"
 
@@ -135,10 +164,12 @@ def test_recorded_plan_approval_recovers_without_losing_followup(make_runner):
     runner, _ = make_runner(text('{"content":"Read the workspace"}'))
     handle_plan_command([], runner)
     runner.run("plan")
+    assert_saved_status(runner, "waiting")
     runner.accept_planning_reply("1")  # Crash before submitting feedback.
     identifier = runner.core.id
     runner.close()
     restored, provider = make_runner(text(), session_id=identifier)
+    assert_saved_status(restored, "pending")
     assert restored.run().status == "complete"
     assert "User approved" in provider.requests[0].messages[-1]["content"]
     assert restored.core.state.metadata["planning_submission"] is None

@@ -10,6 +10,7 @@ import pytest
 from penhin import Plugin, SessionConflict, tool
 
 from penhin_code.agent.session import Session, Steering, open_session
+from penhin_code.interaction import ApprovalFeedback
 from penhin_code.tools.shell import bash
 
 from tests.helpers import call, results, text
@@ -811,3 +812,49 @@ def test_session_grant_reuses_exact_calls_but_expires_on_plugin_version_change(
     assert executed == ["one", "one"]
     assert runner.resume(runner.input_request.id, "4").status == "complete"
     assert results(runner)[-1]["error"] == "permission_denied"
+
+
+def test_plugin_cannot_immediately_repeat_a_declined_request(make_runner, monkeypatch):
+    events = []
+    runner, provider = make_runner(
+        call("counter__count", {}, "first"), call("counter__count", {}, "retry"), text(),
+        call("counter__count", {}, "new-task"),
+    )
+    runner.activate_plugin(install_plugin(monkeypatch, events=events))
+    assert runner.run("Count").status == "waiting"
+    feedback = ApprovalFeedback("Use the saved value.")
+    assert runner.resume(runner.input_request.id, feedback).status == "complete"
+    assert feedback.text in str(provider.requests[1].messages)
+    assert [item["error"] for item in results(runner)] == ["permission_denied"] * 2
+    assert "executed" not in events
+    assert runner.run("Count again").status == "waiting"
+
+
+def test_rejection_reason_stays_with_one_call_across_restarts(make_runner, tmp_path):
+    change = {"path": "new", "content": "example"}
+    other = {"command": "printf alternative"}
+    batch = call("write", change, "original") + call("bash", other, "other")
+    first, _ = make_runner(batch)
+    assert first.run("Create an example").status == "waiting"
+    request = first.input_request
+    first.close()
+
+    second, _ = make_runner(session_id=first.core.id)
+    with pytest.raises(ValueError):
+        second.resume(request.id, ApprovalFeedback(" "))
+    feedback = "Only show the example. Consider printf alternative."
+    assert second.resume(request.id, ApprovalFeedback(feedback)).status == "waiting"
+    assert not (tmp_path / "new").exists()
+    next_request = second.input_request
+    assert next_request.kind == "tool_approval" and next_request.id != request.id
+    second.close()
+
+    last, provider = make_runner(call("write", change, "retry"), text(), session_id=first.core.id)
+    assert last.resume(next_request.id, "permission.reject").status == "complete"
+    blocks = provider.requests[0].messages[-1]["content"]
+    assert json.loads(blocks[0]["content"])["value"]["user_feedback"] == feedback
+    assert feedback not in blocks[1]["content"]
+    assert str(last.messages).count(feedback) == 1
+    assert last.report.user_declined() and not last.report.summary()["commands"]
+    assert [item["error"] for item in results(last)] == ["permission_denied"] * 3
+    assert not (tmp_path / "new").exists()

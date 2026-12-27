@@ -6,8 +6,9 @@ import json
 import logging
 import os
 import sys
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
 from threading import Condition, Thread
 from time import monotonic
@@ -16,16 +17,18 @@ from penhin_code.cli.commands import (
     CommandRouter, LocalCommandCompleter, PluginInvocation,
     is_local_command,
 )
-from penhin_code.config import get_permission_mode, get_version
-from penhin_code.coordinator.scheduler import Coordinator, ThreadInfo, thread_name
+from penhin_code.config import get_version
+from penhin_code.interaction import Reply
+from penhin_code.coordinator.scheduler import Coordinator, ThreadInfo
+from penhin_code.agent.history import Conversation, workspace_conversations
 from penhin_code.agent.session import (
     WORKER_REPORT_PREFIX, Session, Steering, load_session, open_session, session_store,
 )
-from penhin_code.permissions import PERMISSION_CYCLE, normalize_permission_mode
-from penhin import AuthenticationRequired, Command, InterruptedTool, PluginRuntime
+from penhin_code.permissions import PERMISSION_CYCLE, configured_permission_mode
+from penhin import AuthenticationRequired, Command, InterruptedTool, PluginRuntime, SessionConflict
 from penhin.auth import provider_auth_ids, provider_display_name
 from penhin.capabilities import AudioInput, DraftEditor
-from penhin_code.models import ModelManager
+from penhin_code.models import ModelManager, ProjectConnectionError
 from penhin_code.modules import discover_enhancements
 from penhin_code.tools.workspace import Workspace
 from penhin_code.cli import outputs, threads, ui
@@ -86,7 +89,7 @@ class TerminalAgentAdapter:
             fold = summary.get("status") == "complete" and not summary.get("save_error")
             ui.print_info(outputs.report_text(summary), kind="report" if fold else "system")
 
-    def answer(self, request) -> str:
+    def answer(self, request) -> Reply:
         if request.kind == 'text':
             if ui.active_terminal is not None and request.message:
                 ui.print_info(request.message, kind="question")
@@ -100,7 +103,7 @@ class TerminalAgentAdapter:
                 inline_kind="approval" if request.kind == "tool_approval" else "question",
             )
         if request.kind == 'tool_approval':
-            return ui.prompt_select(terminal_text(request.message), options, group_by_prefix=False)
+            return ui.prompt_numbered_choice(terminal_text(request.message), options)
         return ui.prompt_plan_choice(request.message, options)
 
 
@@ -112,14 +115,14 @@ def _continue_task() -> bool:
     ) == "continue"
 
 
-def drive_session(session, query: str | None = None, *, adapter=None):
-    """Interactively resume old work; new text is never substituted for it."""
+def drive_session(session, query: str | None = None, *, adapter=None, retract=None):
+    """Review old work first. Only --once can supply a reply as its input."""
     adapter = adapter or TerminalAgentAdapter()
-    pending = session.input_request
-    unfinished = session.unfinished
+    action = session.next_action()
     # A prompt queued while the user changes modes has no request identity.
     # Only the matching dialog may answer an interactive project's request.
-    review_first = pending is None and unfinished or pending is not None and session.project is not None
+    implicit_reply = action.request is not None and session.project is None
+    review_first = not action.can_start_task and not implicit_reply
     saved_query = query if review_first else None
     if saved_query is not None:
         query = None
@@ -132,17 +135,32 @@ def drive_session(session, query: str | None = None, *, adapter=None):
     if transcript is not None:
         transcript.begin_turn()
     elapsed = 0.0
-    needs_continue = unfinished and pending is None
+    needs_continue = action.can_continue
     try:
         while True:
-            if (info := session.recovery_info()) is not None:
+            if action.status == "running":
+                raise SessionConflict("this Session is already running")
+            if action.interrupted_call_id is not None:
+                info = session.recovery_info()
+                if info is None or info["call_id"] != action.interrupted_call_id:
+                    raise SessionConflict("reload the Session before continuing")
                 if not outputs.reconcile_tool(session, info):
                     return state
+                action = session.next_action()
                 needs_continue = True
-            if needs_continue and not _continue_task():
-                return state
+                continue
+            if needs_continue:
+                try:
+                    if not _continue_task():
+                        return state
+                except ui.PromptBack:
+                    # A fast cancellation may already have shown the pause
+                    # menu by the time the terminal receives the second Esc.
+                    if retract and state is not None and state.status == "cancelled":
+                        retract(from_pause=True)
+                    return state
             needs_continue = False
-            request = session.input_request
+            request = action.request
             try:
                 if request is not None:
                     reply = query if query is not None else adapter.answer(request)
@@ -156,12 +174,16 @@ def drive_session(session, query: str | None = None, *, adapter=None):
                     state = session.run(submitted)
                 elapsed += monotonic() - started
             except InterruptedTool:
-                if session.recovery_info() is None:
+                action = session.next_action()
+                if action.interrupted_call_id is None:
                     raise
                 continue
-            if session.input_request is not None:
+            action = session.next_action()
+            if action.request is not None:
                 continue
             if state.status not in {"limit", "cancelled"}:
+                return state
+            if state.status == "cancelled" and retract and retract():
                 return state
             needs_continue = True
     except (EOFError, KeyboardInterrupt):
@@ -186,37 +208,43 @@ class _PromptQueue:
     """Inputs owned by the terminal worker, including bound plugin commands."""
 
     def __init__(self) -> None:
-        self._items: deque[str | _QueuedPluginCommand] = deque()
+        # Delivery priority changes when a task ends. Submission IDs do not.
+        self._identifiers = count(1)
+        self._items: OrderedDict[int, str | _QueuedPluginCommand] = OrderedDict()
         self._steering: Steering | None = None
         self._reports: deque[ThreadInfo] = deque()
         self._condition = Condition()
         self._closed = False
+        self._escapes: list[float] | None = None
 
     def start_task(self) -> Steering:
         with self._condition:
-            self._steering = Steering()
+            self._steering = Steering(identifiers=self._identifiers)
+            self._escapes = None if self._items else []
             return self._steering
 
-    def finish_task(self, completed: bool) -> list[str]:
+    def finish_task(self, completed: bool) -> list[ui.PendingPrompt]:
         with self._condition:
             assert self._steering is not None
-            remaining = self._steering.take()
-            self._steering = None
             if completed:
                 # A message can arrive while the final reply is being displayed.
-                self._items.extendleft(reversed(remaining))
-                return []
-            return remaining + self.restore_all()
+                self._items = OrderedDict(self._steering.drain()) | self._items
+            remaining = [] if completed else self.restore_all()
+            self._steering = None
+            self._escapes = None
+            return remaining
 
-    def submit(self, prompt: str | _QueuedPluginCommand, *, follow_up=False) -> str | None:
+    def submit(self, prompt: str | _QueuedPluginCommand, *, follow_up=False, urgent=False) -> str | None:
         with self._condition:
             if self._closed:
                 return
+            # Never withdraw a foreground query once another input has joined it.
+            self._escapes = None
             if (self._steering is not None and not follow_up
                     and isinstance(prompt, str) and not prompt.startswith("/")):
-                self._steering.submit(prompt)
-                return "steer"
-            self._items.append(prompt)
+                self._steering.submit(prompt, urgent=urgent)
+                return "urgent" if urgent else "steer"
+            self._items[next(self._identifiers)] = prompt
             self._condition.notify()
             return "queued" if self._steering is not None else None
 
@@ -232,17 +260,54 @@ class _PromptQueue:
             if self._closed:
                 return None
             if self._items:
-                return self._items.popleft()
+                return self._items.popitem(last=False)[1]
             batch = [self._reports.popleft() for _ in range(min(len(self._reports), 4))]
             return batch
 
-    def restore_all(self) -> list[str]:
+    @staticmethod
+    def _follow_up(item: str | _QueuedPluginCommand) -> ui.PendingPrompt:
+        text = item.invocation.text if isinstance(item, _QueuedPluginCommand) else item
+        return ui.PendingPrompt(text, follow_up=True)
+
+    def snapshot(self) -> list[tuple[int, ui.PendingPrompt]]:
         with self._condition:
-            prompts = self._steering.take() if self._steering is not None else []
-            prompts.extend(
-                item.invocation.text if isinstance(item, _QueuedPluginCommand) else item
-                for item in self._items
-            )
+            rows = [(key, self._follow_up(item)) for key, item in self._items.items()]
+            if self._steering:
+                rows.extend((key, ui.PendingPrompt(text)) for key, text in self._steering.snapshot().items())
+            return sorted(rows)
+
+    def remove(self, identifier: int) -> ui.PendingPrompt | None:
+        with self._condition:
+            if (item := self._items.pop(identifier, None)) is not None:
+                return self._follow_up(item)
+            if self._steering and (text := self._steering.remove(identifier)) is not None:
+                return ui.PendingPrompt(text)
+            return None
+
+    def take_latest(self) -> ui.PendingPrompt | None:
+        with self._condition:
+            rows = self.snapshot()
+            return self.remove(rows[-1][0]) if rows else None
+
+    def interrupt(self) -> list[ui.PendingPrompt]:
+        with self._condition:
+            if self._escapes is not None and len(self._escapes) < 2:
+                self._escapes.append(monotonic())
+            return self.restore_all()
+
+    def requested_retraction(self, *, from_pause=False) -> bool:
+        with self._condition:
+            if not self._escapes:
+                return False
+            if len(self._escapes) == 1 and not from_pause:
+                return False
+            second = self._escapes[1] if len(self._escapes) == 2 else monotonic()
+            return second - self._escapes[0] <= 0.6
+
+    def restore_all(self) -> list[ui.PendingPrompt]:
+        with self._condition:
+            prompts = [ui.PendingPrompt(text) for text in self._steering.take()] if self._steering else []
+            prompts.extend(self._follow_up(item) for item in self._items.values())
             self._items.clear()
             return prompts
 
@@ -389,8 +454,10 @@ def main(argv=None) -> int | None:
 
     if args.model:
         os.environ["MODEL_ID"] = args.model
+        ModelManager.mark_setting_source("MODEL_ID", "Command line")
     if args.provider:
         os.environ["LLM_PROVIDER"] = args.provider
+        ModelManager.mark_setting_source("LLM_PROVIDER", "Command line")
 
     if args.sessions:
         print_session_list(args.workspace, args.state_dir)
@@ -457,15 +524,31 @@ def main(argv=None) -> int | None:
     def accept_reports():
         return context.mode == "coordinator" and context.can_start_task and not context.planning.active
 
-    def run_foreground(prompt=None):
+    def run_foreground(prompt=None, *, allow_retraction=True):
+        def retract(*, from_pause=False):
+            if not pending.requested_retraction(from_pause=from_pause):
+                return False
+            if not context.retract_unanswered(prompt):
+                return False
+            if ui.restore_prompt(prompt):
+                ui.print_info(tr("Message withdrawn and returned to the draft.", "已撤回消息并放回草稿。"))
+            else:
+                ui.print_info(tr("Withdrawn: {query}", "已撤回：{query}", query=terminal_text(prompt)))
+            return True
+
         result = None
         try:
             with context.steering(pending.start_task()):
-                result = drive_session(context, prompt, adapter=adapter)
+                result = drive_session(
+                    context, prompt, adapter=adapter, retract=retract if allow_retraction and prompt else None,
+                )
         finally:
             unsent = pending.finish_task(result is not None and result.status == "complete")
             if unsent:
-                ui.restore_prompt("\n\n".join(unsent))
+                ui.restore_prompt(unsent)
+        if (prompt and result is not None and result.status == "complete" and not pending.size
+                and ui.active_terminal is not None):
+            ui.active_terminal.suggest(context)
 
     def process_prompts() -> None:
         while (prompt := pending.next(reports=accept_reports())) is not None:
@@ -501,7 +584,7 @@ def main(argv=None) -> int | None:
                         print_error(skill.error or skill.message)
                         continue
                     prompt = skill.message
-                run_foreground(prompt)
+                run_foreground(prompt, allow_retraction=skill is None)
             except asyncio.CancelledError:
                 ui.print_info(tr("Operation cancelled.", "操作已取消。"))
             except AuthenticationRequired as error:
@@ -513,9 +596,11 @@ def main(argv=None) -> int | None:
 
     def run_pending_prompts() -> None:
         try:
+            if ui.active_terminal is not None:
+                ui.active_terminal.start_editor(context, opening=not args.resume)
             if context.mode == "coordinator":
                 threads.show_overview(context.project)
-            if args.resume or context.mode == "coordinator" and (context.unfinished or context.input_request):
+            if args.resume or context.mode == "coordinator" and not context.can_start_task:
                 try:
                     run_foreground()
                 except Exception as error:
@@ -528,13 +613,18 @@ def main(argv=None) -> int | None:
 
     terminal = None
 
-    def submit_input(user_input: str, *, follow_up=False) -> None:
+    def submit_input(user_input: str, *, follow_up=False, urgent=False) -> None:
         if user_input in {"q", "quit", "exit"}:
             if terminal is not None:
                 terminal.app.exit()
             return
         name = user_input.split(maxsplit=1)[0] if user_input.strip() else ""
-        if router.requires_idle(name) and (context.busy or pending.size):
+        execution = router.execution(name)
+        if execution == "immediate" and not (name == "/status" and follow_up):
+            # Only opt-in UI commands run here. They must not take the run lock.
+            router.dispatch(user_input, context)
+            return
+        if execution == "idle" and (context.busy or pending.size):
             print_error(tr(
                 "An operation is running. Wait for it to finish before using {name}.",
                 "请等当前操作结束后再使用 {name}。", name=name,
@@ -551,15 +641,15 @@ def main(argv=None) -> int | None:
         except (ValueError, RuntimeError) as error:
             print_error(str(error))
             return
-        delivery = pending.submit(queued, follow_up=follow_up)
+        delivery = pending.submit(queued, follow_up=follow_up, urgent=urgent)
         print_user_message(user_input, delivery=delivery)
 
     def cycle_mode() -> None:
         pending.submit("/mode solo" if context.mode == "coordinator" else "/mode coordinator")
 
     def cancel_run():
-        if context.steering_active and (unsent := pending.restore_all()):
-            ui.restore_prompt("\n\n".join(unsent))
+        if context.steering_active and (unsent := pending.interrupt()):
+            ui.restore_prompt(unsent)
         context.cancel()
 
     def cycle_permission() -> None:
@@ -574,12 +664,12 @@ def main(argv=None) -> int | None:
         pending.submit(f"/settings permission {next_mode}")
 
     terminal = ui.TerminalInterface(
-        submit_input, completer=command_completer, cycle_mode=cycle_mode,
+        submit_input, completer=command_completer, cycle_mode=cycle_mode, prompt_queue=pending,
         follow_up=lambda text: submit_input(text, follow_up=True),
+        urgent=lambda text: submit_input(text, urgent=True),
         cycle_permission=cycle_permission, cancel_run=cancel_run,
         thread_details=lambda identifier: threads.thread_details(context.project, context.project.thread(identifier)),
     )
-    ui.restore_queued_prompts = pending.restore_all
     ui.activate_terminal(terminal, context)
     try:
         activate_plugins()
@@ -589,7 +679,6 @@ def main(argv=None) -> int | None:
             terminal.close()
         except BaseException as close_error:
             failures.append(close_error)
-        ui.restore_queued_prompts = None
         try:
             ui.deactivate_terminal()
         except BaseException as close_error:
@@ -617,7 +706,6 @@ def main(argv=None) -> int | None:
         context.cancel(closing=True)
         if worker.ident is not None:
             worker.join()
-        ui.restore_queued_prompts = None
         try:
             ui.deactivate_terminal()
         except BaseException as error:
@@ -638,14 +726,10 @@ def run_cli() -> int:
 def print_session_list(workspace=None, state_dir=None) -> None:
     workspace = workspace or Path.cwd()
     store = session_store(workspace, state_dir)
-    root = str(workspace.resolve())
     found = False
-    for identifier in store.list():
-        state = store.load(identifier)
-        if state.metadata.get("workspace") != root:
-            continue
-        name = thread_name(state, fallback=tr("Untitled", "未命名会话"))
-        print(f"{identifier}  {terminal_text(name, multiline=False)}")
+    for item in workspace_conversations(store, workspace):
+        name = item.title or tr("Untitled", "未命名会话")
+        print(f"{item.id}  {terminal_text(name, multiline=False)}")
         found = True
     if not found:
         print(tr("No conversations in this workspace.", "当前工作区暂无会话。"))
@@ -659,17 +743,19 @@ def print_session_inspect(
         core = load_session(session_store(workspace, state_dir), session_ref, workspace)
     except (KeyError, ValueError) as error:
         raise SystemExit(tr("Session inspect failed: {error}", "会话检查失败：{error}", error=error)) from error
-    view = core.inspect()
-    ui.print_json(
-        {
-            "session": view.session_id,
-            "revision": view.revision,
-            "status": view.status,
-            "waiting": view.waiting.model_dump(mode="json") if view.waiting else None,
-            "interrupted": view.interrupted_call_id,
-            "messages": core.state.messages[-event_limit:] if event_limit else [],
-        }
+    ui.print_json(Conversation(core).diagnostics(event_limit))
+
+
+def _show_project_settings(keys: tuple[str, ...]) -> None:
+    notice = tr(
+        "Connecting with settings from the project .env ({keys})",
+        "即将使用项目 .env 中的连接设置（{keys}）",
+        keys=", ".join(keys),
     )
+    if ui.active_terminal is None:
+        print(notice, file=sys.stderr, flush=True)
+    else:
+        ui.print_info(notice)
 
 
 def _session_for_args(args, *, plugins=None, on_event=None):
@@ -679,14 +765,15 @@ def _session_for_args(args, *, plugins=None, on_event=None):
                 open_session(args.workspace, args.resume, args.state_dir))
     except (KeyError, ValueError) as error:
         raise SystemExit(tr("Session resume failed: {error}", "会话恢复失败：{error}", error=error)) from error
-    mode = get_permission_mode()
+    mode = configured_permission_mode()
+    manager = ModelManager(on_project_settings=_show_project_settings)
     try:
-        normalize_permission_mode(mode)
-    except ValueError:
-        mode = "default"
-    manager = ModelManager()
-    try:
-        manager.initialize(required=False)
+        try:
+            manager.initialize(required=False)
+        except ProjectConnectionError as error:
+            if args.once and not is_local_command(" ".join(args.once)):
+                raise SystemExit(str(error)) from None
+            print(error, file=sys.stderr, flush=True)
         return Session(
             core, permission_mode=mode, runtime=manager,
             plugins=plugins, on_event=on_event, workspace=Workspace(args.workspace), project=project,

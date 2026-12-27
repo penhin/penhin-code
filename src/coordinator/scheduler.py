@@ -16,7 +16,8 @@ from uuid import uuid4
 
 from penhin import ModelClient, redact_text, safe_value, tool
 from penhin import Session as CoreSession
-from penhin_code.agent.context import is_snipped, project_snips, visible_requests
+from penhin_code.agent.context import visible_requests
+from penhin_code.agent.history import Conversation, conversation_status, session_title
 from penhin_code.agent.session import Session, load_session, session_store
 from penhin_code.coordinator.project import ProjectSettings, ProjectState
 from penhin_code.coordinator.tasks import (
@@ -33,6 +34,7 @@ from penhin_code.coordinator.tasks import (
     validate_tasks,
 )
 from penhin_code.coordinator.worktree import TaskWorktree
+from penhin_code.interaction import Reply
 from penhin_code.models import ModelManager
 from penhin_code.permissions import ApprovalFlow
 from penhin_code.tools.workspace import FileClaims, Workspace
@@ -76,17 +78,12 @@ class ThreadInfo:
         return (self,) if self.status in {"complete", "failed", "waiting", "interrupted"} else ()
 
 
-def thread_name(state, *, fallback="-"):
-    name = state.metadata.get("name") or next(visible_requests(state), fallback)
-    return redact_text(" ".join(name.split()))[:MAX_TITLE_CHARS]
-
-
 @dataclass
 class _Work:
     core: CoreSession
     name: str
     model: tuple[str, str, str | None]
-    reply: tuple[str, str] | None
+    reply: tuple[str, Reply] | None
     plan_id: str | None = None
     blocked_by: tuple[str, ...] = ()
     followup: str = ""
@@ -330,12 +327,10 @@ class Coordinator:
                 if core.id in self._queued:
                     return work.queued_info()
                 return ThreadInfo(core.id, work.name, "running")
-        status = core.inspect().status
-        if state.metadata.get("planning", {}).get("awaiting"):
-            status = "waiting"
-        elif status == "pending" or state.metadata.get("planning_submission") or state.metadata.get("queued_task"):
+        status = conversation_status(core.inspect(), state.metadata)
+        if status == "pending" or (status == "complete" and state.metadata.get("queued_task")):
             status = "paused"
-        name = thread_name(state)
+        name = session_title(state)
         blocked_by = ()
         summary = ""
         delivery = None
@@ -404,30 +399,8 @@ class Coordinator:
             return updated
 
     def conversation(self, reference: str) -> list[dict]:
-        state = self._load(reference).state
-        # A worker may use a different provider. Keep provider replay data,
-        # reasoning and hidden history out of cross-session messages.
-        fields = {
-            "text": ("type", "text"),
-            "tool_use": ("type", "id", "name", "input"),
-            "tool_result": ("type", "tool_name", "tool_use_id", "content", "is_error"),
-        }
-        visible = project_snips(state.messages, state.metadata)
-        if state.pending and state.pending.results:
-            visible.append({"role": "user", "content": state.pending.results})
-        messages = []
-        for message in visible:
-            if is_snipped(message):
-                continue
-            content = message["content"]
-            if isinstance(content, list):
-                content = [
-                    {key: block[key] for key in fields[block["type"]] if key in block}
-                    for block in content if block["type"] in fields
-                ]
-            if content:
-                messages.append({"role": message["role"], "content": content})
-        return safe_value(messages)
+        history = Conversation(self._load(reference))
+        return safe_value(list(history.messages(include_summary=True)))
 
     @contextmanager
     def review(self, reference: str):
@@ -442,7 +415,7 @@ class Coordinator:
         with self.review(reference) as session:
             return session.input_request
 
-    def reply(self, reference: str, request_id: str, answer: str):
+    def reply(self, reference: str, request_id: str, answer: Reply):
         with self.review(reference) as session:
             request = session.input_request
             if not request or request.id != request_id:
@@ -453,7 +426,7 @@ class Coordinator:
                     if (plan.file_delivery or task.worktree) and session.report.failed_required_check():
                         if self.reporting:
                             raise ValueError("Wait for the user to revise the rejected input")
-                        session.report.revise_rejected_input()
+                        session.revise_rejected_input()
                     if not self.reporting:
                         task.revised = True
             self._start(session.core, reply=(request_id, answer))
@@ -707,7 +680,7 @@ class Coordinator:
                 raise ValueError("Session is already running")
             state = core.state
             plan_id = state.metadata.get("task_plan")
-            work = _Work(core, thread_name(state), self._worker_model(), reply, plan_id)
+            work = _Work(core, session_title(state), self._worker_model(), reply, plan_id)
             work.followup = state.metadata.get("queued_followup") or ""
             if plan_id:
                 plan = plan or TaskPlan.load(self.store.directory, plan_id)

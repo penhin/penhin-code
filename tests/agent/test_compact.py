@@ -86,12 +86,15 @@ def test_manual_compaction_preserves_unanswered_query_and_reloads(make_runner):
     with pytest.raises(RuntimeError, match="temporarily unavailable"):
         runner.run("continue the unfinished task")
     assert runner.core.inspect().can_continue
+    unfinished = runner.report.path.stem
 
     runner.compact()
 
     assert runner.messages[-1]["content"] == "continue the unfinished task"
     assert "continue the unfinished task" not in provider.requests[-1].messages[0]["content"]
     restored, restored_provider = make_runner(text("done"), session_id=runner.core.id)
+    pending, = restored.conversation().messages(include_tasks=True)
+    assert pending["report_id"] == unfinished
     assert restored.run().status == "complete"
     assert sum(
         item.get("content") == "continue the unfinished task"
@@ -347,6 +350,7 @@ def test_auto_compaction_never_summarizes_hidden_turns(make_runner):
     )
     for query in ("hidden request", "visible", "latest"):
         runner.run(query)
+    latest = runner.report.path.stem
     runner.force_snip_turns([1])
     set_watermark(runner, "continue")
 
@@ -355,6 +359,12 @@ def test_auto_compaction_never_summarizes_hidden_turns(make_runner):
     assert "hidden request" not in str(provider.requests[-2].messages)
     assert "hidden request" not in str(runner.core.state.messages)
     assert runner.core.state.metadata["snipped_turns"] == []
+    ids = [m.get("report_id") for m in runner.conversation().messages(include_tasks=True) if m["role"] == "user"]
+    assert ids == [latest, runner.report.path.stem]
+    restored, _ = make_runner(text("ok"), session_id=runner.core.id)
+    restored.run("continue")
+    assert [m.get("report_id") for m in restored.conversation().messages(include_tasks=True)
+            if m["role"] == "user"] == [*ids, restored.report.path.stem]
 
 
 def test_reloaded_hidden_turns_skip_both_summary_and_request(make_runner):

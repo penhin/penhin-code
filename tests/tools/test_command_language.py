@@ -18,7 +18,7 @@ from penhin_code.cli import main, outputs, ui
 def test_tool_approval_localizes_only_display_labels(monkeypatch, language, expected):
     monkeypatch.setattr(ui, "get_language", lambda: language)
     prompt = Mock(return_value="2")
-    monkeypatch.setattr(main.ui, "prompt_select", prompt)
+    monkeypatch.setattr(main.ui, "prompt_numbered_choice", prompt)
     message, options = ApprovalFlow.request({
         "tool": "bash",
         "arguments": {"command": "git status && npm test"},
@@ -31,7 +31,6 @@ def test_tool_approval_localizes_only_display_labels(monkeypatch, language, expe
     prompt.assert_called_once_with(
         message,
         tuple((choice.action, label) for choice, label in zip(options, expected)),
-        group_by_prefix=False,
     )
     assert request == InputRequest("unchanged-request", "tool_approval", message, options)
 

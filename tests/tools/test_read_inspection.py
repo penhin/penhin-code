@@ -60,6 +60,33 @@ def test_targeted_search_skips_non_utf8_files(tmp_path, inspect):
     assert "snapshot_id" not in result.data
 
 
+def test_scoped_search_shares_directory_visibility_and_validates_filtered_cache(tmp_path, inspect):
+    from penhin_code.tools.workspace import current_workspace
+
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "impl.fn").write_text("old()\nreplacement()")
+    (lib / "notes").write_text("old()")
+    (lib / ".env.private.fn").write_text("old()")
+    (lib / "private.fn").write_text("old()")
+    (lib / "binary.fn").write_bytes(b"old()\xff")
+    (tmp_path / "outside.fn").write_text("old()")
+    (lib / "link.fn").symlink_to(tmp_path / "outside.fn")
+    current_workspace().set_inputs({"lib/private.fn": "other"}, "self")
+    terms = ["old()", "replacement()"]
+    scope = dict(path="lib", query=terms, pattern="**/*.fn")
+    result = inspect(**scope)
+    assert result.ok and result.message.splitlines() == ["lib/impl.fn:1:old()", "lib/impl.fn:2:replacement()"]
+    assert result.data["pattern"] == scope["pattern"] and inspect(**scope).meta["cached"]
+    assert inspect(path="lib", query=terms, pattern="notes").message == "lib/notes:1:old()"
+    assert inspect(path="lib", query=terms, pattern="*.none").meta["count"] == 0
+    assert inspect(**scope, limit=1).data["narrow_query_to_continue"]
+    (lib / "nested").mkdir()
+    (lib / "nested" / "added.fn").write_text("old()")
+    assert "lib/nested/added.fn:1:" in inspect(**scope).message
+    assert not inspect(path="lib/impl.fn", query=terms, pattern="*.fn").ok
+
+
 @pytest.mark.parametrize("mode", [{}, {"pattern": "**/*"}, {"query": "secret"}])
 @pytest.mark.parametrize("path", [".env", "../outside.py", "external.py"])
 def test_inspection_cannot_escape_workspace_or_read_ignored_paths(tmp_path, inspect, path, mode):
@@ -73,7 +100,8 @@ def test_inspection_cannot_escape_workspace_or_read_ignored_paths(tmp_path, insp
 
 
 @pytest.mark.parametrize("arguments", [
-    {"query": ""}, {"pattern": ""}, {"query": "hello", "pattern": "*.py"},
+    {"query": ""}, {"pattern": ""}, {"query": "hello", "pattern": ""},
+    {"query": "hello", "pattern": "../*.py"}, {"pattern": "/**/*.py"},
     {"query": "hello", "offset": 2}, {"query": "hello", "snapshot_id": "old"},
     {"snapshot_id": "old"}, {"offset": 0}, {"limit": -1}, {"limit": 0},
 ])

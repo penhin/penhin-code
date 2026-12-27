@@ -332,15 +332,21 @@ def test_model_command_without_argument_opens_unified_model_selector() -> None:
 
 
 def test_unified_model_selector_only_includes_authenticated_providers() -> None:
+    from penhin.models import model_profiles
+
     statuses = {"anthropic": True, "openai": False, "openai-codex": True, "gemini": False, "deepseek": False}
+    model = model_profiles("openai-codex")[0].model
     with (
         patch("penhin_code.cli.providers.auth_resolver", return_value=SimpleNamespace(status=lambda provider: {"configured": statuses[provider]})),
-        patch("penhin_code.cli.providers.ui.prompt_select", return_value="openai-codex/gpt-5.6-sol") as select,
+        patch("penhin_code.cli.providers.ui.prompt_select", return_value=f"openai-codex/{model}") as select,
     ):
-        assert providers._select_authenticated_model() == ("openai-codex", "gpt-5.6-sol")
+        assert providers._select_authenticated_model() == ("openai-codex", model)
 
     options = select.call_args.args[1]
     assert all(value.startswith(("anthropic/", "openai-codex/")) for value, _label in options)
+    assert {value for value, _ in options if not value.endswith("/__custom__")} == {
+        f"{profile.provider}/{profile.model}" for profile in model_profiles() if statuses[profile.provider]
+    }
 
 
 

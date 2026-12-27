@@ -10,6 +10,7 @@ import os
 import re
 from collections import Counter
 from pathlib import Path
+from threading import Event
 from typing import Annotated, Callable
 
 from penhin import ToolInput, ToolResult, redact_text, tool
@@ -59,7 +60,7 @@ def read(
     query: Annotated[str, Field(min_length=1)] | list[Annotated[str, Field(min_length=1)]] | None = None,
     pattern: Annotated[str, Field(min_length=1)] | None = None,
 ) -> ToolResult:
-    """Read a file, list a directory (optional glob pattern), or search with query (one literal or a list matching any). File offsets start at line 1, default 200 lines, maximum 2000. Continue with snapshot_id and offset=next_offset, including "line:column" for long lines. For output: logs use 1-based UTF-8 byte offsets and byte limits without filters."""
+    """Read a file, list a directory, or search with query (one literal or a list matching any). For directories, pattern limits listings or searches to a relative glob such as **/*.txt. File offsets start at line 1, default 200 lines, maximum 2000. Continue with snapshot_id and offset=next_offset, including "line:column" for long lines. For output: logs use 1-based UTF-8 byte offsets and byte limits without filters."""
     if path.startswith("output:"):
         if not isinstance(offset, int):
             return Result.failure("Output reads require an integer byte offset", code="invalid_output").to_tool_result()
@@ -242,6 +243,21 @@ def _text_page(
     return page, None
 
 
+class _SearchInterrupted(Exception):
+    """A newer user instruction stopped this search, not the whole run."""
+
+
+def _search_paths(paths):
+    # Cache validators must consult the current task, not the one that cached the search.
+    interrupt = current_workspace().interrupt_search
+    if interrupt and interrupt():
+        raise _SearchInterrupted
+    for path in paths:
+        if interrupt and interrupt():
+            raise _SearchInterrupted
+        yield path
+
+
 def run_read(
     path: str, limit: int | None = None, line_numbers: bool = True,
     offset: ReadOffset = 1, snapshot_id: str | None = None, *,
@@ -257,19 +273,23 @@ def run_read(
         if limit is not None and limit < 1:
             return Result.failure("Error: limit must be positive", code="invalid_limit")
         file_path = safe_path(path)
+        if pattern is not None:
+            if not file_path.is_dir():
+                return Result.failure("A filename pattern requires a directory path.", code="invalid_tool_input")
+            glob = Path(pattern)
+            if not glob.parts or glob.anchor or ".." in glob.parts:
+                return Result.failure("Use a nonempty glob relative to the directory.", code="invalid_tool_input")
         if query is not None:
             empty = not query or isinstance(query, list) and not all(query)
-            if empty or pattern is not None or snapshot_id is not None or offset != 1:
-                return Result.failure("Content search requires a nonempty query; pattern, snapshot_id and offset are not supported.", code="invalid_tool_input")
+            if empty or snapshot_id is not None or offset != 1:
+                return Result.failure("Content search requires a nonempty query without snapshot_id or offset.", code="invalid_tool_input")
             if not file_path.exists():
                 return Result.failure(f"Path does not exist: {path}", code="read_error")
-            return _search(query, path, limit=limit)
+            return _search(query, path, limit=limit, pattern=pattern)
         if file_path.is_dir():
             if snapshot_id is not None:
                 return Result.failure("snapshot_id is only supported for file reads.", code="invalid_tool_input")
             return _read_directory(path, limit, offset, pattern)
-        if pattern is not None:
-            return Result.failure("A filename pattern requires a directory path.", code="invalid_tool_input")
         key = ("read", str(file_path), limit, line_numbers, offset, snapshot_id)
         cached = current_workspace().cache.get(key)
         if cached is not None:
@@ -326,19 +346,27 @@ def run_read(
             result,
             is_valid=(lambda: True) if signature is None else file_validator(file_path, signature),
         )
+    except _SearchInterrupted:
+        return Result.failure(
+            "Search stopped for an urgent user correction. Results are incomplete. Do not infer absence of matches.",
+            code="search_interrupted", data={"complete": False}, truncated=True,
+        )
     except Exception as error:
         return Result.failure(f"Error: {error}", code="read_error")
 
 
+def _matching_files(root: Path, pattern: str | None):
+    workspace = current_workspace()
+    paths = root.glob(pattern) if pattern is not None else iter_workspace_files(root)
+    for file in _search_paths(paths):
+        if pattern is not None and (not file.is_file() or is_ignored_path(file)):
+            continue
+        if workspace.visible(file) and (root == workspace.root or file.resolve().is_relative_to(root)):
+            yield file
+
+
 def _read_directory(path: str, limit: int | None, offset: int, pattern: str | None) -> Result:
-    root = safe_path(path)
-    if pattern is not None:
-        if not pattern:
-            return Result.failure("Filename pattern cannot be empty.", code="invalid_tool_input")
-        files = (file for file in root.glob(pattern) if file.is_file() and not is_ignored_path(file))
-    else:
-        files = iter_workspace_files(root)
-    paths = sorted(str(file.relative_to(workspace_root())) for file in files if current_workspace().visible(file))
+    paths = sorted(str(f.relative_to(workspace_root())) for f in _matching_files(safe_path(path), pattern))
     page_size = MAX_TOOL_OUTPUT_LINES if limit is None else min(limit, MAX_TOOL_OUTPUT_LINES)
     # The persisted result has both a display string and a paths array. Reserve 1 KiB
     # for the envelope so the core never replaces the page and its cursor with a log.
@@ -632,11 +660,13 @@ def run_edit_batch(edits: list[dict[str, str]], *, creates: list[dict[str, str]]
         )
 
 
-def _matching_lines(terms: tuple[str, ...], lines, relative: Path, limit: int) -> list[str]:
+def _matching_lines(terms: tuple[str, ...], lines, relative: Path, limit: int, check: Callable[[], None]) -> list[str]:
     if limit <= 0:
         return []
     matches = []
     for number, line in enumerate(lines, start=1):
+        if number % 256 == 1:
+            check()
         if any(term in line for term in terms):
             line_text = line.rstrip("\r\n")
             matches.append(f"{relative}:{number}:{line_text}")
@@ -645,40 +675,52 @@ def _matching_lines(terms: tuple[str, ...], lines, relative: Path, limit: int) -
     return matches
 
 
-def _search_file(terms: tuple[str, ...], file_path: Path, workdir: Path, limit: int) -> list[str]:
+def _search_file(terms: tuple[str, ...], file_path: Path, workdir: Path, limit: int, check: Callable[[], None]) -> list[str]:
+    check()
     try:
         with file_path.open("r", encoding="utf-8") as handle:
-            return _matching_lines(terms, handle, file_path.relative_to(workdir), limit)
+            return _matching_lines(terms, handle, file_path.relative_to(workdir), limit, check)
     except (UnicodeDecodeError, OSError):
         return []
 
 
-def _search(query: str | list[str], path: str = ".", limit: int | None = None, timeout: int = 30) -> Result:
+def _search(
+    query: str | list[str], path: str = ".", limit: int | None = None, timeout: int = 30,
+    *, pattern: str | None = None,
+) -> Result:
+    # Pool workers do not inherit the workspace context. Once one worker
+    # stops, no sibling may publish the resulting incomplete set as complete.
+    interrupt = current_workspace().interrupt_search
+    stopped = Event()
+
+    def check():
+        if stopped.is_set() or (interrupt and interrupt()):
+            stopped.set()
+            raise _SearchInterrupted
+
     try:
+        check()
         file_path = safe_path(path)
         terms = (query,) if isinstance(query, str) else tuple(query)
-        key = ("search", str(file_path), query if isinstance(query, str) else terms, limit, timeout)
+        key = ("search", str(file_path), query if isinstance(query, str) else terms, pattern, limit, timeout)
         cached = current_workspace().cache.get(key)
         if cached is not None:
             return cached
 
-        def searchable():
-            return (f for f in iter_workspace_files(file_path) if current_workspace().visible(f))
-
-        all_files = list(searchable())
+        data = {"query": query, "path": path, "limit": limit}
+        if pattern is not None:
+            data["pattern"] = pattern
+        all_files = list(_matching_files(file_path, pattern))
         if not all_files:
-            return Result.success(
-                "", data={"query": query, "path": path, "limit": limit}, count=0
-            )
+            return Result.success("", data=data, count=0)
 
         def signature_factory():
-            return tree_signature(searchable(), workspace_root())
+            return tree_signature(_matching_files(file_path, pattern), workspace_root())
 
-        signature = tree_signature(all_files, workspace_root())
+        signature = tree_signature(_search_paths(all_files), workspace_root())
         results: list[str] = []
         timed_out = False
         result_limit = min(limit, MAX_TOOL_OUTPUT_LINES) if limit is not None else MAX_TOOL_OUTPUT_LINES
-        data = {"query": query, "path": path, "limit": limit}
         if file_path.is_file():
             relative = file_path.relative_to(workspace_root())
             # A targeted search can double as the read for an edit. Keep large
@@ -689,20 +731,28 @@ def _search(query: str | list[str], path: str = ".", limit: int | None = None, t
                 except UnicodeDecodeError:
                     pass  # Skip binary files just like streaming searches.
                 else:
-                    results = _matching_lines(terms, lines, relative, result_limit)
+                    results = _matching_lines(terms, lines, relative, result_limit, check)
             else:
-                results = _search_file(terms, file_path, workspace_root(), result_limit)
+                results = _search_file(terms, file_path, workspace_root(), result_limit, check)
         else:
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(os.cpu_count() or 1, 8)) as executor:
-                futures = [executor.submit(_search_file, terms, f, workspace_root(), result_limit) for f in all_files]
+                futures = []
                 try:
+                    for f in all_files:
+                        check()
+                        futures.append(executor.submit(_search_file, terms, f, workspace_root(), result_limit, check))
                     for future in concurrent.futures.as_completed(futures, timeout=timeout):
                         results.extend(future.result())
                         if len(results) >= result_limit:
                             break
                 except concurrent.futures.TimeoutError:
                     timed_out = True
+                finally:
+                    if stopped.is_set():
+                        for future in futures:
+                            future.cancel()
 
+        check()
         results = results[:result_limit]
         page, next_column = _text_page(results, result_limit)
         limit_reached = len(results) >= result_limit
@@ -722,5 +772,7 @@ def _search(query: str | list[str], path: str = ".", limit: int | None = None, t
             result,
             is_valid=tree_validator(signature_factory, signature),
         )
+    except _SearchInterrupted:
+        raise
     except Exception as error:
         return Result.failure(f"Error: {error}", code="search_error")

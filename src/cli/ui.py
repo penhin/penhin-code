@@ -8,28 +8,34 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from queue import Queue
-from threading import Event, Lock, get_ident
+from threading import Event, Lock, Thread, get_ident
 from time import monotonic
-from typing import Callable, TypeVar
+from typing import Callable, Protocol, TypeVar
 
+from penhin import CancellationToken, redact_text
 from penhin.capabilities import AudioClip, CapabilityUnavailable, DraftChanged, DraftSnapshot, InvocationExpired
 from penhin.commands import InvocationScope
 from penhin.auth import provider_auth_ids, provider_display_name
+from penhin_code.agent.report import command_facts, file_facts
 from penhin_code.cli.audio import capture_pcm16
-from penhin_code.config import get_language, load_config, save_config
+from penhin_code.cli.completions import InlineCompletion, IssueCompletion
+from penhin_code.cli.spelling import SpellingProcessor, dictionary
+from penhin_code.cli.suggestions import EditorHints
+from penhin_code.config import editor_options, get_language, load_config, save_config
+from penhin_code.interaction import ApprovalFeedback, PlanFeedback, Reply, ToolOutcome
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import ConditionalCompleter
 from prompt_toolkit.document import Document
-from prompt_toolkit.history import InMemoryHistory
-from prompt_toolkit.application import Application, get_app
+from prompt_toolkit.history import DummyHistory, InMemoryHistory
+from prompt_toolkit.application import Application, get_app, run_in_terminal
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.formatted_text.utils import split_lines
-from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
 from prompt_toolkit.filters import Condition, has_completions
 from prompt_toolkit.layout.processors import AfterInput, BeforeInput, ConditionalProcessor, PasswordProcessor
-from prompt_toolkit.layout import HSplit, Layout, VSplit
-from prompt_toolkit.layout.containers import ConditionalContainer, ScrollOffsets, Window
+from prompt_toolkit.layout import DynamicContainer, HSplit, Layout, VSplit
+from prompt_toolkit.layout.containers import ConditionalContainer, ScrollOffsets, Window, WindowAlign
 from prompt_toolkit.layout.controls import FormattedTextControl, UIContent, UIControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.layout.menus import CompletionsMenuControl
@@ -47,8 +53,8 @@ from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.text import Text
 
-from penhin_code.cli.tool_preview import MAX_TOOL_CARD_LINES, ToolOutcome, terminal_text, tool_preview
-from penhin_code.cli import reply
+from penhin_code.cli.tool_preview import MAX_TOOL_CARD_LINES, terminal_text, tool_preview
+from penhin_code.cli import local_shell, reply
 from penhin_code.tools.files import FILE_CHANGES
 
 
@@ -60,7 +66,6 @@ def tr(english: str, chinese: str, **values) -> str:
 
 console = Console()
 prompt_session = None
-restore_queued_prompts = None
 status_context = None
 active_terminal = None
 LATEST_SCROLL = 1_000_000
@@ -385,6 +390,8 @@ class CardStream:
     def write(self, text: str) -> None:
         with self.transcript._lock:
             self.card.content += text
+            if text:
+                self.transcript._unread_replies.add(self.card)
         self.transcript.changed(stream=self.card)
 
     def finish(self, *, tokens: int | None = None) -> None:
@@ -398,6 +405,7 @@ class Transcript:
     """Structured transcript state owned by the Terminal UI Surface."""
 
     cards: list[MessageCard] = field(default_factory=list)
+    _unread_replies: set[MessageCard] = field(default_factory=set, init=False, repr=False)
     _steps: list[MessageCard] | None = field(default=None, init=False, repr=False)
     _report: tuple[frozenset[str], int] | None = field(default=None, init=False, repr=False)
     _lock: Lock = field(default_factory=Lock, init=False, repr=False)
@@ -405,6 +413,13 @@ class Transcript:
     _version: object = field(default_factory=object, init=False, repr=False)
     _stream: MessageCard | None = field(default=None, init=False, repr=False)
     _timed: bool = field(default=False, init=False, repr=False)
+
+    def unread_replies(self, *, at_bottom: bool) -> int:
+        """Count each answer once, even if its stream started before the reader scrolled up."""
+        with self._lock:
+            if at_bottom:
+                self._unread_replies.clear()
+            return len(self._unread_replies)
 
     def changed(self, *, follow=True, stream=None) -> None:
         # Only the last card can grow without moving any earlier rows.
@@ -430,8 +445,8 @@ class Transcript:
 
     def record_summary(self, summary):
         with self._lock:
-            paths = frozenset(item["path"] for item in summary.get("changes", ()))
-            self._report = paths, len(summary.get("commands", ()))
+            paths = frozenset(change.path for change in file_facts(summary) or ())
+            self._report = paths, len(command_facts(summary).rows)
 
     def finish_turn(self, elapsed: float | None) -> None:
         """Fold only a completed run. Queued input and worker updates stay independent."""
@@ -453,6 +468,7 @@ class Transcript:
                 return
             if steps:
                 grouped = set(steps)
+                self._unread_replies.difference_update(grouped)
                 self.cards[:] = [card for card in self.cards if card not in grouped]
                 answer.activity = TurnActivity.completed(steps, elapsed, self._report)
         self.changed()
@@ -468,6 +484,8 @@ class Transcript:
         with self._lock:
             card = MessageCard(kind, name, content, tokens=tokens, status=status)
             self._append(card)
+            if kind == "agent" and content:
+                self._unread_replies.add(card)
         self.changed()
         return card
 
@@ -647,6 +665,8 @@ class Transcript:
             return _format_thread(card, content, width, action)
         if card.kind == "user":
             return _format_user_message(content, width, card.status)
+        if card.kind == "aside":
+            return _format_notice(card.name, content, "class:prompt-label", width)
         if card.kind in {"agent", "progress", "report"}:
             return _format_dialogue(card, content, width, action)
         if card.kind in {"mode", "permissions", "model", "worker_model"}:
@@ -751,6 +771,8 @@ def _format_user_message(content: str, width: int, delivery: str | None = None) 
     name = tr("You", "你")
     if delivery == "steer":
         name = tr("Steer", "补充")
+    elif delivery == "urgent":
+        name = tr("Urgent", "优先纠偏")
     elif delivery == "queued":
         name = tr("Queued", "排队")
     label = "  " + name + "  "
@@ -964,13 +986,16 @@ class SelectionSurface:
 
     title: str
     options: tuple[tuple[str, str], ...]
-    reply: Queue[str | None | PromptBack]
+    reply: Queue[Reply | None | PromptBack]
     scroll_position: int
     selected: int = 0
     group_by_prefix: bool = True
     inline: bool = False
+    number_prefix: str = ""
     draft: Document = field(default_factory=Document)
     card: MessageCard | None = None
+    on_select: Callable[[str], None] | None = None
+    details: str = ""
 
     def matching_options(self, query: str) -> list[tuple[str, str]]:
         normalized = "" if self.inline else query.casefold()
@@ -1147,6 +1172,19 @@ class DraggableScrollbarMargin(ScrollbarMargin):
         scroll_offset = min(total_height - visible_height, preceding_height + self.window.vertical_scroll_2)
         return total_height, visible_height, scroll_offset
 
+    def _seek(self, offset: int) -> None:
+        line = min(len(self._offsets) - 2, bisect_right(self._offsets, offset) - 1)
+        self.window.vertical_scroll = line
+        self.window.vertical_scroll_2 = offset - self._offsets[line]
+
+    def page(self, direction: int) -> None:
+        info = self.window.render_info
+        if info is None or not info.content_height:
+            return
+        total, visible, offset = self._rendered_metrics(info)
+        step = max(1, visible // 2)
+        self._seek(max(0, min(total - visible, offset + direction * step)))
+
     def _mouse_handler(self, event: MouseEvent):
         if event.event_type in {MouseEventType.SCROLL_UP, MouseEventType.SCROLL_DOWN}:
             return self.window._mouse_handler(event)
@@ -1159,17 +1197,13 @@ class DraggableScrollbarMargin(ScrollbarMargin):
             return NotImplemented
 
         info = self.window.render_info
-        if info is None:
+        if info is None or not info.content_height:
             return NotImplemented
         total_height, visible_height, _scroll_offset = self._rendered_metrics(info)
         maximum = max(0, total_height - visible_height)
         track_height = max(1, info.window_height - 2)
         track_row = min(track_height - 1, max(0, event.position.y - 1))
-        target_offset = round(maximum * track_row / max(1, track_height - 1))
-        if info.content_height:
-            line = min(info.content_height - 1, bisect_right(self._offsets, target_offset) - 1)
-            self.window.vertical_scroll = line
-            self.window.vertical_scroll_2 = target_offset - self._offsets[line]
+        self._seek(round(maximum * track_row / max(1, track_height - 1)))
         return None
 
 
@@ -1210,7 +1244,7 @@ class CommandMenuControl(CompletionsMenuControl):
 
     def create_content(self, width: int, height: int) -> UIContent:
         state = get_app().current_buffer.complete_state
-        if state is None:
+        if state is None or not state.completions:
             return UIContent()
         names = [item.display_text.removeprefix("/") for item in state.completions]
         name_width = min(max(_terminal_width(name) for name in names), max(0, (width - 5) // 2))
@@ -1454,6 +1488,77 @@ class _BoundAudioInput:
         return clip
 
 
+def _paste_text(data: str) -> str:
+    return data.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _feedback_type(options: tuple[tuple[str, str], ...]):
+    for key, _ in options:
+        if key == "permission.reject":
+            return ApprovalFeedback
+        if key == "plan.revise":
+            return PlanFeedback
+    return None
+
+
+def _choice_label(key: str, label: str) -> str:
+    if key == "permission.reject":
+        label += tr(" · type to give a reason", " · 可直接输入理由")
+    return terminal_text(label, multiline=False)
+
+
+@dataclass(frozen=True)
+class PendingPrompt:
+    text: str
+    follow_up: bool = False
+
+
+class PendingInputs(Protocol):
+    """Operations available to the editor, without exposing worker internals."""
+
+    @property
+    def size(self) -> int: ...
+
+    def snapshot(self) -> list[tuple[int, PendingPrompt]]: ...
+    def remove(self, identifier: int) -> PendingPrompt | None: ...
+    def take_latest(self) -> PendingPrompt | None: ...
+    def restore_all(self) -> list[PendingPrompt]: ...
+
+
+@dataclass
+class _RecalledDraft:
+    """Keep delivery boundaries separate from the editor's plain text."""
+
+    prompts: list[PendingPrompt]
+    draft: Document | None
+
+    @property
+    def text(self) -> str:
+        parts = [prompt.text for prompt in self.prompts]
+        if self.draft is not None:
+            parts.append(self.draft.text)
+        return "\n\n".join(parts)
+
+    def edit(self, document: Document) -> bool:
+        # A paste may itself contain blank lines and slash commands. Track the
+        # edited part by its unchanged neighbours, never by parsing new text.
+        before, after = self.text, document.text
+        delta = len(after) - len(before)
+        start = 0
+        for index, prompt in enumerate(self.prompts):
+            end = start + len(prompt.text)
+            if start <= document.cursor_position <= end + delta:
+                if before[:start] != after[:start] or before[end:] != after[end + delta:]:
+                    return False
+                self.prompts[index] = replace(prompt, text=after[start:end + delta])
+                return True
+            start = end + 2
+        if self.draft is not None and document.cursor_position >= start and before[:start] == after[:start]:
+            self.draft = Document(after[start:], document.cursor_position - start)
+            return True
+        return False
+
+
 class TerminalInterface:
     """A full-screen terminal with a scrollable transcript and pinned composer."""
 
@@ -1463,14 +1568,27 @@ class TerminalInterface:
         cancel_run: Callable[[], None] | None = None,
         *, cycle_mode: Callable[[], None] | None = None,
         follow_up: Callable[[str], None] | None = None,
+        urgent: Callable[[str], None] | None = None,
         thread_details: Callable[[str], str] | None = None,
+        prompt_queue: PendingInputs | None = None,
     ) -> None:
         self._submit = submit
+        self._prompt_queue = prompt_queue
+        self._shell_cancel: CancellationToken | None = None
+        self._command_draft: Document | None = None
+        self._quick_help = False
+        self._issue_pending = None
+        self._spelling = SpellingProcessor()
+        self._options = editor_options()
+        self.hints = EditorHints()
+        self._complete_on_arrival = None
         self._thread_details = thread_details
         self._cycle_permission = cycle_permission
         self._cancel_run = cancel_run
-        self._input_request: Queue[str | None | PromptBack] | Future | None = None
+        self._input_request: Queue[str | None | PromptBack] | SelectionSurface | Future | None = None
         self._input_draft = Document()
+        self._recalled: _RecalledDraft | None = None
+        self._before_merge: _RecalledDraft | None = None
         self._input_request_lock = Lock()
         self._quiet_input = False
         self._startup_hint_visible = True
@@ -1488,11 +1606,17 @@ class TerminalInterface:
         self._follow_latest = False
         self._activity_rows: dict[int, TurnActivity] = {}
         self.transcript = Transcript(on_change=self._refresh_transcript)
-        self.output = TranscriptWindow(
+        self._transcript_window = TranscriptWindow(
             TranscriptControl(self._main_panel, cursor=self._latest_output_cursor,
                               cache_key=self._panel_key, render_stream=self._stream_panel),
             wrap_lines=True,
             always_hide_cursor=True,
+        )
+        # A short menu can fit entirely on screen while the reader is far
+        # from the end of the conversation. Keep their viewports independent.
+        self._temporary_window = TranscriptWindow(
+            TranscriptControl(self._main_panel, cursor=lambda _: Point(0, self._output_cursor_line)),
+            wrap_lines=True, always_hide_cursor=True,
         )
         completion_enabled = Condition(lambda: (
             not self._quiet_input and self._selection is None
@@ -1500,7 +1624,7 @@ class TerminalInterface:
             and self._recording_stop is None
         ))
         self.composer = TextArea(
-            multiline=False,
+            read_only=Condition(lambda: self._shell_cancel is not None),
             completer=ConditionalCompleter(completer, completion_enabled) if completer is not None else None,
             complete_while_typing=completion_enabled,
             history=InMemoryHistory(),
@@ -1508,8 +1632,8 @@ class TerminalInterface:
             style="class:composer",
         )
         self._placeholder_processor = ConditionalProcessor(
-            AfterInput(lambda: tr("ask or /command", "提问或输入 /命令"), style="class:prompt-label"),
-            Condition(lambda: self._startup_hint_visible and not self.composer.text),
+            AfterInput(self._placeholder, style="class:prompt-label"),
+            Condition(lambda: (self._startup_hint_visible or bool(self.hints.prompt)) and not self.composer.text),
         )
         self._configure_composer()
         bindings = KeyBindings()
@@ -1526,20 +1650,67 @@ class TerminalInterface:
         @bindings.add(Keys.BracketedPaste, filter=preview_active)
         def paste_over_completion_preview(event) -> None:
             event.current_buffer.cancel_completion()
-            event.current_buffer.insert_text(event.data.replace("\r\n", "\n").replace("\r", "\n"))
+            event.current_buffer.insert_text(_paste_text(event.data))
+
+        reviewing = Condition(lambda: (
+            self._inline_selection() and _feedback_type(self._selection.options) is not None
+        ))
+
+        @bindings.add(Keys.Any, filter=reviewing)
+        @bindings.add(Keys.BracketedPaste, filter=reviewing)
+        def edit_feedback(event) -> None:
+            paste = event.key_sequence[-1].key == Keys.BracketedPaste
+            if not paste and not event.data.isprintable():
+                return
+            # Change focus synchronously: later keys in this same read belong
+            # to the feedback editor, never the normal prompt or approval menu.
+            selection, self._selection = self._selection, None
+            self._begin_input(selection, "", False, draft=selection.draft)
+            rejecting = _feedback_type(selection.options) is ApprovalFeedback
+            prompt = tr("Reject ❯ ", "拒绝并说明 ❯ ") if rejecting else tr("Revise ❯ ", "修订 ❯ ")
+            self._configure_composer(prompt, placeholder=False)
+            self.app.layout.focus(self.composer)
+            text = _paste_text(event.data) if paste else event.data
+            self.composer.buffer.insert_text(selection.number_prefix + text)
 
         def selection_options() -> list[tuple[str, str]]:
-            return self._selection.matching_options(self.composer.text) if self._selection else []
+            self._selection.number_prefix = ""
+            return self._selection.matching_options(self.composer.text)
 
         def move_completion(buffer, direction: int) -> None:
             state = buffer.complete_state
+            if not state.completions:
+                return
             index = state.complete_index or 0
             buffer.go_to_completion((index + direction) % len(state.completions))
 
         def accept_completion(buffer) -> None:
             if buffer.complete_state.current_completion is None:
                 buffer.go_to_completion(0)
+            item = buffer.complete_state.current_completion
             buffer.complete_state = None
+            if isinstance(item, IssueCompletion):
+                self._resolve_issue(item)
+
+        def complete_on_arrival(buffer):
+            state = buffer.complete_state
+            if state is None and self._complete_on_arrival is not None and self.app.loop is not None:
+                # A cancelled lookup fires once more before prompt_toolkit
+                # starts the next lookup. Preserve a Tab for that next draft.
+                def clear_unused():
+                    if buffer.complete_state is None:
+                        self._complete_on_arrival = None
+                self.app.loop.call_soon(clear_unused)
+            if self._complete_on_arrival is not None and state and state.completions:
+                target, self._complete_on_arrival = self._complete_on_arrival, None
+                if completion_enabled() and buffer.document == target == state.original_document:
+                    if isinstance(state.completions[0], InlineCompletion):
+                        accept_completion(buffer)
+                    else:
+                        # Tab reopens a dismissed slash menu in preview mode.
+                        buffer.go_to_completion(0)
+
+        self.composer.buffer.on_completions_changed += complete_on_arrival
 
         def finish_selection(value: str | None | PromptBack) -> None:
             selection = self._selection
@@ -1550,21 +1721,30 @@ class TerminalInterface:
                 selection.card.status = terminal_text(label, multiline=False)
             self._selection = None
             self._new_draft()
-            self.output.vertical_scroll = selection.scroll_position
+            if selection.inline:
+                self.output.vertical_scroll = selection.scroll_position
             self.composer.buffer.reset(document=selection.draft)
             self._configure_composer()
             self.app.layout.focus(self.composer)
-            selection.reply.put(value)
+            if selection.on_select is None:
+                selection.reply.put(value)
+            elif isinstance(value, str):
+                selection.on_select(value)
             self.app.invalidate()
 
+        self._finish_selection = finish_selection
+
         for number in ("1", "2", "3", "4"):
-            @bindings.add(number, filter=Condition(lambda: self._selection is not None and self._selection.inline))
+            @bindings.add(number, filter=Condition(lambda n=number: (
+                self._inline_selection() and int(n) <= len(self._selection.options)
+                and not self._selection.number_prefix
+            )))
             def select_number(event) -> None:
-                if self._selection is not None:
-                    index = int(event.data) - 1
-                    if index < len(self._selection.options):
-                        self._selection.selected = index
-                        self.app.invalidate()
+                self._selection.selected = int(event.data) - 1
+                if reviewing():
+                    # A single digit selects an option, but "1. ..." is prose.
+                    self._selection.number_prefix = event.data
+                self.app.invalidate()
 
         def finish_input(value: str | None | PromptBack) -> None:
             request, self._input_request = self._input_request, None
@@ -1575,7 +1755,13 @@ class TerminalInterface:
             self.composer.buffer.reset(document=self._input_draft)
             self._input_draft = Document()
             self._configure_composer()
-            if isinstance(request, Future):
+            if isinstance(request, SelectionSurface):
+                feedback_type = _feedback_type(request.options)
+                if feedback_type is ApprovalFeedback and request.card is not None:
+                    request.card.status = tr("Rejected", "已拒绝") if isinstance(value, str) else tr("Cancelled", "已取消")
+                    self.transcript.changed(follow=False)
+                request.reply.put(feedback_type(value) if isinstance(value, str) else value)
+            elif isinstance(request, Future):
                 if not request.done():
                     request.set_result(value)
             else:
@@ -1594,11 +1780,68 @@ class TerminalInterface:
 
         self._cancel_requests = cancel_requests
 
+        @bindings.add("?", filter=completion_enabled & Condition(lambda: (
+            self._quick_help or not self.composer.text and self._command_draft is None
+        )))
+        def quick_help(event) -> None:
+            if self._quick_help:
+                self._quick_help = False
+            else:
+                event.current_buffer.insert_text("?")
+                self._quick_help = True
+
+        @bindings.add("escape", "/", filter=completion_enabled)
+        def temporary_command(event) -> None:
+            if self._command_draft is not None:
+                self._restore_command_draft()
+                return
+            buffer = event.current_buffer
+            buffer.cancel_completion()
+            self._command_draft = buffer.document
+            self._new_draft()
+            buffer.reset()
+            buffer.insert_text("/")
+
+        @bindings.add("escape", "$", filter=completion_enabled)
+        def shell_over_draft(event):
+            event.current_buffer.cancel_completion()
+            self._offer_shell("$", "", keep_draft=True)
+
+        has_reminder = completion_enabled & Condition(lambda: bool(self.hints.reminder))
+        visible_reminder = has_reminder & Condition(lambda: self.hints.expanded or not self.composer.text)
+
+        @bindings.add("escape", "r", filter=has_reminder)
+        def toggle_reminder(event):
+            self.hints.expanded = not self.hints.expanded
+
+        @bindings.add("escape", "k", filter=visible_reminder)
+        @bindings.add("escape", "i", filter=visible_reminder)
+        @bindings.add("escape", "d", filter=visible_reminder)
+        def handle_reminder(event):
+            action = {"k": "known", "i": "quote", "d": "dismiss"}[event.key_sequence[-1].data]
+            try:
+                if text := self.hints.feedback(action, get_language()):
+                    event.current_buffer.insert_text(text)
+            except OSError as error:
+                print_error(str(error))
+
+        @bindings.add("c-x", "c-s", filter=completion_enabled)
         @bindings.add("c-x", "enter")
         @bindings.add("escape", "enter")
         @bindings.add("enter")
         def submit_prompt(event) -> None:
-            queue_later = len(event.key_sequence) == 2
+            if self._shell_cancel is not None:
+                return
+            if self._quick_help:
+                self._quick_help = False
+                return
+            immediate = event.key_sequence[-1].key == Keys.ControlS
+            if immediate and (
+                not getattr(status_context, "steering_active", False) or self._recalled or self._command_draft is not None
+                or self.composer.text.lstrip().startswith(("/", "!", "$")) or self.composer.text.strip() in {"q", "quit", "exit"}
+            ):
+                return
+            queue_later = len(event.key_sequence) == 2 and not immediate
             if queue_later and not self._can_restore_prompt():
                 return
             if self._recording_stop is not None:
@@ -1610,39 +1853,83 @@ class TerminalInterface:
                     finish_selection(options[min(self._selection.selected, len(options) - 1)][0])
                 return
             state = self.composer.buffer.complete_state
-            if completion_enabled() and state is not None:
+            if completion_enabled() and state is not None and state.completions:
                 # A fully typed command can also be the prefix of another one.
-                if state.current_completion is not None or self.composer.text != state.completions[0].text:
+                first = state.completions[0]
+                if state.current_completion is not None or (
+                    not isinstance(first, InlineCompletion) and self.composer.text != first.text
+                ):
                     accept_completion(self.composer.buffer)
                     return
             value = self.composer.text.strip()
             if not value:
                 return
-            self._new_draft()
-            self.composer.buffer.reset()
             if self._input_request is not None:
                 finish_input(value)
                 return
-            self.composer.buffer.history.append_string(value)
+            # Recalled prompts are submitted independently. Check every edited
+            # entry before sending any of them, including later items in a batch.
+            recalled = self._recalled if self._command_draft is None else None
+            entries = recalled.prompts if recalled else [PendingPrompt(value)]
+            for entry in entries:
+                candidate = entry.text.strip()
+                if shell := local_shell.parse_shell(candidate):
+                    if len(entries) != 1:
+                        print_error(tr("Run local commands separately. Nothing sent.", "请单独执行本地命令。整组消息均未发送。"))
+                    else:
+                        self._offer_shell(*shell)
+                    return
+                if candidate.startswith(("! ", "$ ", "!\t", "$\t")):
+                    print_error(tr("Use a single line for a local command. Nothing sent.", "本地命令须为单行。消息未发送。"))
+                    return
+            if self._command_draft is not None:
+                if value.startswith("/") and value != "/":
+                    self._restore_command_draft()
+                    self._submit(value)
+                return
+            self._recalled = None
+            self._before_merge = None
+            self._new_draft()
+            self.composer.buffer.reset(document=recalled.draft if recalled else None)
+            for prompt in entries:
+                if not (text := prompt.text.strip()):
+                    continue
+                self.composer.buffer.history.append_string(text)
+                if immediate and urgent is not None and not text.startswith("/") and not recalled:
+                    urgent(text)
+                elif (queue_later or prompt.follow_up) and follow_up is not None:
+                    follow_up(text)
+                else:
+                    self._submit(text)
             # A fast Up key can arrive before the next repaint loads history.
             self.composer.buffer.load_history_if_not_yet_loaded()
-            if queue_later and follow_up is not None:
-                follow_up(value)
-            else:
-                self._submit(value)
 
         @bindings.add("escape", "up")
         @bindings.add("c-q")
         def restore_queue(event) -> None:
-            if restore_queued_prompts is None or not self._can_restore_prompt():
+            if self._prompt_queue is None or not self._can_restore_prompt() or self._command_draft is not None:
                 return
             # Only take queued inputs when the ordinary draft can receive them.
-            restored = restore_queued_prompts()
+            restored = self._prompt_queue.restore_all()
             if restored:
-                self.restore_prompt("\n\n".join(restored))
+                self.restore_prompt(restored, prepend=True)
+
+        undo_merge = completion_enabled & Condition(lambda: self._before_merge is not None and self._command_draft is None)
+
+        @bindings.add("c-_", filter=undo_merge, save_before=lambda _: False)
+        @bindings.add("c-x", "c-u", filter=undo_merge, save_before=lambda _: False)
+        def undo_recalled_edit(event) -> None:
+            event.current_buffer.undo()
+            # Only undo may restore the original boundaries. Pasting identical
+            # text into a cleared prompt must not reactivate multiple commands.
+            if event.current_buffer.text == self._before_merge.text:
+                self._recalled, self._before_merge = self._before_merge, None
 
         @bindings.add("c-c")
         def exit_terminal(event) -> None:
+            if self._shell_cancel is not None:
+                self._shell_cancel.cancel()
+                return
             self._waiting_cancelled = False
             self._waiting_interrupted.set()
             self._cancel_requests()
@@ -1658,8 +1945,14 @@ class TerminalInterface:
             if completion_enabled() and event.current_buffer.complete_state is not None:
                 move_completion(event.current_buffer, -1)
                 return
-            if not self._quiet_input:
-                event.current_buffer.history_backward()
+            if completion_enabled() and self._prompt_queue is not None and self._command_draft is None and not self.composer.text:
+                if (item := self._prompt_queue.take_latest()) is not None:
+                    self.restore_prompt([item])
+                    return
+            if self._quiet_input or self._recalled:
+                event.current_buffer.cursor_up()
+            else:
+                event.current_buffer.auto_up()
 
         @bindings.add("down")
         def select_next(event) -> None:
@@ -1667,8 +1960,10 @@ class TerminalInterface:
                 if completion_enabled() and event.current_buffer.complete_state is not None:
                     move_completion(event.current_buffer, 1)
                     return
-                if not self._quiet_input:
-                    event.current_buffer.history_forward()
+                if self._quiet_input or self._recalled:
+                    event.current_buffer.cursor_down()
+                else:
+                    event.current_buffer.auto_down()
                 return
             options = selection_options()
             if options:
@@ -1679,19 +1974,30 @@ class TerminalInterface:
         def complete_or_select_next(event) -> None:
             if self._selection is None:
                 if completion_enabled():
-                    if event.current_buffer.complete_state is not None:
+                    if self.hints.prompt and not event.current_buffer.text:
+                        prompt = self.hints.prompt
+                        self.hints.dismiss_prompt(accepted=True)
+                        event.current_buffer.insert_text(prompt)
+                    elif has_completions():
                         accept_completion(event.current_buffer)
                     else:
-                        event.current_buffer.start_completion(select_first=True)
+                        self._complete_on_arrival = event.current_buffer.document
+                        if event.current_buffer.complete_state is None:
+                            event.current_buffer.start_completion()
                 return
             options = selection_options()
             if options:
                 self._selection.selected = (self._selection.selected + 1) % len(options)
             self.app.invalidate()
 
+        def command_active(buffer):
+            return self._command_draft is not None or (
+                buffer.text.startswith("/") and not any(c.isspace() for c in buffer.text)
+            )
+
         @bindings.add("c-t", filter=completion_enabled)
         def switch_work_mode(event) -> None:
-            if cycle_mode is not None and event.current_buffer.complete_state is None:
+            if cycle_mode is not None and event.current_buffer.complete_state is None and not command_active(event.current_buffer):
                 cycle_mode()
 
         @bindings.add("s-tab")
@@ -1707,14 +2013,29 @@ class TerminalInterface:
             if event.current_buffer.complete_state is not None:
                 move_completion(event.current_buffer, -1)
                 return
+            if self._complete_on_arrival is not None or self._issue_pending is not None or command_active(event.current_buffer):
+                return
             if self._cycle_permission is not None:
                 self._cycle_permission()
                 self.app.invalidate()
 
         @bindings.add("escape")
         def cancel_selection(event) -> None:
-            if completion_enabled() and event.current_buffer.complete_state is not None:
+            if self._shell_cancel is not None:
+                self._shell_cancel.cancel()
+            elif completion_enabled() and self._quick_help:
+                self._quick_help = False
+                event.current_buffer.reset()
+            elif completion_enabled() and self._command_draft is not None:
+                self._restore_command_draft()
+            elif completion_enabled() and (event.current_buffer.complete_state is not None
+                                           or self._complete_on_arrival is not None or self._issue_pending is not None):
+                self._complete_on_arrival = self._issue_pending = None
                 event.current_buffer.cancel_completion()
+            elif has_reminder() and (self.hints.expanded or not self.composer.text):
+                self.hints.feedback("dismiss", get_language())
+            elif self.hints.prompt and completion_enabled():
+                self.hints.dismiss_prompt()
             elif self._selection is not None:
                 finish_selection(PromptBack())
             elif self._input_request is not None:
@@ -1728,6 +2049,13 @@ class TerminalInterface:
 
         def composer_changed(buffer) -> None:
             self._draft_revision += 1
+            self._quick_help = False
+            self._issue_pending = None
+            self._complete_on_arrival = None
+            self.hints.dismiss_prompt()
+            if self._recalled and self._command_draft is None and self._input_request is None and self._selection is None:
+                if not buffer.text or not self._recalled.edit(buffer.document):
+                    self._before_merge, self._recalled = self._recalled, None
             if buffer.text:
                 self._startup_hint_visible = False
             if self._selection is not None and not self._selection.inline:
@@ -1742,29 +2070,35 @@ class TerminalInterface:
                 self._toggle_activity(next(reversed(self._activity_rows)))
 
         @bindings.add("pageup")
-        def scroll_output_up(event) -> None:
-            self.output.vertical_scroll = max(0, self.output.vertical_scroll - 10)
-            self.app.invalidate()
-
         @bindings.add("pagedown")
-        def scroll_output_down(event) -> None:
-            self.output.vertical_scroll += 10
-            self.app.invalidate()
+        @bindings.add("c-pageup")
+        @bindings.add("c-pagedown")
+        def scroll_output(event) -> None:
+            if self.output is not self._transcript_window:
+                return
+            key = event.key_sequence[-1].key
+            self._follow_latest = False
+            if key == Keys.ControlPageDown:
+                self._jump_to_latest()
+            elif key == Keys.ControlPageUp:
+                self.output.vertical_scroll = self.output.vertical_scroll_2 = 0
+            else:
+                self.output.scrollbar.page(-1 if key == Keys.PageUp else 1)
 
-        def edge(left: str, right: str) -> VSplit:
+        def edge(left: str, right: str, content=None) -> VSplit:
             return VSplit([
                 Window(width=1, char=left),
-                Window(char="─"),
+                Window(content, char="─", align=WindowAlign.CENTER, ignore_content_width=True, ignore_content_height=True),
                 Window(width=1, char=right),
             ], height=1, style="class:border")
 
         composer = HSplit([
-            edge("╭", "╮"),
+            edge("╭", "╮", FormattedTextControl(self._reading_hint)),
             VSplit([
                 Window(width=1, char="│", style="class:border"),
                 self.composer,
                 Window(width=1, char="│", style="class:border"),
-            ], height=1, padding=1),
+            ], height=lambda: min(5, self.composer.document.line_count), padding=1),
             edge("╰", "╯"),
         ])
         status = Window(
@@ -1787,7 +2121,15 @@ class TerminalInterface:
         self.app = Application(
             layout=Layout(
                 HSplit([
-                    self.output,
+                    DynamicContainer(lambda: self.output),
+                    ConditionalContainer(
+                        Window(FormattedTextControl(self._reminder_text), wrap_lines=True, dont_extend_height=True),
+                        filter=visible_reminder,
+                    ),
+                    ConditionalContainer(
+                        Window(FormattedTextControl(self._help_text), wrap_lines=True, dont_extend_height=True),
+                        filter=Condition(lambda: self._quick_help),
+                    ),
                     ConditionalContainer(Window(TranscriptControl(self._inline_choices), wrap_lines=True, dont_extend_height=True),
                                          filter=Condition(self._inline_selection)),
                     ConditionalContainer(composer, filter=Condition(lambda: not self._inline_selection())),
@@ -1806,7 +2148,17 @@ class TerminalInterface:
         _configure_key_timeouts(self.app)
         self._ui = _UiDispatcher(lambda: self.app.loop)
 
+    @property
+    def output(self) -> TranscriptWindow:
+        if self._waiting is not None or (self._selection is not None and not self._selection.inline):
+            return self._temporary_window
+        return self._transcript_window
+
     def _new_draft(self) -> None:
+        self.hints.clear()
+        self._complete_on_arrival = None
+        self._quick_help = False
+        self._issue_pending = None
         if self._recording_stop is not None:
             self._recording_stop.set()
         self._draft_identity = object()
@@ -1815,24 +2167,268 @@ class TerminalInterface:
     def invalidate_draft(self) -> None:
         self._ui.call(self._new_draft)
 
+    def _placeholder(self):
+        if self.hints.prompt:
+            return _clip_terminal_width("Tab · " + self.hints.prompt, self.app.output.get_size().columns - 8)
+        return tr("ask or /command · ? help", "提问或输入 /命令 · ? 帮助")
+
+    def _reminder_text(self):
+        if self.hints.expanded:
+            actions = tr("Alt+i quote · Alt+k already known · Alt+d dismiss", "Alt+i 引用 · Alt+k 已知 · Alt+d 关闭")
+            return FormattedText([("class:composer", "  " + self.hints.reminder + "\n"), ("class:prompt-label", "  " + actions)])
+        title = tr("  Alt+r · Possible omission · ", "  Alt+r · 可能遗漏 · ")
+        return FormattedText([("class:prompt-label", _clip_terminal_width(
+            title + self.hints.reminder, self.app.output.get_size().columns - 1,
+        ))])
+
+    def start_editor(self, session, *, opening):
+        self.hints.start(session.workspace)
+        if self._options["spelling"]:
+            self.refresh_editor_options()
+        if opening:
+            self.suggest(session, opening=True)
+
+    def refresh_editor_options(self):
+        options = editor_options()
+        try:
+            words = dictionary() if options["spelling"] else None
+        except (ImportError, ValueError, OSError):
+            words = None
+
+        def apply():
+            self._options = options
+            self._spelling.words = words
+            self.hints.clear()
+            self.app.invalidate()
+
+        self._ui.submit(apply)
+
+    def suggest(self, session, *, opening=False):
+        """Only prepare a request for a completed, idle turn with an empty draft."""
+        revision = session.revision
+        identity = session.interaction_identity
+
+        def idle():
+            return (
+                self._can_restore_prompt() and not self.composer.text and self._command_draft is None
+                and not session.steering_active and session.interaction_identity is identity
+                and revision == session.revision and not (self._prompt_queue and self._prompt_queue.size)
+            )
+
+        def begin():
+            if not idle():
+                return
+            self.hints.clear()
+            ticket = self.hints.ticket
+            job = self.hints.request(session, self._options, get_language(), opening=opening)
+            if not job:
+                return
+
+            def display(result):
+                if self.hints.ticket is ticket and idle():
+                    self.hints.opening = opening
+                    self.hints.prompt, self.hints.reminder = result.prompt, result.reminder
+                    self.app.invalidate()
+
+            def generate():
+                result = job()
+                self._ui.submit(lambda: display(result))
+
+            Thread(target=generate, name="penhin-suggestion", daemon=True).start()
+
+        self._ui.submit(begin)
+
+    def _help_text(self):
+        size = self.app.output.get_size()
+        hints = tr(
+            "Esc close · ? literal · Alt+/ keep draft · / commands · Tab complete · "
+            "PgUp/PgDn half page · Ctrl+PgUp/PgDn first/latest · "
+            "Enter send · Alt+Enter queue · ↑ edit latest · /queue cancel one · "
+            "/status session · /btw side question · Ctrl+X Ctrl+S urgent · "
+            "! local · $ evidence · :emoji · #issue · /settings editor hints",
+            "Esc 关闭 · 再按 ? 输入问号 · Alt+/ 暂存草稿 · / 命令 · Tab 补全 · "
+            "PgUp/PgDn 翻半屏 · Ctrl+PgUp/PgDn 开头或最新 · "
+            "Enter 发送 · Alt+Enter 排队 · ↑ 改回最近一条 · /queue 取消单条 · "
+            "/status 查看状态 · /btw 旁问 · Ctrl+X Ctrl+S 优先纠偏 · "
+            "! 本地 · $ 证据 · :表情 · #议题 · /settings editor 提示",
+        )
+        # Reserve the composer, both status rows and one transcript row.
+        lines = []
+        for hint in hints.split(" · "):
+            if _terminal_width(hint) + 2 > size.columns:
+                continue
+            if lines and _terminal_width(lines[-1] + " · " + hint) <= size.columns:
+                lines[-1] += " · " + hint
+            elif len(lines) < max(1, size.rows - 6):
+                lines.append("  " + hint)
+            else:
+                break
+        return FormattedText([("class:prompt-label", "\n".join(lines))])
+
+    def _restore_command_draft(self):
+        if self._command_draft is not None:
+            draft, self._command_draft = self._command_draft, None
+            self._new_draft()
+            self.composer.buffer.reset(document=draft)
+
+    def _offer_shell(self, prefix, command, *, keep_draft=False):
+        """Local commands are explicit terminal actions, never queued or replayed."""
+        session = status_context
+
+        def blocked():
+            if (session is None or session.busy or session.steering_active or session.unfinished
+                    or self._prompt_queue and self._prompt_queue.size or session.project and session.project.active_count):
+                return tr("Wait for all tasks to finish before using the shell.", "请等所有任务完成后再使用 Shell。")
+            try:
+                restricted = session.memory_state and session.memory_state.settings.private_inputs
+            except (ValueError, OSError):
+                return tr("Cannot verify workspace access.", "暂时无法核实工作区权限。")
+            if session.planning.active or session.member or restricted:
+                return tr("Shell unavailable in planning or restricted sessions.", "规划中或受限会话不能运行 Shell。")
+            return local_shell.shell_preflight(session.workspace, command)
+
+        def confirm(choice):
+            if choice != "run":
+                return
+            if reason := blocked():
+                print_error(reason)
+                return
+            if self._command_draft is not None:
+                self._restore_command_draft()
+            elif not keep_draft:
+                draft = self._recalled.draft if self._recalled else None
+                self._recalled = self._before_merge = None
+                self.composer.buffer.reset(document=draft)
+            self._new_draft()
+            self._shell_cancel = CancellationToken()
+            self._waiting = tr("Running local command…", "正在运行本地命令…")
+            self.app.layout.focus(self.output)
+            self.app.create_background_task(self._run_shell(session, command, prefix == "$"))
+
+        if reason := blocked():
+            print_error(reason)
+            return
+        if not command:
+            action = tr("Trust this workspace and open shell · exit to return", "信任此工作区并打开 Shell · exit 返回")
+        elif prefix == "$":
+            action = tr("Run and insert result in draft", "运行并把结果放入草稿")
+        else:
+            action = tr("Run locally outside the conversation", "仅在本地运行，不写入对话")
+        self._begin_selection(
+            tr("Local shell · no sandbox", "本机 Shell · 无沙箱隔离"),
+            (("cancel", tr("Cancel", "取消")), ("run", action)),
+            group_by_prefix=False, on_select=confirm,
+            details=str(session.workspace.root) + "\n" + (redact_text(command) or "$"),
+        )
+
+    async def _run_shell(self, session, command, include):
+        cancellation = self._shell_cancel
+        draft = self.composer.document
+        try:
+            if not command:
+                await run_in_terminal(lambda: session.control(
+                    lambda: local_shell.interactive_shell(session.workspace)
+                ), in_executor=True)
+                return
+            result = await asyncio.to_thread(session.control, lambda: local_shell.run_local_command(
+                session.workspace, command, cancellation,
+            ))
+        except asyncio.CancelledError:
+            cancellation.cancel()
+            return
+        except (OSError, RuntimeError, ValueError) as error:
+            print_error(redact_text(str(error)))
+            return
+        finally:
+            self._shell_cancel = self._waiting = None
+            self.composer.buffer.reset(document=draft)
+            self.app.layout.focus(self.composer)
+            self.app.invalidate()
+        if include and result.evidence:
+            buffer = self.composer.buffer
+            buffer.cursor_position = len(buffer.text)
+            buffer.insert_text(("\n\n" if buffer.text else "") + result.evidence)
+        else:
+            self._begin_selection(
+                tr("Local shell · outside conversation", "本机 Shell · 未写入对话"),
+                (("return", tr("Return to draft", "返回草稿")),),
+                group_by_prefix=False, on_select=lambda _: None, details=result.display,
+            )
+
+    def _resolve_issue(self, item: IssueCompletion) -> None:
+        # Accept the URL immediately. Never paste a late answer into a new
+        # draft, a moved cursor, a password prompt or a different session.
+        document = self.composer.document
+        ticket = self._issue_pending = object()
+
+        def apply(text):
+            if self._issue_pending is not ticket:
+                return
+            self._issue_pending = None
+            if text != item.text and self.composer.document == document and self._can_restore_prompt():
+                before = document.text_before_cursor[:-len(item.text)] + text
+                self.composer.buffer.document = Document(before + document.text_after_cursor, len(before))
+            self.app.invalidate()
+
+        def fetch():
+            result = item.fetch()
+            self._ui.submit(lambda: apply(result))
+
+        Thread(target=fetch, name="penhin-issue", daemon=True).start()
+
+    def _close_local_menu(self):
+        if self._selection is not None and self._selection.on_select is not None:
+            self._finish_selection(None)
+
+    def choose_pending(self):
+        queue = self._prompt_queue
+        rows = queue.snapshot() if queue is not None else []
+        if not rows:
+            print_info(tr("No pending messages.", "没有待发送的消息。"))
+            return
+
+        def remove(key):
+            item = queue.remove(int(key))
+            if item is None:
+                print_info(tr("Already delivered or recalled.", "该消息已送达或已取回。"))
+            else:
+                print_info(tr("Cancelled pending message #{key}.", "已取消待发送消息 #{key}。", key=key))
+
+        def label(key, item):
+            kind = tr("Queued", "排队") if item.follow_up else tr("Steer", "纠偏")
+            return f"#{key}  {kind}  " + " ".join(redact_text(item.text).split())
+
+        options = tuple((str(key), label(key, item)) for key, item in rows)
+        self._begin_selection(
+            tr("Cancel a pending message · Esc to keep all", "选择要取消的消息 · Esc 保留全部"),
+            options, group_by_prefix=False, on_select=remove,
+        )
+
     def _can_restore_prompt(self) -> bool:
         return (
             not self._closed and self._selection is None and self._input_request is None
             and not self._quiet_input and self._waiting is None and self._recording_stop is None
         )
 
-    def restore_prompt(self, text: str) -> bool:
+    def restore_prompt(self, text: str | list[PendingPrompt], *, prepend=False) -> bool:
         """Return an unsent query without overwriting newer input or a dialog."""
         if self._closed:
             return False
 
         def restore():
+            self._close_local_menu()
             if not self._can_restore_prompt():
                 return False
-            current = self.composer.text
+            self._restore_command_draft()
+            prompts = [PendingPrompt(text)] if isinstance(text, str) else text
+            current = self._recalled or _RecalledDraft([], self.composer.document if self.composer.text else None)
+            # Pausing can return the foreground query first, then the rest
+            # of its queue. Both belong ahead of the original unsent draft.
+            merged = prompts + current.prompts if prepend else current.prompts + prompts
+            self._recalled = _RecalledDraft(merged, current.draft)
+            self._before_merge = None
             self._new_draft()
-            self.composer.text = text + ("\n\n" + current if current else "")
-            self.composer.buffer.cursor_position = len(self.composer.text)
+            self.composer.buffer.reset(document=Document(self._recalled.text))
             self.app.invalidate()
             return True
 
@@ -1844,7 +2440,7 @@ class TerminalInterface:
     def _check_draft(self, target: _DraftTarget) -> None:
         if (
             self._closed or self._input_request is not None or self._selection is not None
-            or self._waiting is not None or self._quiet_input
+            or self._waiting is not None or self._quiet_input or self._command_draft is not None
         ):
             raise CapabilityUnavailable("An ordinary editable draft is not available")
         if target.identity is not self._draft_identity or (
@@ -1871,6 +2467,7 @@ class TerminalInterface:
         if secret:
             processors.append(PasswordProcessor())
         if placeholder:
+            processors.append(self._spelling)
             processors.append(self._placeholder_processor)
         else:
             self._startup_hint_visible = False
@@ -1884,6 +2481,9 @@ class TerminalInterface:
             self._cancel_requests()
 
     def close(self) -> None:
+        if self._shell_cancel is not None:
+            self._shell_cancel.cancel()
+        self._prompt_queue = None
         self._closed = True
         self._waiting_interrupted.set()
         self._new_draft()
@@ -1907,6 +2507,25 @@ class TerminalInterface:
     def start_stream(self, name: str) -> CardStream:
         return self.transcript.start_stream(name)
 
+    def show_aside(self, question: str, snapshot) -> None:
+        """Update one independent card without moving focus or joining the active turn."""
+        title = tr("Aside · r{revision}", "旁问 · r{revision}", revision=snapshot.revision)
+        if snapshot.truncated:
+            title += tr(" · recent messages only", " · 已截取最近记录")
+        card = self.add_message("aside", title, redact_text(question))
+        stream = CardStream(self.transcript, card)
+
+        def answer():
+            try:
+                result = snapshot.answer()
+            except Exception as error:
+                result = tr("Side question failed: {error}", "旁问失败：{error}", error=error)
+            self._ui.submit(lambda: stream.write("\n" + redact_text(result)))
+
+        # Application.run drains asyncio's executor before the foreground task
+        # can be cancelled. An independent connection must never hold up exit.
+        Thread(target=answer, name="penhin-aside", daemon=True).start()
+
     def add_tool_call(self, name: str, tool_input: object) -> MessageCard:
         return self.transcript.add_tool_call(name, tool_input)
 
@@ -1927,22 +2546,44 @@ class TerminalInterface:
         if not self._transcript_changed.is_set():
             return
         self._transcript_changed.clear()
-        if (self._selection is not None and not self._selection.inline) or self._waiting is not None:
+        if self.output is not self._transcript_window:
             return
         info = self.output.render_info
         # An incoming token can race with a scroll event before the next draw.
         # Keep the reader's place until they return to the bottom or submit input.
         if (info is not None and not self._inline_selection() and self.cards
-                and self.cards[-1].kind in {"agent", "tool", "thread", "progress", "report"}
+                and self.cards[-1].kind in {"agent", "tool", "thread", "progress", "report", "aside"}
                 and (not info.bottom_visible or self.output.vertical_scroll < info.vertical_scroll)):
             return
+        self._jump_to_latest()
+
+    def _jump_to_latest(self) -> None:
         self._follow_latest = True
         self.output.vertical_scroll = LATEST_SCROLL
+        self.output.vertical_scroll_2 = 0
+
+    def _reading_hint(self) -> FormattedText:
+        info = self.output.render_info
+        if info is None or self._waiting is not None or self._selection is not None or self._quiet_input:
+            return FormattedText()
+        count = self.transcript.unread_replies(at_bottom=info.bottom_visible)
+        if info.bottom_visible:
+            return FormattedText()
+        label = tr("Latest", "回到最新")
+        if count:
+            label = tr("1 new reply" if count == 1 else f"{count} new replies", f"{count} 条新回复")
+        variants = (f" ↓ {label} · Ctrl+PgDn ", f" ↓ {label} ", f" ↓ {count} " if count else " ↓ ")
+        text = next((s for s in variants if _terminal_width(s) <= info.window_width - 1), "↓")
+        return FormattedText([("class:prompt-label", text, self._click_latest)])
+
+    def _click_latest(self, event: MouseEvent):
+        if event.button == MouseButton.LEFT and event.event_type == MouseEventType.MOUSE_UP:
+            self._jump_to_latest()
+            return None
+        return NotImplemented
 
     def _latest_output_cursor(self, last_line: int) -> Point:
         """Anchor the transcript viewport to its final rendered line."""
-        if self._selection is not None and not self._selection.inline:
-            return Point(x=0, y=self._output_cursor_line)
         # A resize or composer redraw can shorten the viewport without a new message.
         # Preserve bottom anchoring across those frames unless the reader scrolled up.
         info = self.output.render_info
@@ -2032,8 +2673,6 @@ class TerminalInterface:
             self.transcript.changed(follow=False)
 
     def _panel_key(self):
-        if self._waiting is not None or (self._selection is not None and not self._selection.inline):
-            return None, None
         tick = int(monotonic() * 10) if self.transcript._timed else None
         version = (self.transcript._version, get_language(), self._inline_selection(), tick)
         return version, self.transcript._stream
@@ -2049,10 +2688,10 @@ class TerminalInterface:
 
     def _main_panel(self, width: int = 60, *, skip=None) -> FormattedText:
         selected_cursor_line: int | None = None
-        self._activity_rows.clear()
         if self._waiting is not None:
             rows = FormattedText([("class:heading", self._waiting + "\n")])
         elif self._selection is None or self._selection.inline:
+            self._activity_rows.clear()
             try:
                 rows = self.transcript.formatted(
                     width, activity_handler=None if self._inline_selection() else self._activity_handler,
@@ -2065,6 +2704,11 @@ class TerminalInterface:
             options = self._selection.matching_options(self.composer.text)
             title = terminal_text(self._selection.title, multiline=False)
             rows = FormattedText([("class:heading", _clip_terminal_width(title, width) + "\n\n")])
+            if self._selection.details:
+                for line in terminal_text(self._selection.details).splitlines():
+                    for part in _wrap_terminal_width(line, width):
+                        rows.append(("class:composer", part + "\n"))
+                rows.append(("", "\n"))
             if not options:
                 rows.append(("class:prompt-label", _clip_terminal_width(tr("No matching choices", "没有匹配选项"), width) + "\n"))
             last_provider = ""
@@ -2090,8 +2734,8 @@ class TerminalInterface:
         if not self._inline_selection() or self._selection is None:
             return FormattedText()
         return FormattedText([("class:prompt" if i == self._selection.selected else "class:composer",
-                 _clip_terminal_width(f"{'❯' if i == self._selection.selected else ' '} {i + 1}. {terminal_text(label, multiline=False)}", width) + "\n")
-                for i, (_value, label) in enumerate(self._selection.options)])
+                 _clip_terminal_width(f"{'❯' if i == self._selection.selected else ' '} {i + 1}. {_choice_label(key, label)}", width) + "\n")
+                for i, (key, label) in enumerate(self._selection.options)])
 
     def _bottom_toolbar(self) -> FormattedText:
         """Keep status and keyboard hints in English across interface languages."""
@@ -2113,16 +2757,46 @@ class TerminalInterface:
                 return _composer_status(width, hints=("Cancel (Esc)",))
             if self._input_request is not None:
                 return _composer_status(width, hints=("Confirm (Enter)  Back (Esc)", "Back (Esc)"))
-            if self.composer.buffer.complete_state is not None:
+            if self._command_draft is not None:
+                return _toolbar_hint(width, "Command (Enter)   Return to draft (Esc)", "Back (Esc)")
+            if self._issue_pending is not None:
+                return _toolbar_hint(width, "Fetching issue…   Send link (Enter)", "Fetching issue…")
+            if self.composer.buffer.complete_state is not None and self.composer.buffer.complete_state.completions:
                 return _composer_status(width, hints=("Move (↑/↓)  Complete (Tab)  Cancel (Esc)", "Complete (Tab)"))
+            if self._recalled:
+                count = sum(bool(p.text.strip()) for p in self._recalled.prompts)
+                keep = "  Keep draft" if self._recalled.draft else ""
+                return _toolbar_hint(width, f"Resend {count} (Enter){keep}", f"Resend {count}")
+            if "\n" in self.composer.text:
+                action = "Run as one command" if self.composer.text.startswith("/") else "Send as one message"
+                return _toolbar_hint(width, f"{action} (Enter)", action)
             if getattr(status_context, "steering_active", False):
                 return _composer_status(width, hints=(
+                    "Steer (Enter)  Urgent (Ctrl+X Ctrl+S)  Queue (Alt+Enter)  Stop (Esc)",
                     "Steer (Enter)  Queue (Alt+Enter)  Stop (Esc)",
                     "Enter / Alt+Enter / Esc", "Stop (Esc)",
                 ))
             return _composer_status(width, shortcuts=self._can_restore_prompt())
         except Exception:
             return _toolbar_hint(width, "Runtime status unavailable")
+
+    def _begin_selection(self, message, options, *, selected=0, group_by_prefix=True, inline_kind=None, on_select=None, details=""):
+        # An incoming approval takes priority over a transient local menu.
+        self._close_local_menu()
+        draft = self.composer.buffer.document
+        self._new_draft()
+        self.composer.buffer.reset()
+        self._selection = SelectionSurface(
+            message, options, Queue(maxsize=1), self.output.vertical_scroll,
+            selected=selected, group_by_prefix=group_by_prefix, inline=inline_kind is not None,
+            draft=draft, on_select=on_select, details=details,
+        )
+        if inline_kind is not None:
+            self._selection.card = self.add_message(inline_kind, "Penhin", message)
+            self.app.layout.focus(self.output)
+        self._configure_composer(lambda: tr("Filter: ", "筛选: "), placeholder=False)
+        self.app.invalidate()
+        return self._selection
 
     def request_select(
         self,
@@ -2132,32 +2806,19 @@ class TerminalInterface:
         initial_value: str | None = None,
         group_by_prefix: bool = True,
         inline_kind: str | None = None,
-    ) -> str:
+    ) -> Reply:
         """Present a temporary selection page and restore the transcript on exit."""
         if not options:
             raise ValueError("selection requires at least one option")
-        reply: Queue[str | None | PromptBack] = Queue(maxsize=1)
         selected = next((index for index, (value, _label) in enumerate(options) if value == initial_value), 0)
-        def begin():
-            draft = self.composer.buffer.document
-            self._new_draft()
-            self.composer.buffer.reset()
-            self._selection = SelectionSurface(
-                message, options, reply, self.output.vertical_scroll,
-                selected=selected, group_by_prefix=group_by_prefix, inline=inline_kind is not None,
-                draft=draft,
-            )
-            if inline_kind is not None:
-                self._selection.card = self.add_message(inline_kind, "Penhin", message)
-                self.app.layout.focus(self.output)
-            self._configure_composer(lambda: tr("Filter: ", "筛选: "), placeholder=False)
-            self.app.invalidate()
 
         try:
-            self._ui.call(begin)
+            selection = self._ui.call(lambda: self._begin_selection(
+                message, options, selected=selected, group_by_prefix=group_by_prefix, inline_kind=inline_kind,
+            ))
         except CapabilityUnavailable:
             raise KeyboardInterrupt from None
-        value = reply.get()
+        value = selection.reply.get()
         if isinstance(value, PromptBack):
             raise value
         if value is None:
@@ -2167,6 +2828,7 @@ class TerminalInterface:
     def show_waiting(self, message: str) -> None:
         """Keep browser-auth progress out of the transcript."""
         def begin():
+            self._close_local_menu()
             self._new_draft()
             self._waiting_cancelled = False
             self._waiting_interrupted.clear()
@@ -2202,10 +2864,11 @@ class TerminalInterface:
     def temporary_surface_cancelled(self) -> bool:
         return self._waiting_cancelled
 
-    def _begin_input(self, request, message: str, secret: bool) -> None:
+    def _begin_input(self, request, message: str, secret: bool, *, draft: Document | None = None) -> None:
+        self._close_local_menu()
         if self._input_request is not None:
             raise RuntimeError("Another input request is already active")
-        self._input_draft = self.composer.buffer.document
+        self._input_draft = draft if draft is not None else self.composer.document
         self._new_draft()
         self._input_request = request
         self._quiet_input = not message
@@ -2378,31 +3041,68 @@ def prompt_confirm(message: str, default: bool = False) -> bool:
     return answer in ({"", "y", "yes", "是", "确认"} if default else {"y", "yes", "是", "确认"})
 
 
-def _prompt_planning_input() -> str:
+def _prompt_planning_input(*, strip: bool = True) -> str:
     session = get_prompt_session()
     toolbar, reserve = session.bottom_toolbar, session.reserve_space_for_menu
     try:
-        return session.prompt("❯ ", is_password=False, bottom_toolbar="", reserve_space_for_menu=0).strip()
+        value = session.prompt("❯ ", is_password=False, bottom_toolbar="", reserve_space_for_menu=0)
+        return value.strip() if strip else value
     finally:
         session.bottom_toolbar, session.reserve_space_for_menu = toolbar, reserve
 
 
+def _prompt_review_input(feedback_type) -> Reply:
+    """In the line prompt, even a pasted menu number is literal feedback."""
+    session = get_prompt_session()
+    original = session.key_bindings
+    bindings = KeyBindings()
+    pasted = False
+
+    @bindings.add(Keys.BracketedPaste)
+    def paste_feedback(event) -> None:
+        nonlocal pasted
+        pasted = True
+        event.current_buffer.insert_text(_paste_text(event.data))
+
+    session.key_bindings = merge_key_bindings([original, bindings]) if original else bindings
+    # A recalled reason such as a pasted "1" must never become a menu key.
+    history = session.default_buffer.history
+    session.default_buffer.history = DummyHistory()
+    try:
+        value = _prompt_planning_input(strip=False)
+        if (pasted or value != value.strip()) and value.strip():
+            return feedback_type(value.strip())
+        return value.strip()
+    finally:
+        session.default_buffer.history = history
+        session.key_bindings = original
+
 
 def prompt_plan_choice(
     message: str, options: tuple[tuple[str, str], ...], *, initial_value: str | None = None,
-) -> str:
+) -> str | PlanFeedback:
     """Keep planning prose in the transcript and show a quiet numbered menu."""
     if active_terminal is not None:
         return active_terminal.request_select(
             message, options, group_by_prefix=False, inline_kind="planning", initial_value=initial_value,
         )
-    console.print(Markdown(message))
-    for index, (_value, label) in enumerate(options, 1):
-        console.print(Text(f"  {index}. {label}"))
+    return prompt_numbered_choice(Markdown(message), options)
+
+
+def prompt_numbered_choice(message: str | Markdown, options: tuple[tuple[str, str], ...]) -> Reply:
+    console.print(Text(message) if isinstance(message, str) else message)
+    for index, (key, label) in enumerate(options, 1):
+        console.print(Text(f"  {index}. {_choice_label(key, label)}"))
+    feedback_type = _feedback_type(options)
+    numbered = {str(index): key for index, (key, _) in enumerate(options, 1)}
     while True:
-        answer = _prompt_planning_input()
-        if answer.isdigit() and 1 <= int(answer) <= len(options):
-            return options[int(answer) - 1][0]
+        answer = _prompt_review_input(feedback_type) if feedback_type else _prompt_planning_input()
+        if not isinstance(answer, str):
+            return answer
+        if answer in numbered:
+            return numbered[answer]
+        if answer and feedback_type:
+            return feedback_type(answer)
 
 
 def prompt_select(
@@ -2570,12 +3270,11 @@ def print_device_code(verification_uri: str, user_code: str) -> None:
     console.print()
 
 
-def restore_prompt(text: str) -> bool:
+def restore_prompt(text: str | list[PendingPrompt]) -> bool:
     return active_terminal.restore_prompt(text) if active_terminal is not None else False
 
 
 def print_info(message: str, *, kind: str = "system") -> None:
-    from penhin.auth.secrets import redact_text
     text = redact_text(message)
     if not text.strip():
         return
@@ -2607,7 +3306,6 @@ def print_info_lines(lines: list[str]) -> None:
 
 def print_list(rows: list[str]) -> None:
     """Keep each list entry on one line, fitting the current display width."""
-    from penhin.auth.secrets import redact_text
     text = "\n".join(terminal_text(redact_text(row), multiline=False) for row in rows)
     if not text:
         return
@@ -2617,7 +3315,6 @@ def print_list(rows: list[str]) -> None:
 
 
 def print_error(message: str) -> None:
-    from penhin.auth.secrets import redact_text
     text = redact_text(message)
     if _add_terminal("error", tr("Error", "错误"), text):
         return
@@ -2625,7 +3322,6 @@ def print_error(message: str) -> None:
 
 
 def print_warning(message: str) -> None:
-    from penhin.auth.secrets import redact_text
     text = redact_text(message)
     if _add_terminal("warning", tr("Warning", "警告"), text):
         return
