@@ -15,7 +15,7 @@ from dotenv import dotenv_values, load_dotenv
 from penhin import AuthService, AuthenticationRequired, CircuitBreaker, ModelClient, TextGenerationError
 from penhin.auth import CredentialStoreUnavailable, provider_auth_ids, provider_key_name
 from penhin.auth.oauth import OAuthError
-from penhin.models import LLMRequest, LLMResponse, LLMUsage, ModelProfile, model_profile
+from penhin.models import LLMUsage, ModelProfile, model_profile
 
 from penhin_code.auth import auth_service
 from penhin_code.config import (
@@ -55,35 +55,29 @@ def review_thinking_level(model: ModelClient) -> str | None:
         return model.thinking_level
     if hasattr(profile, "minimum_thinking_level"):
         return profile.minimum_thinking_level or model.thinking_level
-    # Penhin 0.1.2 lists effort levels in ascending order after any special mode.
-    return next((level for level in profile.thinking_levels if level != "between_tools"), model.thinking_level)
+    from ._legacy_model import minimum_level
+
+    return minimum_level(profile, model.thinking_level)
 
 
-def legacy_review_text(
+def metered_text(
     model: ModelClient, *, system: str, prompt: str, max_tokens: int, thinking_level: str | None,
-) -> tuple[str | None, LLMUsage | None]:
-    """Only for Penhin 0.1.2, which cannot return usage from generate_text."""
-    class Meter:
-        retry_errors = ()
-        usage: LLMUsage | None = None
+    on_usage: Callable[[LLMUsage], None],
+) -> str:
+    """Run one independent request and account for responses rejected by text validation."""
+    request = dict(system=system, prompt=prompt, max_tokens=max_tokens, thinking_level=thinking_level)
+    if not hasattr(model, "generate_text_result"):
+        from ._legacy_model import metered_text as legacy_text
 
-        def create_message(self, request: LLMRequest) -> LLMResponse:
-            response = provider.create_message(request)
-            self.usage = response.usage
-            return response
-
-    with model._borrow_provider() as provider:
-        meter = Meter()
-        client = ModelClient(
-            meter, model.model, provider_id=model.provider_id, thinking_level=thinking_level,
-            retry_delays=(), request_options=model.request_options,
-        )
-        try:
-            text = client.generate_text(system=system, prompt=prompt, max_tokens=max_tokens)
-        except ValueError:
-            # The transport can return usage even when text validation fails.
-            text = None
-        return text, meter.usage
+        return legacy_text(model, **request, on_usage=on_usage)
+    try:
+        result = model.generate_text_result(**request, retry_delays=(), circuit_breaker=None)
+    except TextGenerationError as error:
+        if error.usage is not None:
+            on_usage(error.usage)
+        raise
+    on_usage(result.usage)
+    return result.text
 
 
 def parse_model_reference(
@@ -414,16 +408,12 @@ def independent_text_request(
             provider, name, auth=credentials if credentials is not None else auth_service(),
             provider_options=options, thinking_level=level, retry_delays=(),
         ) as client:
-            if on_usage is None or not hasattr(client, "generate_text_result"):
+            if on_usage is None:
                 return client.generate_text(system=system, prompt=prompt, max_tokens=output)
-            try:
-                result = client.generate_text_result(system=system, prompt=prompt, max_tokens=output)
-            except TextGenerationError as error:
-                if error.usage is not None:
-                    on_usage(error.usage)
-                raise
-            on_usage(result.usage)
-            return result.text
+            return metered_text(
+                client, system=system, prompt=prompt, max_tokens=output,
+                thinking_level=level, on_usage=on_usage,
+            )
 
     return generate
 

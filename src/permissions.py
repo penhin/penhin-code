@@ -9,10 +9,10 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from penhin import AuthenticationRequired, Permission, TextGenerationError, Tool, safe_value
+from penhin import AuthenticationRequired, Permission, Tool, safe_value
 from penhin_code.config import get_permission_mode
 from penhin_code.interaction import Choice
-from penhin_code.models import legacy_review_text, review_thinking_level
+from penhin_code.models import metered_text, review_thinking_level
 from penhin_code.tools.files import FILE_CHANGES, edit_approval_preview
 from penhin_code.tools.shell import SHELL_NAME, approval_parts, command_preflight
 from penhin_code.tools.workspace import run_git, workspace_root
@@ -102,16 +102,15 @@ def review_action(runtime, task: str, action: dict, *, on_review=None) -> str:
     request = dict(system=REVIEW_ACTION_SYSTEM, prompt=prompt, max_tokens=1024, thinking_level=level)
     started = time.monotonic()
     usage = None
+
+    def record_usage(value):
+        nonlocal usage
+        usage = value
+
     try:
-        if hasattr(runtime, "generate_text_result"):
-            result = runtime.generate_text_result(**request, retry_delays=(), circuit_breaker=None)
-            reply, usage = result.text, result.usage
-        else:
-            reply, usage = legacy_review_text(runtime, **request)
+        reply = metered_text(runtime, **request, on_usage=record_usage)
     except AuthenticationRequired:
         return "unavailable"
-    except TextGenerationError as error:
-        reply, usage = None, error.usage
     except Exception:
         reply = None
 
