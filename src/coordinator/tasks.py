@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, TYPE_CHECKING
 from uuid import UUID
 
 from filelock import FileLock
@@ -16,6 +16,10 @@ from penhin_code.atomic_io import atomic_write_text
 from penhin_code.tools.shell import bash_command_operations
 from penhin_code.tools.workspace import target_path
 from pydantic import BaseModel, Field, field_validator
+
+if TYPE_CHECKING:
+    from penhin_code.agent.report import CodingReport
+
 
 # Bound the size of a model-generated batch and the context each member receives.
 MAX_PLAN_TASKS = 12
@@ -247,6 +251,7 @@ class TeamMember:
     title: str
     status: Callable[[str], str]
     has_followup: Callable[[], bool]
+    requires_submission: bool
     allowed_edits: tuple[str, ...] = ()
     file_delivery: bool = False
     read_only: bool = False
@@ -286,6 +291,21 @@ class TeamMember:
             ],
         }
 
+    def needs_submission(self, report: CodingReport, *, read: bool) -> bool:
+        """Request a missing handoff only when the worker has evidence for its dependents."""
+        if not self.requires_submission or self.has_followup() or report.submission:
+            return False
+        if report.user_declined() or report.has_failed_edit():
+            return False
+        if self.required_check:
+            if not report.required_check_passed(self.required_check):
+                return False
+        elif not read and not report.evidence_counts()["edited_files"]:
+            return False
+        plan = TaskPlan.load(self.directory, self.plan_id)
+        task = plan.tasks[self.title]
+        return not task.blocker and not report.outstanding_edits(task.outstanding)
+
     def tools(self, submit: Callable[[str], None]):
         @tool
         def list_tasks():
@@ -323,7 +343,7 @@ class TeamMember:
             return {"status": "blocked"}
 
         common = (list_tasks, send_message, report_blocker)
-        if not TaskPlan.load(self.directory, self.plan_id).needs_report(self.title):
+        if not self.requires_submission:
             return common
 
         @tool

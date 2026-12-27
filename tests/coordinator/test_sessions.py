@@ -13,6 +13,19 @@ from penhin_code.cli.commands import CommandRouter
 from tests.helpers import Provider, call, text
 
 
+def test_restored_report_cannot_answer_questions_from_an_expired_batch(open_project):
+    project = open_project().project
+
+    def actions():
+        return {tool.name for tool in project.turn_tools(worker_report=True)}
+
+    with project.worker_reports([]):
+        assert "answer_worker" in actions()
+        assert actions().isdisjoint({"stop_session", "remember_project", "resume_session"})
+    assert "answer_worker" not in actions()
+    assert "list_sessions" in actions()
+
+
 def test_mode_switch_returns_to_each_conversation_and_remembers_workspace(open_project, tmp_path):
     router = CommandRouter()
     session = open_project()

@@ -472,20 +472,9 @@ class Session:
         if self.planning.active:
             return (files.read, ask_user)
         if self.mode == "coordinator":
-            tools = (*self.project.tools, files.read, ask_user)
-            blocked = set()
-            if not self.project.display:
-                blocked.add("show_session")
-            if self.project.settings.private_inputs:
-                blocked.update({"inspect_session", "delegate_delivery"})
-            if self.project.checking_questions:
-                allowed = {"answer_worker", "read", "list_sessions", "inspect_session", "recall_project"}
-                tools = tuple(item for item in tools if item.name in allowed)
-            elif self.core.state.metadata.get("worker_report"):
-                blocked.update({"remember_project", "archive_session", "stop_session", "resume_session"})
-                if not self.project.reporting:
-                    blocked.add("answer_worker")
-            return tuple(item for item in tools if item.name not in blocked)
+            return self.project.turn_tools(
+                files.read, ask_user, worker_report=bool(self.core.state.metadata.get("worker_report")),
+            )
         private = self._project_state.settings.private_inputs if self._project_state else {}
         if self.member and self.member.file_delivery and self.report.failed_required_check():
             return (files.read, ask_user, *(t for t in self._member_tools if t.name != "submit_report"))
@@ -1292,22 +1281,6 @@ class Session:
     def revise_rejected_input(self) -> None:
         self._write(lambda: self.report.revise_rejected_input())
 
-    def _needs_submission(self):
-        if not self.member or self.member.has_followup() or self.report.submission:
-            return False
-        if not any(t.name == "submit_report" for t in self._member_tools):
-            return False
-        if self.report.user_declined() or self.report.has_failed_edit():
-            return False
-        if self.member.required_check:
-            if not self.report.required_check_passed(self.member.required_check):
-                return False
-        elif not self._read_for_assignment and not self.report.evidence_counts()["edited_files"]:
-            return False
-        plan = TaskPlan.load(self.member.directory, self.member.plan_id)
-        task = plan.tasks[self.member.title]
-        return not task.blocker and not self.report.outstanding_edits(task.outstanding)
-
     def _drive(self, *, query: str | None = None, response: tuple[str, Reply] | None = None):
         state = self.core.state
         metadata = state.metadata
@@ -1387,7 +1360,8 @@ class Session:
             self.agent.tools = self._host_tools()
         try:
             result = self._loop.run(self._run(query, reply))
-            if result.status == "complete" and self._needs_submission():
+            if (result.status == "complete" and self.member
+                    and self.member.needs_submission(self.report, read=self._read_for_assignment)):
                 # Ask once on the same report. This step cannot redo work or grant permissions.
                 tools = self.agent.tools
                 self.agent.tools = tuple(t for t in tools if t.name in {"submit_report", "report_blocker"})

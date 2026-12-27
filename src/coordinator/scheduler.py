@@ -146,6 +146,23 @@ class Coordinator:
                         work.worker.approval = ApprovalFlow()
                         work.worker.permission_mode = permission_mode
 
+    def turn_tools(self, *shared, worker_report: bool):
+        """Recheck the current reporting window and reservations at invocation time."""
+        tools = (*self.tools, *shared)
+        blocked = set()
+        if not self.display:
+            blocked.add("show_session")
+        if self.settings.private_inputs:
+            blocked.update({"inspect_session", "delegate_delivery"})
+        if self.checking_questions:
+            allowed = {"answer_worker", "read", "list_sessions", "inspect_session", "recall_project"}
+            tools = tuple(item for item in tools if item.name in allowed)
+        elif worker_report:
+            blocked.update({"remember_project", "archive_session", "stop_session", "resume_session"})
+            if not self.reporting:
+                blocked.add("answer_worker")
+        return tuple(item for item in tools if item.name not in blocked)
+
     def _tools(self):
         @tool
         def list_sessions(
@@ -704,6 +721,7 @@ class Coordinator:
                 work.member = TeamMember(
                     self.store.directory, plan_id, work.name, lambda ref: self.thread(ref).status,
                     has_followup=lambda: bool(work.followup),
+                    requires_submission=plan.needs_report(work.name),
                     allowed_edits=work.required_edits if plan.file_delivery or task.worktree else (),
                     file_delivery=plan.file_delivery,
                     read_only=task.read_only,
