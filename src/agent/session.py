@@ -218,6 +218,14 @@ class Steering:
         with self._lock:
             return bool(self._urgent)
 
+    def guard(self, check: Callable[[], Permission]) -> Permission:
+        """An urgent correction can arrive or be recalled while a review is running."""
+        if not self.has_urgent():
+            decision = check()
+            if decision.kind == "deny" or not self.has_urgent():
+                return decision
+        return Permission("deny", "Tool did not run. An urgent user correction superseded this call.")
+
     @property
     def pending(self) -> bool:
         with self._lock:
@@ -250,13 +258,23 @@ class _SteerableAgent(Agent):
     # Penhin 0.1.2 has no public pre-turn input hook. Keep both internal calls here
     # until the core can accept user messages under its existing exclusive lease.
     steering: Steering | None = None
-    rejection: tuple[str, str] | None = None
+    _rejection: tuple[str, str] | None = None
+
+    async def resume(self, session, request_id, answer, *, cancellation=None) -> RunResult:
+        if isinstance(answer, ApprovalFeedback):
+            reason = bound_text(redact_text(answer.text), max_bytes=4_000, max_lines=80).text
+            self._rejection = (request_id, reason)
+            answer = False
+        try:
+            return await super().resume(session, request_id, answer, cancellation=cancellation)
+        finally:
+            self._rejection = None
 
     async def _finish_call(self, session: CoreSession, result: ToolResult) -> None:
         # Core accepts only bool for permission replies. Attach the reason to
         # the same durable result until resume supports a reason directly.
-        if self.rejection and result.error == "permission_denied" and result.value is None:
-            pending_id, reason = self.rejection
+        if self._rejection and result.error == "permission_denied" and result.value is None:
+            pending_id, reason = self._rejection
             wait = session.inspect().waiting
             if wait and wait.id == pending_id and wait.kind == "permission":
                 result = result.model_copy(update={"value": {"user_feedback": reason}})
@@ -859,17 +877,16 @@ class Session:
                 return RunResult("waiting")
             return await self._advance(new_turn=False)
         # Core revalidates the call on resume. Keep preflight, skip a second model verdict.
-        if isinstance(reply, ApprovalFeedback):
-            reason = bound_text(redact_text(reply.text), max_bytes=4_000, max_lines=80).text
-            self.agent.rejection = (wait.id, reason)
         if wait.kind == "permission" and answer:
             self._approved_call = wait.call_id
             self._instruction_versions = wait.payload.get("instruction_versions", {})
         try:
-            result = await self.agent.resume(self.core, wait.id, answer, cancellation=self.cancellation)
+            result = await self.agent.resume(
+                self.core, wait.id, reply if isinstance(reply, ApprovalFeedback) else answer,
+                cancellation=self.cancellation,
+            )
         finally:
             self._approved_call = None
-            self.agent.rejection = None
         return self._after_run(result)
 
     @property
@@ -1009,12 +1026,7 @@ class Session:
         updates = self.agent.steering
         if not updates or (self._approved_call is not None and self._approved_call == _context.invocation_id):
             return self._tool_permission(item, arguments, _context)
-        if not updates.has_urgent():
-            decision = self._tool_permission(item, arguments, _context)
-            # A correction may arrive (or be recalled) during auto-review.
-            if decision.kind == "deny" or not updates.has_urgent():
-                return decision
-        return Permission("deny", "Tool did not run. An urgent user correction superseded this call.")
+        return updates.guard(lambda: self._tool_permission(item, arguments, _context))
 
     def _tool_permission(self, item, arguments, _context):
         changes_files = item.name in files.FILE_CHANGES
