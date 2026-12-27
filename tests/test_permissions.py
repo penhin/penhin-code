@@ -95,6 +95,39 @@ def test_grants_do_not_cross_workspaces_or_override_preflight(tmp_path):
     assert _check(flow, "git status && npm test").kind == "allow"
 
 
+def test_declined_check_and_shell_invocation_share_one_refusal_across_restarts(tmp_path):
+    from penhin_code.agent.report import CodingReport
+
+    report = CodingReport(tmp_path, "worker")
+    report.start()
+    check = "printf verified"
+    report.record("declined_calls", permissions.decline_key("run_required_check", {}, required_check=check))
+    reopened = CodingReport(tmp_path, "worker")
+    assert permissions.was_declined(reopened, "bash", {"command": check, "tail_lines": 20})
+    assert not permissions.was_declined(reopened, "run_required_check", {}, required_check="printf different")
+
+
+def test_private_inputs_restrict_tools_until_the_reservation_is_released(tmp_path):
+    from penhin_code.agent.report import CodingReport
+
+    report = CodingReport(tmp_path, "worker")
+    workspace = Workspace(tmp_path)
+
+    def restriction(tool, **arguments):
+        return permissions.workspace_restriction(tool, arguments, workspace=workspace, report=report, member=None)
+
+    workspace.set_inputs({"source": "reader"}, "worker")
+    assert restriction("read", path="output:history")
+    assert restriction("bash", command="pwd")
+    assert restriction("run_required_check")
+    assert restriction("edit", path="public") is None
+    workspace.set_inputs({"source": "reader"}, "reader")
+    assert restriction("read", path="source") is None
+    assert restriction("edit", path="source")
+    workspace.set_inputs({}, "reader")
+    assert restriction("bash", command="pwd") is None
+
+
 class FakeRuntime:
     profile = None
     thinking_level = "high"

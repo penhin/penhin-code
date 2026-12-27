@@ -7,6 +7,7 @@ import json
 import time
 from dataclasses import asdict, dataclass, field
 from enum import Enum
+from typing import TYPE_CHECKING
 
 from penhin import AuthenticationRequired, Permission, TextGenerationError, Tool, safe_value
 from penhin_code.config import get_permission_mode
@@ -15,6 +16,12 @@ from penhin_code.models import legacy_review_text, review_thinking_level
 from penhin_code.tools.files import FILE_CHANGES, edit_approval_preview
 from penhin_code.tools.shell import SHELL_NAME, approval_parts, command_preflight
 from penhin_code.tools.workspace import run_git, workspace_root
+
+
+if TYPE_CHECKING:
+    from penhin_code.agent.report import CodingReport
+    from penhin_code.coordinator.tasks import TeamMember
+    from penhin_code.tools.workspace import Workspace
 
 
 class PermissionMode(str, Enum):
@@ -129,6 +136,50 @@ def remote_fingerprints() -> dict[str, str]:
             if sep and url.endswith(" (push)"):
                 endpoints.setdefault(name, []).append(url)
     return {name: hashlib.sha256("\0".join(urls).encode()).hexdigest() for name, urls in endpoints.items()}
+
+
+def decline_key(name: str, arguments, *, required_check: str | None = None) -> str:
+    # Changing the timeout or output preview does not override a user's refusal.
+    if name == "run_required_check" and required_check is not None:
+        name, arguments = "bash", {"command": required_check}
+    if name == "bash" and isinstance(arguments, dict):
+        arguments = arguments.get("command")
+    if name == "write" and arguments.get("snapshot_id") is None:
+        name, arguments = "edit", {"creates": [{"path": arguments["path"], "content": arguments["content"]}]}
+    if name == "edit":
+        arguments = {key: value for key, value in arguments.items() if value is not None}
+    return hashlib.sha256(json.dumps([name, arguments], sort_keys=True).encode()).hexdigest()
+
+
+def was_declined(report: CodingReport, name: str, arguments: dict, *, required_check: str | None = None) -> bool:
+    if report.declined_call(decline_key(name, arguments, required_check=required_check)):
+        return True
+    if name != "bash" or not report.user_declined():
+        return False
+    # A different read-only prelude must not erase a refusal this turn.
+    parts = approval_parts(arguments.get("command")) or ()
+    return any(report.declined_call(decline_key("bash", part)) for part in parts)
+
+
+def workspace_restriction(
+    name: str, arguments: dict, *, workspace: Workspace, report: CodingReport, member: TeamMember | None,
+) -> str | None:
+    """Check current reservations and assignment limits. Passing still requires normal approval."""
+    edit = name in FILE_CHANGES
+    command = name in {"bash", "run_required_check"}
+    if workspace.hidden_inputs or workspace.reader_inputs:
+        output = name == "read" and str(arguments.get("path", "")).startswith("output:")
+        if command or output or (edit and workspace.reader_inputs):
+            return "Private task inputs are active. Use only assigned files and reports."
+    if not member or not member.allowed_edits:
+        return None
+    if edit and not report.within_assignment(arguments, member.allowed_edits):
+        return "Edit only paths in allowed_edits. The entire change was rejected."
+    if member.file_delivery and (edit or command) and report.failed_required_check():
+        return "The check failed. Call report_blocker and wait for the user's decision."
+    if name == "bash" and arguments.get("command") != member.required_check:
+        return "Only the exact required_check is available here. Use read for inspection."
+    return None
 
 
 def _approval_key(tool: Tool, arguments: dict) -> str:

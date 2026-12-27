@@ -37,7 +37,10 @@ from penhin_code.agent.history import (
 )
 from penhin_code.agent.report import CodingReport
 from penhin_code.coordinator.tasks import TaskPlan
-from penhin_code.permissions import ApprovalAction, ApprovalFlow, normalize_permission_mode, remote_fingerprints
+from penhin_code.permissions import (
+    ApprovalAction, ApprovalFlow, decline_key, normalize_permission_mode, remote_fingerprints, was_declined,
+    workspace_restriction,
+)
 from penhin_code.interaction import ApprovalFeedback, Choice, InputRequest, PlanFeedback, Reply, ToolCall
 from penhin_code.result import Result
 from penhin_code.modules import EnhancementManager
@@ -870,7 +873,7 @@ class Session:
             answer = self.approval.answer(wait.payload, "n" if rejecting else reply, tools)
             if not answer:
                 for part in wait.payload.get("requires_approval", ()):
-                    self.report.record("declined_calls", self._decline_key("bash", part))
+                    self.report.record("declined_calls", decline_key("bash", part))
         elif wait is not None:
             if isinstance(wait.payload, dict) and wait.payload.get("kind") == "ask_user":
                 self.accept_clarification_reply(reply)
@@ -1030,18 +1033,6 @@ class Session:
     def tools(self) -> tuple[Tool, ...]:
         return (*self.agent.tools, *self.agent.plugins.catalog().values())
 
-    def _decline_key(self, name, arguments):
-        # Changing the timeout or output preview does not override a user's refusal.
-        if name == "run_required_check" and self.member:
-            name, arguments = "bash", {"command": self.member.required_check}
-        if name == "bash" and isinstance(arguments, dict):
-            arguments = arguments.get("command")
-        if name == "write" and arguments.get("snapshot_id") is None:
-            name, arguments = "edit", {"creates": [{"path": arguments["path"], "content": arguments["content"]}]}
-        if name == "edit":
-            arguments = {key: value for key, value in arguments.items() if value is not None}
-        return hashlib.sha256(json.dumps([name, arguments], sort_keys=True).encode()).hexdigest()
-
     def _permission(self, item, arguments, _context):
         # The user's approval for this exact call still gets normal preflight.
         updates = self.agent.steering
@@ -1057,39 +1048,28 @@ class Session:
     def _tool_permission(self, item, arguments, _context):
         changes_files = item.name in files.FILE_CHANGES
         workspace_tool = changes_files or item.name in {"bash", "run_required_check", "read"}
-        refused = self.report.declined_call(self._decline_key(item.name, arguments))
-        if item.name == "bash" and not refused and self.report.user_declined():
-            # A different read-only prelude must not erase a refusal this turn.
-            parts = shell.approval_parts(arguments.get("command")) or ()
-            refused = any(self.report.declined_call(self._decline_key("bash", part)) for part in parts)
-        if refused:
+        required_check = self.member.required_check if self.member else None
+        if was_declined(self.report, item.name, arguments, required_check=required_check):
             return Permission("deny", "The user declined this action. Do not retry it in this turn.")
         state = self.memory_state
-        if state and workspace_tool:
-            owners = state.settings.private_inputs
-            self.workspace.set_inputs(owners, self.core.id)
-            if owners and (item.name in {"bash", "run_required_check"} or
-                           item.name == "read" and str(arguments.get("path", "")).startswith("output:") or
-                           changes_files and self.workspace.reader_inputs):
-                return Permission("deny", "Private task inputs are active. Use only assigned files and reports.")
+        if workspace_tool and (state or self.member):
+            if state:
+                self.workspace.set_inputs(state.settings.private_inputs, self.core.id)
+            restriction = workspace_restriction(
+                item.name, arguments, workspace=self.workspace, report=self.report, member=self.member,
+            )
+            if restriction:
+                return Permission("deny", restriction)
         if item in self._member_tools and not self.planning.active:
             return Permission()
-        if self.member and self.member.allowed_edits:
-            if changes_files and not self.report.within_assignment(arguments, self.member.allowed_edits):
-                return Permission("deny", "Edit only paths in allowed_edits. The entire change was rejected.")
-            if (self.member.file_delivery and (changes_files or item.name in {"bash", "run_required_check"})
-                    and self.report.failed_required_check()):
-                return Permission("deny", "The check failed. Call report_blocker and wait for the user's decision.")
-            if item.name == "bash" and arguments.get("command") != self.member.required_check:
-                return Permission("deny", "Only the exact required_check is available here. Use read for inspection.")
         if self.mode == "coordinator":
             if item not in self._host_tools():
                 return Permission("deny", "This action is unavailable in the current Coordinator turn.")
             if item in self.project.tools and not self.planning.active:
                 return Permission()
-        if item.name == "run_required_check" and self.member and self.member.required_check:
+        if item.name == "run_required_check" and required_check:
             # Preserve preflight, exact command approval, auto-review, and command-specific grants.
-            item, arguments = shell.bash, {"command": self.member.required_check}
+            item, arguments = shell.bash, {"command": required_check}
         if changes_files and not self.planning.active:
             paths = self.report.edit_paths(arguments)
             if instructions_changed(paths, self._instruction_versions):
@@ -1264,7 +1244,9 @@ class Session:
                 self._notify("tool_started", call=call)
             else:
                 if result.error == "permission_denied" and result.value is None:
-                    self.report.record("declined_calls", self._decline_key(call.tool_name, call.tool_input))
+                    self.report.record("declined_calls", decline_key(
+                        call.tool_name, call.tool_input, required_check=self.member.required_check if self.member else None,
+                    ))
                 if self.member and call.tool_name == "read" and not result.error:
                     self._read_for_assignment = True
                 if not self._project_state and call.tool_name in files.FILE_CHANGES and result.error is None:
