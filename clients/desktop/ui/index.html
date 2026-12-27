@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Penhin Code</title>
+    <link rel="stylesheet" href="desktop.css" />
+    <link rel="stylesheet" href="settings.css" />
+    <link rel="stylesheet" href="providers.css" />
+    <link rel="stylesheet" href="conversation.css" />
+    <link rel="stylesheet" href="workspace.css" />
+    <link rel="stylesheet" href="review.css" />
+    <link rel="stylesheet" href="usage.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside>
+        <div class="brand flex">
+          <span data-mark></span>
+          <div class="brand-name" lang="en">Penhin Code</div>
+          <span class="spacer"></span>
+          <button class="icon" id="hide-nav" data-icon="panel" aria-label="收起侧栏"></button>
+        </div>
+        <div class="launch flex">
+          <button id="new">
+            <span data-icon="plus"></span>
+            新建会话
+            <span class="spacer"></span>
+            <kbd>Ctrl N</kbd>
+          </button>
+          <button id="search" data-icon="search" aria-label="搜索会话 (Ctrl K)"></button>
+        </div>
+        <div class="navTitle flex">
+          工作区
+          <span class="spacer"></span>
+          <button id="jobs" class="icon" aria-label="后台任务"></button>
+          <button id="add-project" data-icon="folderPlus" aria-label="添加工作区"></button>
+        </div>
+        <nav id="prefs-nav" hidden></nav>
+        <nav id="projects" aria-label="工作区和会话"></nav>
+        <canvas class="winter" width="174" height="128" aria-hidden="true"></canvas>
+        <div class="foot flex">
+          <span class="avatar"></span>
+          <strong class="ellipsis"></strong>
+          <span class="spacer"></span>
+          <button id="update-now" class="icon" data-icon="update" hidden></button>
+          <button id="usage" class="icon" aria-label="用量" aria-controls="menu" aria-expanded="false">
+            <svg width="24" height="24" viewBox="0 0 28 28" aria-hidden="true">
+              <circle class="quota-track" cx="14" cy="14" r="11.6" />
+              <circle class="quota-used" cx="14" cy="14" r="11.6" transform="rotate(-90 14 14)" pathLength="100" stroke-dasharray="0 100" />
+              <path d="M9.5 18v-4m4.5 4V9m4.5 9v-6" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button id="settings" class="icon" aria-label="设置" data-icon="settings"></button>
+        </div>
+      </aside>
+      <button id="veil" aria-label="关闭侧栏"></button>
+      <main>
+        <header>
+          <button id="show-nav" class="icon" data-icon="panel" aria-label="显示侧栏"></button>
+          <div id="projectName" class="ellipsis"></div>
+          <span class="crumb" data-icon="right"></span>
+          <h1 class="ellipsis">Penhin Code</h1>
+          <span class="spacer"></span>
+          <button class="branch flex" title="当前分支">
+            <span data-icon="branch"></span>
+            <span id="branch"></span><span id="dirty" hidden></span>
+          </button>
+          <button id="review-changes" hidden aria-haspopup="dialog">
+            <span data-icon="diff"></span><span></span>
+          </button>
+          <span class="divider"></span>
+          <button class="icon" id="tone" aria-label="切换深色"></button>
+          <button class="icon" id="more" aria-label="会话选项" data-icon="more"></button>
+        </header>
+        <section id="flow" aria-label="对话"><div class="column" id="timeline"></div></section>
+        <div class="column" id="dock">
+          <button id="jump-end" class="icon" hidden aria-label="回到底部" data-icon="down"></button>
+          <div id="status" role="status" hidden></div>
+          <div id="composer" hidden>
+            <div id="pending" aria-live="polite"></div>
+            <div class="draft">
+              <div class="flex" id="files"></div>
+              <textarea
+                id="input"
+                rows="1"
+                aria-label="输入消息"
+                placeholder="输入需求，或输入 / 选择命令…"
+                spellcheck="false"
+              ></textarea>
+              <div class="tools flex">
+                <button id="attach" class="icon" data-icon="plus" aria-label="引用工作区文件"></button>
+                <span class="divider"></span>
+                <span class="setting flex" id="mode" title="单会话">
+                  <span data-icon="mode"></span>
+                  Solo
+                </span>
+                <button class="setting flex" id="permission">
+                  <span data-icon="shield"></span>
+                  <span></span>
+                </button>
+                <span class="spacer"></span>
+                <button id="model"></button>
+                <button id="thinking" hidden></button>
+                <button id="send" data-icon="up" aria-label="发送消息 (Enter)"></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+      <section id="prefs" hidden aria-labelledby="prefs-title">
+        <div class="prefs-sheet">
+          <div class="prefs-heading flex">
+            <h2 id="prefs-title" tabindex="-1"></h2>
+            <span class="spacer"></span>
+            <button class="icon" id="prefs-close" data-icon="close"></button>
+          </div>
+          <div id="prefs-content"></div>
+          <p id="prefs-error" role="alert" hidden></p>
+        </div>
+      </section>
+    </div>
+    <div id="menu" hidden></div>
+    <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+    <div id="notice" role="status" hidden></div>
+    <script src="art.js"></script>
+    <script src="i18n.js"></script>
+    <script src="requests.js"></script>
+    <script src="providers.js"></script>
+    <script src="settings.js"></script>
+    <script src="vendor/marked.min.js"></script>
+    <script src="vendor/highlight.min.js"></script>
+    <script src="turn-evidence.js"></script>
+    <script src="conversation.js"></script>
+    <script src="tasks.js"></script>
+    <script src="workspace.js"></script>
+    <script src="review.js"></script>
+    <script src="updates.js"></script>
+    <script src="usage.js"></script>
+    <script src="usage-page.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

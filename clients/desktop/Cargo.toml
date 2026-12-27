@@ -1,0 +1,38 @@
+[package]
+name = "penhin-desktop"
+version = "0.1.0"
+description = "Penhin Code desktop client"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "penhin-desktop"
+required-features = ["desktop"]
+
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:tauri-plugin-notification", "dep:tauri-plugin-updater", "dep:gtk"]
+
+[build-dependencies]
+tauri-build = { version = "2", optional = true }
+
+[dependencies]
+tauri = { version = "2", features = ["custom-protocol"], optional = true }
+tauri-plugin-notification = { version = "2", optional = true }
+base64 = "0.22"
+ignore = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+dunce = "1"
+rfd = { version = "0.15.4", default-features = false, features = ["gtk3"], optional = true }
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+tauri-plugin-updater = { version = "2", optional = true, default-features = false, features = ["rustls-tls"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.18", optional = true }
+
+[profile.dev]
+debug = 0

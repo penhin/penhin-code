@@ -1,0 +1,155 @@
+name: Desktop
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['desktop-v*']
+
+permissions:
+  contents: read
+
+env:
+  PENHIN_UPDATE_PUBKEY: ${{ github.event_name == 'push' && vars.PENHIN_UPDATE_PUBKEY || '' }}
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check desktop tag and update key
+        if: github.event_name == 'push'
+        working-directory: clients/desktop/packaging
+        run: |
+          python3 - <<'PY'
+          from publish_release import check_tag
+          from update_manifest import updater_public_key
+          check_tag()
+          updater_public_key()
+          PY
+      - name: Install cross-compilation and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64 nsis 7zip
+          rustup toolchain install 1.97.0 --profile minimal --target x86_64-pc-windows-gnu
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --only-binary=:all: uv==0.11.14
+          "$RUNNER_TEMP/tools/bin/uv" python install 3.14.4
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+      - name: Build and check both Windows packages
+        run: |
+          cargo +1.97.0 build --manifest-path clients/desktop/Cargo.toml --release --locked --target x86_64-pc-windows-gnu
+          python3 clients/desktop/packaging/build_windows.py --output windows-x64
+          python3 clients/desktop/packaging/check_windows.py windows-x64
+          cd windows-x64
+          sha256sum Penhin-Code-Setup-x64.exe Penhin-Code-Portable-x64.zip > SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: windows-x64/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  windows-runtime:
+    needs: build
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          path: windows-x64
+      - name: Run the embedded host on Windows without installing
+        run: python clients/desktop/packaging/check_windows.py windows-x64 --run-host
+
+  linux:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux build and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev dpkg-dev
+          rustup toolchain install 1.97.0 --profile minimal
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --only-binary=:all: uv==0.11.14
+          "$RUNNER_TEMP/tools/bin/uv" python install 3.14.5
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+      - name: Build and check both Linux packages
+        run: |
+          cargo +1.97.0 test --manifest-path clients/desktop/Cargo.toml --release --locked --all-targets
+          cargo +1.97.0 build --manifest-path clients/desktop/Cargo.toml --release --locked
+          python3 clients/desktop/packaging/build_linux.py --output linux-x64
+          python3 clients/desktop/packaging/check_linux.py linux-x64
+          cd linux-x64
+          sha256sum Penhin-Code-Linux-x64.deb Penhin-Code-Linux-x64.tar.gz > SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-x64
+          path: linux-x64/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'penhin/penhin-code'
+    needs: [windows-runtime, linux]
+    runs-on: ubuntu-24.04
+    environment: desktop-release
+    permissions:
+      contents: write
+    concurrency:
+      group: desktop-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          path: desktop
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-x64
+          path: linux-x64
+      - name: Prepare the signing environment
+        run: |
+          (cd desktop && sha256sum --check --strict SHA256SUMS.txt)
+          (cd linux-x64 && sha256sum --check --strict SHA256SUMS.txt)
+          cp linux-x64/Penhin-Code-Linux-x64.{deb,tar.gz} desktop/
+          cat linux-x64/SHA256SUMS.txt >> desktop/SHA256SUMS.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          python3 -m venv "$RUNNER_TEMP/sign"
+          "$RUNNER_TEMP/sign/bin/pip" install --only-binary=:all: uv==0.11.14
+          "$RUNNER_TEMP/sign/bin/uv" run --script clients/desktop/packaging/update_manifest.py --help
+      - name: Sign and verify both installers
+        env:
+          SIGNING_KEY: ${{ secrets.PENHIN_UPDATE_SECRET_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.PENHIN_UPDATE_PASSWORD }}
+        run: |
+          : "${SIGNING_KEY:?Missing PENHIN_UPDATE_SECRET_KEY}"
+          : "${SIGNING_PASSWORD:?Missing PENHIN_UPDATE_PASSWORD}"
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/penhin.XXXXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$SIGNING_KEY" | base64 --decode > "$key"
+          password=$SIGNING_PASSWORD
+          unset SIGNING_KEY SIGNING_PASSWORD
+          printf '%s\n' "$password" | "$RUNNER_TEMP/sign/bin/uv" run --offline --script \
+            clients/desktop/packaging/update_manifest.py desktop/Penhin-Code-Setup-x64.exe \
+            --linux-deb desktop/Penhin-Code-Linux-x64.deb --secret-key "$key"
+      - name: Publish the versioned release and update the stable download links
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 clients/desktop/packaging/publish_release.py desktop

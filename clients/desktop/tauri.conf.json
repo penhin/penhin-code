@@ -1,0 +1,32 @@
+{
+  "productName": "Penhin Code",
+  "identifier": "com.penhin.code",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Penhin Code",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 720,
+        "minHeight": 560
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "capabilities": [
+        { "identifier": "main-window", "windows": ["main"], "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"] }
+      ]
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true,
+      "endpoints": ["https://github.com/penhin/penhin-code/releases/download/desktop-latest/desktop.json"],
+      "windows": { "installMode": "quiet" }
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.png", "icons/icon.ico"] }
+}

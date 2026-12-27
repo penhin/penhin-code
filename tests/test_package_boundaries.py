@@ -7,6 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src"
+DESKTOP = ROOT / "clients/desktop/host.py"
+DESKTOP_SCRIPTS = (DESKTOP, DESKTOP.with_name("review.py"))
 
 
 def test_every_host_package_is_installed_without_development_suites():
@@ -23,7 +25,9 @@ def test_every_host_package_is_installed_without_development_suites():
 
 def imports(path, package_root=PACKAGE):
     tree = ast.parse(path.read_bytes())
-    package = ".".join(("penhin_code", *path.relative_to(package_root).parent.parts))
+    package = "clients.desktop" if path in DESKTOP_SCRIPTS else ".".join(
+        ("penhin_code", *path.relative_to(package_root).parent.parts)
+    )
     found = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -103,33 +107,45 @@ def test_same_responsibility_fragments_are_retired():
         }, path
 
 
-def test_host_imports_core_and_does_not_import_terminal_into_business_tools():
-    assert "penhin" in imports(PACKAGE / "agent/session.py")
+def test_host_and_entry_points_do_not_import_other_entry_points():
     for module in ("tools/files.py", "tools/shell.py", "agent/session.py"):
         assert "penhin" in imports(PACKAGE / module)
-    for path in PACKAGE.rglob("*.py"):
-        relative = path.relative_to(PACKAGE)
-        if relative.parts[0] == "cli" or relative.as_posix() == "core_host.py":
-            continue
-        assert not {name for name in imports(path) if name.startswith("penhin_code.cli")}, path
+    for path in [*PACKAGE.rglob("*.py"), *DESKTOP_SCRIPTS]:
+        forbidden = {"clients", "penhin_code.core_host"}
+        if not path.is_relative_to(PACKAGE / "cli"):
+            forbidden.update({"penhin_code.cli", "prompt_toolkit", "rich", "markdown_it", "pygments"})
+        names = imports(path)
+        assert not {
+            name for name in names if any(name == root or name.startswith(root + ".") for root in forbidden)
+        }, path
 
 
 def test_presenters_use_session_operations_instead_of_execution_internals():
-    paths = [*(PACKAGE / "cli").rglob("*.py"), PACKAGE / "core_host.py"]
+    paths = [*(PACKAGE / "cli").rglob("*.py"), PACKAGE / "core_host.py", *DESKTOP_SCRIPTS]
     for path in paths:
         tree = ast.parse(path.read_bytes())
-        forbidden = {"core", "agent", "runner", "runtime_manager"}
+        forbidden = {"core", "agent", "runner", "runtime_manager", "update_metadata"}
         leaked = {
             node.attr for node in ast.walk(tree)
-            if isinstance(node, ast.Attribute) and node.attr in forbidden
+            if isinstance(node, ast.Attribute) and (
+                node.attr in forbidden
+                or isinstance(node.value, ast.Name) and node.value.id == "core" and node.attr != "id"
+            )
         }
         assert not leaked, (path, leaked)
-        if path != PACKAGE / "cli/main.py":
-            assert "penhin_code.models.ModelManager" not in imports(path)
+        names = imports(path)
+        assert not names.intersection({"penhin.Agent", "penhin.Session", "penhin.FileSessionStore", "penhin.session"}), path
+        assert not {
+            name for name in names if name.startswith("penhin_code.") and not name.startswith("penhin_code.cli.")
+            and "._" in name
+        }, path
+        if path not in {PACKAGE / "cli/main.py", DESKTOP}:
+            assert "penhin_code.models.ModelManager" not in names
 
 
-def test_importing_host_does_not_load_terminal_or_vendor_sdks():
-    result = subprocess.run([sys.executable, "-c", '''
+def test_importing_headless_entry_points_does_not_load_terminal_or_vendor_sdks():
+    result = subprocess.run([sys.executable, "-I", "-c", '''
+import runpy
 import sys
 import penhin
 def forbid_factory(*args, **kwargs):
@@ -139,8 +155,13 @@ from penhin_code.agent.session import Session
 from penhin_code.models import ModelManager
 from penhin_code.modules import module_catalog, discover_enhancements
 from penhin import Agent
+import penhin_code.core_host
+for script in sys.argv[1:]:
+    runpy.run_path(script)
 module_catalog()
 discover_enhancements()
-assert not [name for name in sys.modules if name.startswith(('penhin_code.cli', 'openai.', 'anthropic.'))]
-'''], cwd=ROOT, text=True, capture_output=True)
+forbidden = {"penhin_code.cli", "prompt_toolkit", "rich", "markdown_it", "pygments", "openai", "anthropic"}
+loaded = forbidden.intersection(sys.modules)
+assert not loaded, loaded
+''', *map(str, DESKTOP_SCRIPTS)], cwd=ROOT, text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
