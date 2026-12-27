@@ -384,8 +384,8 @@ def main(argv=None) -> int | None:
     if args.list_capabilities:
         ui.print_json({"capabilities": list(discover_enhancements())})
         return
-    workspace_path = args.workspace.resolve()
-    os.chdir(workspace_path)
+    args.workspace = args.workspace.resolve()
+    os.chdir(args.workspace)
 
     if args.model:
         os.environ["MODEL_ID"] = args.model
@@ -393,14 +393,14 @@ def main(argv=None) -> int | None:
         os.environ["LLM_PROVIDER"] = args.provider
 
     if args.sessions:
-        print_session_list(workspace_path, args.state_dir)
+        print_session_list(args.workspace, args.state_dir)
         return
 
     if args.inspect_session:
         print_session_inspect(
             args.inspect_session,
             event_limit=args.events,
-            workspace=workspace_path,
+            workspace=args.workspace,
             state_dir=args.state_dir,
         )
         return
@@ -600,7 +600,7 @@ def main(argv=None) -> int | None:
         version=get_version(),
         api=provider_display_name(status.provider) if status.provider in provider_auth_ids() else status.provider,
         model=status.model,
-        workspace=str(workspace_path),
+        workspace=str(args.workspace),
     )
     worker = Thread(target=run_pending_prompts, name="penhin-agent", daemon=True)
     failures = []
