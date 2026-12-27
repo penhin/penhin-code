@@ -6,6 +6,8 @@
 
 ## 先判断改动放在哪里
 
+桌面端、CLI 和 JSON 入口各自处理交互，使用宿主的公开接口读取会话、答复请求和执行任务。共用逻辑放在负责该行为的宿主模块。职责划分和状态约定见[架构决策 0001](adr/0001-client-boundaries.md)。
+
 以「CSV 姓名里的逗号会把一列拆成两列」为例。有的项目有现成测试，有的只有导出脚本和几份样例。两者都能通过读回文件来核对结果。
 
 | 责任 | 在这个例子里 |
@@ -45,6 +47,61 @@ penhin --help
 
 [Penhin 内核](https://github.com/penhin/penhin)管理模型调用、会话持久化、执行恢复和插件生命周期。联调本地内核时，在虚拟环境运行 `python -m pip install -e "../penhin[providers,keyring]" -e ".[dev]"`，随后直接使用该解释器或 `uv run --no-sync`。
 
+### 运行桌面客户端
+
+[桌面端](../clients/desktop/)使用 Rust 和 Tauri 2，界面资源随 Cargo 构建嵌入。先完成上面的 Python 环境安装，再准备稳定版 Rust 和系统 WebView。Windows 使用 MSVC 工具链和 WebView2 Runtime。Ubuntu 24.04 需要 `build-essential`、`pkg-config`、`libgtk-3-dev`、`libwebkit2gtk-4.1-dev` 和 `librsvg2-dev`。
+
+在仓库根目录运行以下命令。省略末尾的 `-- .` 可以在窗口中选择项目。
+
+```sh
+uv run --no-sync cargo run --locked --manifest-path clients/desktop/Cargo.toml -- .
+```
+
+Rust 按工作区的规范路径管理 Python 子进程，每个工作区有独立的请求编号和取消管道。子进程从标准输入读取指定长度的[宿主适配器](../clients/desktop/host.py)，再通过 JSON 行交换请求和事件。启动器依次查找 `PENHIN_PYTHON` 指定的绝对路径、包内的 `runtime/python.exe`（Windows）或 `runtime/bin/python3`（Linux）、已激活的虚拟环境和系统的 `python3`（Windows 用 `python.exe`）。单独使用 Cargo 生成的二进制文件需要另行安装当前源码的 Python 环境。带解释器的安装版和便携版见 [桌面打包指南](../clients/desktop/packaging/README.md)。
+
+使用 `PENHIN_PYTHON` 时，解释器里的 Penhin Code 需要与桌面脚本同步更新。缺少共享连接选择或 Solo 打开接口时，工作区请求会提示升级。旧宿主缺少历史查询接口时，关联任务的补丁显示不可用。更新无需迁移会话或统计库。
+
+Solo 新任务在已有的会话检查点保存起始消息位置和报告编号。审批、答复和继续执行沿用同一个编号。压缩时只保留能对应到原请求的关联。读取历史通过 `Conversation` 和 `CodingReport` 核对会话、报告和工具调用编号。桌面端按轮显示执行状态、净变化和命令退出码，文件工具的累计编辑量单独展示。旧记录无法可靠对应时保留未知状态，不按消息标题、文件时间或当前工作树补算。原始命令参数、文件摘要和命令输出不进入步骤历史。
+
+历史列表与重开共用[宿主历史查询](../src/agent/history.py)。终端和 JSON 保留唯一前缀和自定义会话目录。桌面按默认目录和完整 ID 打开 Solo，先检查目录、索引和检查点，再交给内核加载。归档可读，历史补丁只查未归档的会话。读取不会取得执行权。改名、归档和计划等元数据修改与同会话执行共用写锁，过期答复或待办期间误发的新任务不会改写上一轮的报告。
+
+桌面审阅用独立的只读请求调用 [review.py](../clients/desktop/review.py)，不占用对话任务或加载项目 `.env`。关联任务在结束扫描时只为变化文件补记最终摘要。`Conversation.task_versions` 按会话、可见请求、报告编号和路径核对，摘要留在宿主内。当前 Git 按工作区目录限制路径，最多列出 1000 个文件，按选中的文件读取差异。每侧限 256 KiB、4096 行、每行 8192 字符。二进制、链接或无法核实的历史版本不返回补丁。
+
+设置中的模型和权限通过独立的宿主请求读写用户配置，不加载工作区的 `.env`。桌面偏好保存在 WebView 的本地存储中。页面插画由 [art.js](../clients/desktop/ui/art.js) 绘制。服务商图标取自 [Lobe Icons](https://github.com/lobehub/lobe-icons) 的 `@lobehub/icons-static-svg` 1.107.0，更新时保留[许可文件](../clients/desktop/ui/providers/LICENSE.txt)。
+
+以下验证不需要图形环境或模型凭据。修改界面时，另在临时工作区验证发送、审批、暂停和重开会话。验证设置写入时使用独立的用户目录，避免覆盖日常使用的权限和凭据。
+
+```sh
+uv run --no-sync cargo test --locked --manifest-path clients/desktop/Cargo.toml --no-default-features --lib
+uv run --no-sync python -m pytest -q clients/desktop/tests
+node --test clients/desktop/tests/conversation.test.cjs
+```
+
+界面测试可在能加载 Playwright 和 Chromium 的 Node.js 环境中运行 `node clients/desktop/tests/workspace.browser.cjs` 和 `node clients/desktop/tests/models.browser.cjs`。前者验证并行对话、审批、重试、归档、附件和应用内更新。后者验证不同工作区的模型、推理强度、订阅和余额。两者均使用模拟宿主。Markdown 渲染使用随包分发的 Marked 和 highlight.js，更新时同步维护[版本和许可](../clients/desktop/ui/vendor/LICENSE.txt)。当前 Core 只接受文本查询，桌面端将图片保存在会话目录，并在模型请求编码时加入图片。Core 支持跨服务商的图片输入后应移除这层适配。
+
+在同一 Playwright 环境运行 `PENHIN_PYTHON="$PWD/.venv/bin/python" node clients/desktop/tests/review.browser.cjs` 验证审阅。测试用临时 Git 工作区、离线模型和真实 Python 宿主，模拟 Tauri 桥接和系统操作。可用 `REVIEW_SHOTS` 指向已创建的截图目录。
+
+两个平台的内核锁定版本更新后，移除 `host.py` 中仅用于 0.1.2 的临时模型信息及对应打包检查。
+
+### 账户额度与本机统计
+
+桌面通过独立请求查询用量。[编程宿主](../src/account_usage.py)复用[连接选择](../src/models.py)的有效端点和认证范围。没有工作区时只加载用户配置。查询使用 Penhin 的 `AuthResolver.resolve`，`AuthService.resolve` 会在令牌临近到期时触发续签。桌面决定何时刷新、缓存多久、如何呈现不可用状态。CLI、JSON 和 Worker 的模型连接不触发额度查询。
+
+DeepSeek 使用[余额接口](https://api-docs.deepseek.com/zh-cn/api/get-user-balance/)，Codex 采用[官方客户端的只读查询](https://github.com/openai/codex/blob/main/codex-rs/backend-client/src/client/rate_limit_resets.rs)和[响应头](https://github.com/openai/codex/blob/main/codex-rs/codex-api/src/rate_limits.rs)。查询不续签登录，不向自定义网关发送认证信息。[订阅观察](../src/subscription.py)从已有响应读取额度，不额外请求模型。升级 SDK 时复测 Codex、Anthropic 的 200 和 429，以及观察失败时的聊天流。
+
+**后续内核接口建议**　供应商协议适合随 Penhin 的 Provider 维护。当前桌面两份锁固定 Penhin 0.1.2。`LLMProvider` 只约定消息生成和流式调用，`model_end` 只给出单次调用的 `LLMUsage`。订阅窗口和账户余额无法从这些计数推算。内核还会把 `LLMResponse.metadata` 写入检查点，临时账户信息不应放入其中。
+
+1. 先在 Penhin 提供可选的只读查询，接收已解析的凭据和显式端点，负责官方地址、协议和金额或窗口归一化。Code 继续选择账户并映射已有的 `kind/status/balances/windows/credits` 字段。用同一批离线响应对照新旧结果，单次查询只走一条路径。
+2. 再独立提供可选的响应观察接口。`ModelClient._ensure_provider` 在 OAuth 轮换时替换连接，当前宿主挂在旧 HTTP 客户端上的观察函数无法自动跟随。内核需在创建和轮换连接时保留观察者，覆盖失败响应，并隔离观察异常。最低支持版本和桌面两份锁均可用后，移除宿主对应的 HTTP 查询或 SDK 私有字段适配。保留 Code → Penhin 的依赖方向，工作区、SQLite、界面与 IPC 继续由 Code 管理。
+
+桌面端通过 `model_usage` 和 `review_usage` 事件记录新增调用。[本地统计](../src/usage_history.py)按本机日期、工作区路径哈希、服务商和模型聚合到 `~/.penhin/desktop-usage.sqlite3`。读写时清理最近 30 天以外的数据，写入失败不影响对话。`usage_history` 只查询本地统计，不加载项目环境或查询服务商。打包检查会用临时账号目录验证嵌入式 Python 的 SQLite 读写。
+
+桌面宿主通过 Penhin 的 `provider_display_name` 补充服务商名称。页面用服务商 ID 和模型 ID 汇总，只在出现同名模型时补充显示服务商。旧记录缺少服务商时仍按模型汇总。
+
+### 桌面交付
+
+Windows 和 Linux 桌面版共用 `desktop-vX.Y.Z` 标签。推送前同步桌面端 Cargo 版本和锁文件，按[桌面发布指南](../clients/desktop/packaging/README.md#发布桌面版)核对签名和升级流程。手动运行 Desktop 工作流只生成双平台预览包。
+
 ## 按改动选择验证
 
 先运行相关测试，例如 `python -m pytest -q tests/tools`。跨模块改动再扩大范围。离线模型和终端模拟分别见 [helpers.py](../tests/helpers.py) 和 [terminal.py](../tests/terminal.py)。
@@ -52,6 +109,7 @@ penhin --help
 | 改动 | 代码入口 | 测试路径 |
 | --- | --- | --- |
 | 会话、上下文、执行报告 | [agent/](../src/agent/) | `tests/agent` |
+| 跨入口的会话读取、状态和审批 | [history.py](../src/agent/history.py)、[interaction.py](../src/interaction.py)、[session.py](../src/agent/session.py) | `tests/test_package_boundaries.py`、`tests/test_core_host.py`、`tests/agent`、`clients/desktop/tests/test_host.py` |
 | 文件、命令、输出和审批 | [tools/](../src/tools/)、[permissions.py](../src/permissions.py) | `tests/tools`、`tests/test_permissions.py` |
 | 交互、指令、展示 | [cli/](../src/cli/) | `tests/cli` |
 | 协作、记忆、工作树 | [coordinator/](../src/coordinator/) | `tests/coordinator` |
@@ -71,12 +129,18 @@ penhin --help
 
 ### 升级 Penhin 内核
 
-当前对 Penhin 0.1.2 的两处适配依赖内部接口。内核提供对应公开能力后可移除。
+模型列表直接读取 `penhin.models.model_profiles()`，已保存的型号按服务商和 ID 查询 `model_profile()`。更新型号、推理档位和容量时只改内核资料。除非设置了 `PENHIN_CONTEXT_WINDOW`，上下文容量由内核决定。主对话保留用户选择，审核使用 `ModelProfile.minimum_thinking_level`。型号未知或没有可用的最低档时沿用主对话设置。
+
+[智能审批](../src/permissions.py) 调用 `ModelClient.generate_text_result()`，通过 `retry_delays=()` 关闭审核的内核重试，通过 `circuit_breaker=None` 与主对话的熔断器隔离。独立统计每次审核的耗时、推理档位和用量。即使截断前已输出 `ALLOW`，也要交给用户确认，保留内核返回的用量。
+
+以下适配仍涉及内核内部接口。
 
 | 适配 | 依赖和替换条件 | 复验 |
 | --- | --- | --- |
 | [`_SteerableAgent`](../src/agent/session.py) | 借助 `_model_turn` 和 `_acommit` 在整批工具结果提交后、下次请求前追加用户消息。公开接口需保留本轮审批和轮次上限 | [队列](../tests/cli/test_prompt_queue.py)、[会话](../tests/agent/test_runner.py) |
-| [`ReviewProvider`](../src/models.py) | 借助 `_borrow_provider` 复用认证和连接。待单次生成支持单独设置推理强度并回传用量后替换。审核用量与主对话分开 | [智能审批](../tests/tools/test_auto_review.py) |
+| [审批附言](../src/agent/session.py) | 内核的权限答复只接受布尔值。通过 `_finish_call` 将理由随对应的拒绝结果一起保存。最低依赖版本支持拒绝时携带理由后移除该适配 | [终端审批](../tests/cli/test_approval_feedback.py)、[跨进程恢复](../tests/agent/test_runner.py) |
+| [归档删除](../src/agent/session.py) | `FileSessionStore` 暂无删除接口。`Session.delete_archived()` 在锁内检查版本和文件名，待内核提供删除接口后改用该接口 | [存储](../tests/agent/test_session_store.py)、[桌面会话与附件](../clients/desktop/tests/test_host.py) |
+| [`legacy_review_text`](../src/models.py) | Penhin 0.1.2 缺少结果接口，沿用该版已排序的推理档位并通过 `_borrow_provider` 复用连接。最低依赖版本支持 `generate_text_result()` 和 `minimum_thinking_level` 后即可删除旧版分支 | [智能审批](../tests/tools/test_auto_review.py) |
 
 ## 验证与发布
 

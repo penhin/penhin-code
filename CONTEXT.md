@@ -5,7 +5,8 @@
 | Term | Meaning |
 | --- | --- |
 | Penhin | The reusable core that executes model and tool calls, persists conversations and manages plugins. |
-| Coding Host | Penhin Code supplies workspace tools, approval rules, task coordination and the terminal and JSON entry points. |
+| Coding Host | Penhin Code manages workspace tools, permissions, coding sessions, task coordination and execution reports for all entry points. |
+| Entry Point | The desktop, terminal or JSON adapter that translates user input into Coding Host operations and presents the results. |
 | Session | A durable conversation with checkpoints, completed results and pending requests. |
 | Solo | A user works directly with one coding session. |
 | Coordinator | The main conversation that delegates work, routes follow-ups and reports results to the user. |

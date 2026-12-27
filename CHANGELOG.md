@@ -4,7 +4,18 @@
 
 ### Added
 
+- Type or paste a reason at a terminal approval prompt to decline the action and guide the next response.
+- File searches can combine a literal query with a directory glob. Built-in file tools load applicable nested `AGENTS.md` instructions before edits.
+- Solo reports show which commands ran after the last built-in edit and flag edited files that changed after a command ended.
+- The CLI identifies project `.env` keys used for a model connection before connecting. Configuration warnings omit invalid values.
+- Page Up and Page Down move half a screen. Ctrl+Page Up jumps to the start. Click the new reply count or press Ctrl+Page Down to follow the latest output.
+- Press `?` for shortcut help and Alt+/ to run a command without losing your draft. Tab completes inline command names, emoji, GitHub issue references and local shell paths.
+- Use `/settings editor` for Git-based opening prompts, optional local English spell checking, follow-up suggestions and omission reminders. Extra model requests are opt-in.
+- Check `/status` during a task, cancel a pending message with `/queue`, or press Up on an empty draft to edit the latest one. Double Escape can withdraw an unanswered Solo prompt.
+- Ctrl+X followed by Ctrl+S interrupts built-in file searches for a correction. Interrupted results are marked incomplete and never cached.
+- Confirm `! command` to inspect local output, `$ command` to prepare editable evidence, or Alt+$ to enter a trusted local shell.
 - During a task, press Enter to guide the next response or Alt+Enter to queue another task. Alt+Up and Ctrl+Q return unsent messages to the editor.
+- Ask a side question with `/btw`. It uses recent saved messages and results in a separate model request, without tools or changes to the main conversation.
 - The `write` tool creates a file or replaces a complete file using its current snapshot. It shares diff review and workspace checks with `edit`.
 - Coordinator can reserve files for writers, assign read-only reviewers and restrict inputs with `/access`. Optional Git worktrees publish declared files after verification.
 - Required checks gate dependent work. A corrected assignment can return to the original worker after a restart.
@@ -13,7 +24,9 @@
 
 ### Changed
 
+- Resuming a completed task without new input preserves its original report.
 - `auto-review` runs ordinary project edits and simple shell writes directly. Protected files and other commands get an independent review against your request. Repeated blocks pause automatic review until you approve an action.
+- Independent reviews use the lowest thinking level supported by the current model. The main conversation keeps its own setting.
 - Read-only queries can run without prompting when every step in a pipeline or command chain qualifies. Simple command chains still show which parts need permission.
 - Session approvals cover exact commands in the current workspace. Changing the output preview length keeps the approval. Broad command-prefix grants have been removed.
 - The model receives tools for the current task and a shorter system prompt. Planning exposes only `read` and `ask_user`. Tool results omit duplicate directory listings, old edit snapshots and completed question state.
@@ -30,6 +43,8 @@
 
 ### Fixed
 
+- Typing or pasting feedback during plan review opens the editor and keeps planning active.
+- Resending recalled prompts preserves separate commands, task guidance and queued work. Unsent draft text stays in the editor.
 - Workers can correct mistakes in isolated worktrees and rerun the assigned check before publishing.
 - Allow retries after tool failures while preventing repeated prompts for actions the user declined in the same turn.
 - Keep `penhin-core` JSON output readable by automation on Windows when the console encoding cannot represent the response.
