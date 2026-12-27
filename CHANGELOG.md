@@ -24,6 +24,8 @@
 
 ### Changed
 
+- With Penhin 0.1.3, the desktop uses native image requests and keeps observing account limits when the model connection refreshes. Penhin 0.1.2 remains supported.
+
 - Resuming a completed task without new input preserves its original report.
 - `auto-review` runs ordinary project edits and simple shell writes directly. Protected files and other commands get an independent review against your request. Repeated blocks pause automatic review until you approve an action.
 - Independent reviews use the lowest thinking level supported by the current model. The main conversation keeps its own setting.
@@ -42,6 +44,8 @@
 - Removed `task_output`, `task_stop` and `run_in_background`. Reissue pending commands from older shell contracts. Saved output references remain readable.
 
 ### Fixed
+
+- Reopened conversations exclude hidden turns from the fallback context estimate. Side questions and automatic reviews retain reported usage when a standalone text response fails validation.
 
 - A stale approval reply can no longer overwrite a completed task report when two clients open the same session.
 - Desktop checks the saved conversation after a broken connection and keeps drafts and attachments if the refresh fails. Refreshing never resends an approval or command.

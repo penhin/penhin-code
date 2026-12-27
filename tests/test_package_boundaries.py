@@ -56,6 +56,35 @@ def test_kernel_implementations_and_old_plugin_platform_are_retired():
         assert not {name for name in imports(path) if name.startswith(("penhin_code.plugins", "penhin_code.providers"))}
 
 
+def test_only_published_kernel_adapters_use_private_execution_and_transport_hooks():
+    legacy = {
+        PACKAGE / "agent/_legacy_agent.py", PACKAGE / "agent/_legacy_store.py",
+        PACKAGE / "_legacy_model.py", PACKAGE / "_legacy_account_usage.py",
+    }
+    private = {"_acommit", "_commit", "_aexclusive", "_model_turn", "_finish_call", "_catalog",
+               "_borrow_provider", "_ensure_provider"}
+    for path in [*PACKAGE.rglob("*.py"), *DESKTOP_SCRIPTS]:
+        names = imports(path)
+        assert not {name for name in names if name.startswith("penhin.") and "._" in name}, path
+        if path in legacy:
+            continue
+        tree = ast.parse(path.read_bytes())
+        for function in tree.body:
+            if path == DESKTOP and isinstance(function, ast.FunctionDef) and function.name == "configure_legacy_images":
+                continue
+            for node in ast.walk(function):
+                if isinstance(node, ast.Attribute):
+                    assert node.attr not in private, (path, node.lineno)
+                    assert not (node.attr == "client" and isinstance(node.value, ast.Attribute)
+                                and node.value.attr == "provider"), (path, node.lineno)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    assert node.name not in private, (path, node.lineno)
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    modules = [node.module or ""] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
+                    assert not any(m.split(".")[0] in {"openai", "anthropic"} or m.startswith("google.genai")
+                                   for m in modules), (path, node.lineno)
+
+
 def test_same_responsibility_fragments_are_retired():
     retired = (
         "agent/runner.py",

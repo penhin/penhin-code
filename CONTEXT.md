@@ -4,7 +4,7 @@
 
 | Term | Meaning |
 | --- | --- |
-| Penhin | The reusable core that executes model and tool calls, persists conversations and manages plugins. |
+| Penhin | The reusable core for model and tool execution, request budgets, provider protocols, durable conversations and plugin lifecycles. |
 | Coding Host | Penhin Code manages workspace tools, permissions, coding sessions, task coordination and execution reports for all entry points. |
 | Entry Point | The desktop, terminal or JSON adapter that translates user input into Coding Host operations and presents the results. |
 | Session | A durable conversation with checkpoints, completed results and pending requests. |
@@ -16,6 +16,7 @@
 | Planning Dialogue | A conversation in which the user reviews a proposed plan before implementation. |
 | Clarification | A request for information. The answer grants no tool permission. |
 | Tool Invocation | A single call governed by the host’s current policy and recorded by Penhin. |
+| Account Usage | A point-in-time balance or quota window reported by a provider. Code keeps local request totals separately. |
 | Read Snapshot | Evidence of the file version inspected before an edit. |
 
 ## Extensions
