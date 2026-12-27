@@ -578,7 +578,7 @@ def approval_details(payload):
     if tool in FILE_CHANGES and payload.get("preview") and isinstance(stats, dict):
         counts = {key: stats.get(key) for key in ("files", "added", "removed")}
         if (all(type(n) is int and 0 <= n < 2**53 for n in counts.values())
-                and 0 < counts["files"] <= len(paths)):
+                and 0 < counts["files"] == len(paths)):
             details["preview_stats"] = counts
     return details
 

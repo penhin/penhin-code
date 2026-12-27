@@ -246,6 +246,7 @@ def test_tool_decision_survives_restart(tmp_path, decision):
     assert waiting["request"]["kind"] == "tool_approval"
     assert waiting["request"]["action"] == "create"
     assert waiting["request"]["paths"] == ["note.txt"]
+    assert waiting["request"]["preview_stats"] == {"files": 1, "added": 1, "removed": 0}
     assert waiting["request"]["tool"] == "write" and waiting["request"]["command"] == ""
     assert waiting["turns"][0]["blocks"][-1]["status"] == "waiting"
     assert invoke(tmp_path, "list")[-1]["sessions"][0]["status"] == "waiting"
@@ -276,6 +277,7 @@ def test_batch_does_not_invent_per_file_counts(tmp_path):
     waiting = invoke(tmp_path, "run", text="batch")[-1]
     assert waiting["request"]["action"] == "create"
     assert waiting["request"]["paths"] == ["a", "b"]
+    assert waiting["request"]["preview_stats"] == {"files": 2, "added": 2, "removed": 0}
     assert "added" not in waiting["request"] and "removed" not in waiting["request"]
     result = invoke(tmp_path, "reply", session=waiting["session"],
                     request=waiting["request"]["id"], decision="approve")[-1]
@@ -299,24 +301,24 @@ def test_approval_uses_saved_targets_without_reopening_files(tmp_path, text, act
 
 
 def test_saved_approval_stays_answerable_without_valid_preview_stats(tmp_path):
-    waiting = invoke(tmp_path, "run", text="write")[-1]
+    waiting = invoke(tmp_path, "run", text="batch")[-1]
     session = waiting["session"]
     expected = waiting["request"]
-    assert expected.pop("preview_stats") == {"files": 1, "added": 1, "removed": 0}
-    assert expected["message"].startswith("1 file(s), +1 / -0: note.txt\n\n")
+    stats = expected.pop("preview_stats")
+    assert expected["message"].startswith("2 file(s), +2 / -0: a, b\n\n")
     store = session_store(tmp_path)
-    for stats in ({"files": 1, "added": "private", "removed": 0},
-                  {"files": True, "added": 1, "removed": 0}, {"files": 1}, None):
+    for invalid in ({**stats, "added": "private"}, {**stats, "removed": False},
+                    {**stats, "files": 1}, {"files": 2}, None):
         state = store.load(session)
-        if stats is None:  # A checkpoint written before the optional field existed.
+        if invalid is None:  # A checkpoint written before the optional field existed.
             del state.waiting.payload["preview_stats"]
         else:
-            state.waiting.payload["preview_stats"] = stats
+            state.waiting.payload["preview_stats"] = invalid
         state.revision += 1
         store.save(state, expected_revision=state.revision - 1)
         assert invoke(tmp_path, "read", session=session)[-1]["request"] == expected
     result = invoke(tmp_path, "reply", session=session, request=expected["id"], decision="approve")[-1]
-    assert result["status"] == "complete" and (tmp_path / "note.txt").read_text() == "hello\n"
+    assert result["status"] == "complete" and result["turns"][0]["files"] == [["a", None, None], ["b", None, None]]
 
 
 def test_shell_approval_has_complete_redacted_command_and_can_be_declined(tmp_path):
