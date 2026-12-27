@@ -120,6 +120,13 @@ def test_host_and_entry_points_do_not_import_other_entry_points():
         }, path
 
 
+def test_model_projection_and_compaction_do_not_depend_on_execution_or_scheduling():
+    names = imports(PACKAGE / "agent/context.py")
+    assert not names.intersection({
+        "penhin_code.agent.session", "penhin_code.coordinator.scheduler", "penhin.Agent", "penhin.Session",
+    })
+
+
 def test_presenters_use_session_operations_instead_of_execution_internals():
     paths = [*(PACKAGE / "cli").rglob("*.py"), PACKAGE / "core_host.py", *DESKTOP_SCRIPTS]
     for path in paths:

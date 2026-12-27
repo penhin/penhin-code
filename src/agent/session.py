@@ -28,8 +28,8 @@ from penhin import (
 from pydantic import Field, model_validator
 
 from penhin_code.agent.context import (
-    ASIDE_INPUT_TOKENS, WORKER_REPORT_PREFIX, Aside, create_compactor, instructions_changed,
-    prepare_aside, prepare_context, task_reports, visible_requests,
+    ASIDE_INPUT_TOKENS, WORKER_REPORT_PREFIX, Aside, RequestInputs, create_compactor, instructions_changed,
+    planning_submission_accepted, prepare_aside, prepare_context, task_reports, visible_requests,
 )
 from penhin_code.agent.history import (
     Conversation, checked_session_store, clarification_data, conversation_status,
@@ -808,35 +808,9 @@ class Session:
     def can_start_task(self) -> bool:
         return self.next_action().can_start_task
 
-    @staticmethod
-    def _submission_fingerprint(submission) -> str:
-        return hashlib.sha256(
-            json.dumps(submission, sort_keys=True, ensure_ascii=False).encode()
-        ).hexdigest()
-
-    def _planning_submission_accepted(self, messages, submission) -> bool:
-        index = submission["message_count"]
-        if len(messages) > index and messages[index] == {
-            "role": "user", "content": submission["query"]
-        }:
-            return True
-        fingerprint = self._submission_fingerprint(submission)
-        return any(
-            message.get("_meta", {}).get("coding_planning_submission") == fingerprint
-            for message in messages
-        )
-
-    def preserve_planning_submission(self, messages, candidate) -> None:
-        """Carry accepted-reply identity in the core's atomic compaction commit."""
-        submission = self.core.state.metadata.get("planning_submission")
-        if submission and self._planning_submission_accepted(messages, submission):
-            candidate[0].setdefault("_meta", {})["coding_planning_submission"] = (
-                self._submission_fingerprint(submission)
-            )
-
     def _clear_submitted_planning(self) -> bool:
         pending = self.core.state.metadata.get("planning_submission")
-        if pending and self._planning_submission_accepted(self.messages, pending):
+        if pending and planning_submission_accepted(self.messages, pending):
             self.update_metadata(planning_submission=None)
             return True
         return False
@@ -1165,8 +1139,22 @@ class Session:
         return [item for item in self.project_snips(messages) if not is_snipped(item)]
 
     def _context(self, context: Context, *, preview=False) -> Context:
+        memory = self.memory_state
+        settings = memory.settings if memory else None
+        inputs = RequestInputs(
+            permissions=self.approval.instructions(self.permission_mode),
+            planning=self.planning_instructions(),
+            notes=settings.notes if settings else (),
+            topics=settings.topics if settings else {},
+            selected_topics=(
+                tuple(self.core.state.metadata.get("memory_topics") or ()) if settings and settings.topics else ()
+            ),
+            assignment=self.member.context() if self.member else None,
+            file_delivery=bool(self.member and self.member.file_delivery),
+            routing=self.project.routing_context() if self.mode == "coordinator" else None,
+        )
         prepared, self.context_usage, versions = prepare_context(
-            self, self.model, self.tools, context,
+            inputs, self.model, self.tools, context,
             lambda result, ctx: self._reduce_result(result, ctx, preview=preview),
         )
         if not preview:
@@ -1489,7 +1477,10 @@ class Session:
         )
 
     def _compactor(self, hint=None, *, manual=False):
-        return create_compactor(self, lambda: self.model, hint, manual=manual)
+        return create_compactor(
+            lambda: self.core.state, lambda: self.model, hint,
+            manual=manual, include_latest=manual and self.core.inspect().can_accept_query,
+        )
 
     async def _compact(self, hint=None):
         if self.input_request:

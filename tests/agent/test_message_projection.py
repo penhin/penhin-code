@@ -1,5 +1,27 @@
-from penhin_code.agent.context import mark_message_snipped, messages_for_api
+import json
 
+from penhin import Context
+
+from penhin_code.agent.context import RequestInputs, mark_message_snipped, messages_for_api, prepare_context
+
+
+def test_worker_request_uses_only_the_supplied_assignment_and_selected_decisions():
+    original = Context("", [{"role": "user", "content": "Export in our Format"}])
+    inputs = RequestInputs(
+        permissions="", assignment={"your_task": "Export"}, notes=("Keep headers",),
+        topics={"Format": "Use ISO-8601", "Billing": "Private cost estimate"},
+        selected_topics=("Format",),
+    )
+    projected, usage, _ = prepare_context(inputs, None, (), original, None)
+    memory, assignment, request = projected.messages
+    assert json.loads(memory["content"].splitlines()[1]) == {
+        "pinned": ["Keep headers"], "topics": ["Format"], "decisions": {"Format": "Use ISO-8601"},
+    }
+    assert json.loads(assignment["content"].splitlines()[1]) == {"your_task": "Export"}
+    assert "Stay within your assignment" in projected.system
+    assert "Coordinator" not in projected.system
+    assert original.messages == [request]
+    assert usage["estimated_input_tokens"] > 0
 
 
 def test_messages_for_api_filters_snipped_messages() -> None:

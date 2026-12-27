@@ -584,6 +584,15 @@ class Coordinator:
         with self._lock:
             return sum(not work.blocked_by for work in self._active.values())
 
+    def routing_context(self) -> dict:
+        """Only the routing facts visible to the Coordinator on this turn."""
+        routing = {}
+        if threads := self.recent_threads():
+            routing["recent"] = threads
+        if plans := self.pending_plans():
+            routing["unfinished_plans"] = plans
+        return routing
+
     def recent_threads(self):
         """Bound the routing context without scanning saved transcripts on each request."""
         with self._lock:
