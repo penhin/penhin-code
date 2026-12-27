@@ -648,8 +648,6 @@ def execute(session, command, directory):
         return session.run()
     decision = command.get("decision")
     if decision is not None:
-        if decision not in ("approve", "deny"):
-            raise ValueError("无效审批决定。")
         return session.reply_permission(command["request"], approved=decision == "approve")
     return session.reply_question(command["request"], command["text"])
 
@@ -709,6 +707,17 @@ def dispatch(command, stream):
     identifier = command.get("session")
     if not identifier and op != "run":
         raise ValueError("缺少会话编号。")
+    # Reject mixed actions before connecting or loading a writable session.
+    decision = command.get("decision")
+    if op == "reply":
+        if not command.get("request") or (decision is None) == (command.get("text") is None):
+            raise ValueError("请指定请求编号，并仅提交审批决定或回答。")
+        if decision not in (None, "approve", "deny"):
+            raise ValueError("无效审批决定。")
+    elif decision is not None or command.get("request") is not None:
+        raise ValueError("请使用答复操作处理待办请求。")
+    if op == "continue" and command.get("text", "").strip():
+        raise ValueError("继续执行时不能提交新消息。")
     if op == "run" and not command.get("images") and not command.get("text", "").strip():
         raise ValueError("请输入消息或添加图片。")
     with closing(ModelManager()) as manager:

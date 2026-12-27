@@ -351,7 +351,8 @@ impl Host {
             return Err("无法向宿主发送请求。".into());
         }
         self.active.lock().unwrap().get_mut(&id).unwrap().input = Some(pipe);
-        let response = read_response(BufReader::new(child.stdout.take().unwrap()), &mut emit);
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let response = read_response(&mut output, &mut emit);
         // EOF asks the host to cancel if the webview closed or the stream broke.
         self.active
             .lock()
@@ -360,6 +361,14 @@ impl Host {
             .unwrap()
             .input
             .take();
+        // Close stdin before checking EOF. A result is provisional until the
+        // child has finished writing and exited successfully.
+        let response = response.and_then(|result| match output.fill_buf() {
+            Ok([]) => Ok(result),
+            Ok(_) => Err("宿主在返回结果后仍有输出，请核对会话状态。".into()),
+            Err(error) => Err(error.to_string()),
+        });
+        drop(output);
         let status = child.wait().map_err(|e| e.to_string())?;
         let result = response?;
         if !status.success() {
@@ -375,15 +384,34 @@ fn read_response(
     reader: impl BufRead,
     emit: &mut impl FnMut(Value) -> Result<(), String>,
 ) -> Result<Value, String> {
+    let mut session = None;
     for line in reader.lines() {
         let event: Value = serde_json::from_str(&line.map_err(|e| e.to_string())?)
             .map_err(|_| "无法解析宿主响应，请检查宿主版本。")?;
         match event["type"].as_str() {
-            Some("result") => return Ok(event),
+            Some("result") => {
+                if let Some(id) = session {
+                    if event["session"] != id
+                        || !event["status"].is_string()
+                        || !event["turns"].is_array()
+                    {
+                        return Err("宿主返回的会话不匹配或不完整。".into());
+                    }
+                }
+                return Ok(event);
+            }
             Some("error") => {
                 return Err(event["message"].as_str().unwrap_or("宿主执行失败").into())
             }
-            Some("delta" | "session" | "step" | "auth_url" | "subscription") => emit(event)?,
+            Some("session") => {
+                let id = event["session"].as_str().filter(|id| !id.trim().is_empty());
+                if session.is_some() || id.is_none() {
+                    return Err("宿主返回了重复或无效的会话编号。".into());
+                }
+                session = id.map(str::to_owned);
+                emit(event)?;
+            }
+            Some("delta" | "step" | "auth_url" | "subscription") => emit(event)?,
             _ => return Err("未知的宿主事件。".into()),
         }
     }
@@ -512,6 +540,44 @@ mod tests {
             read_response(&error[..], &mut |_| Ok(())).unwrap_err(),
             "operation failed"
         );
+    }
+
+    #[test]
+    fn only_one_final_frame_followed_by_a_clean_exit_completes_an_exchange() {
+        let cases: Value =
+            serde_json::from_str(include_str!("../tests/chat-protocol.json")).unwrap();
+        let host = Host::default();
+        let script = r#"
+import json, sys
+case = json.loads(sys.stdin.readline())
+for frame in case["frames"]:
+    print(json.dumps(frame))
+    if frame["type"] == "delta" and "control" in case:
+        assert json.loads(sys.stdin.readline()) == case["control"]
+sys.exit(case.get("exit", 0))
+"#;
+        let exchange = |case: &Value| {
+            host.exchange(1, None, script, case, |event| {
+                if event["type"] == "delta" {
+                    if case["channelClosed"] == true {
+                        return Err("channel closed".into());
+                    }
+                    if case.get("control").is_some() {
+                        assert!(host.cancel(Some(1)));
+                    }
+                }
+                Ok(())
+            })
+        };
+        for case in [&cases["complete"], &cases["cancelled"]] {
+            let request: Request = serde_json::from_value(case["request"].clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), case["request"]);
+            assert_eq!(exchange(case).unwrap(), case["frames"][2]);
+        }
+        for case in cases["invalidStreams"].as_array().unwrap() {
+            assert!(exchange(case).is_err(), "{}", case["name"]);
+            assert!(!host.busy());
+        }
     }
 
     #[test]

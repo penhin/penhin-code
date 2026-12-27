@@ -114,10 +114,17 @@ async function exchange(path, request, observe, t) {
   renderNav()
   if (job === currentJob()) taskStatus()
   const events = new Channel()
+  let announced,
+    invalidSession = false
   events.onmessage = (event) => {
-    if (jobs.get(path) !== job) return
+    if (jobs.get(path) !== job || invalidSession) return
     if (event.type === 'session') {
-      if (job === currentJob()) renderPermission(event.permission)
+      if (announced || !event.session || (request.session && event.session !== request.session)) {
+        invalidSession = true
+        return
+      }
+      announced = event.session
+      if (event.permission && job === currentJob()) renderPermission(event.permission)
       if (!job.cancelRequested) job.message = tr('正在处理…', 'Working…')
       if (job === currentJob()) taskStatus()
     }
@@ -126,6 +133,12 @@ async function exchange(path, request, observe, t) {
   }
   try {
     const result = await invoke('exchange', { id, path, request, events })
+    if (observe || request.op === 'read' || request.op === 'rename') {
+      const expected = request.session || announced
+      if (invalidSession || !result?.session || (expected && result.session !== expected) ||
+          !Array.isArray(result.turns) || typeof result.status !== 'string')
+        throw new Error(tr('会话不匹配或响应不完整，请刷新确认。', 'Unexpected chat response. Refresh to check its state.'))
+    }
     if (result.permission && (currentJob() === job || !project)) renderPermission(result.permission)
     return result
   } finally {
@@ -184,13 +197,11 @@ async function run(command, preserveDraft = false) {
   if (last) timeline.lastElementChild.outerHTML = turnHTML(live, t.liveIndex)
   else timeline.insertAdjacentHTML('beforeend', turnHTML(live, t.liveIndex))
   scrollEnd()
-  let received = false,
-    frame = 0
+  let frame = 0
   function observe(event) {
     if (event.type === 'subscription') return recordUsage(event.usage)
     if (event.type === 'session') {
       t.id = event.session
-      received = true
       return
     }
     if (event.type === 'step') {
@@ -222,9 +233,9 @@ async function run(command, preserveDraft = false) {
     p.threads.splice(p.threads.indexOf(t), 1)
     p.threads.unshift(t)
   } catch (error) {
-    // A session event can precede irreversible tool calls. Reconcile with
-    // persisted state, never replay a tool decision or a partial run.
-    if (received) {
+    // The channel may have failed before delivering the session event. If
+    // we know the ID, reconcile with a read even when no progress arrived.
+    if (t.id) {
       try {
         updateThread(t, await exchange(p.path, { op: 'read', session: t.id }))
       } catch {
