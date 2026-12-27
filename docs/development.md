@@ -61,6 +61,10 @@ Rust 按工作区的规范路径管理 Python 子进程，每个工作区有独�
 
 使用 `PENHIN_PYTHON` 时，解释器里的 Penhin Code 需要与桌面脚本同步更新。缺少共享连接选择或 Solo 打开接口时，工作区请求会提示升级。旧宿主缺少历史查询接口时，关联任务的补丁显示不可用。更新无需迁移会话或统计库。
 
+修改对话协议时，同步检查 Python、Rust 和 WebView 共用的[请求与事件样例](../clients/desktop/tests/chat-protocol.json)。宿主在执行前拒绝混合操作。Rust 收到唯一终帧并确认子进程正常退出后才返回结果。已有会话断流时，界面先重读检查点。重读失败就保留草稿，等待用户刷新，禁止自动重放审批或命令。
+
+文件工具在预检时生成 `preview_stats`，随待审批请求保存文件数和增删行数。桌面只转发与目标数量相符的有效统计。旧请求仍可从原预览标题读取统计，无法识别的内容按原文显示。批准后照常执行快照校验。
+
 Solo 新任务在已有的会话检查点保存起始消息位置和报告编号。审批、答复和继续执行沿用同一个编号。压缩时只保留能对应到原请求的关联。读取历史通过 `Conversation` 和 `CodingReport` 核对会话、报告和工具调用编号。桌面端按轮显示执行状态、净变化和命令退出码，文件工具的累计编辑量单独展示。旧记录无法可靠对应时保留未知状态，不按消息标题、文件时间或当前工作树补算。原始命令参数、文件摘要和命令输出不进入步骤历史。
 
 历史列表与重开共用[宿主历史查询](../src/agent/history.py)。终端和 JSON 保留唯一前缀和自定义会话目录。桌面按默认目录和完整 ID 打开 Solo，先检查目录、索引和检查点，再交给内核加载。归档可读，历史补丁只查未归档的会话。读取不会取得执行权。改名、归档和计划等元数据修改与同会话执行共用写锁，过期答复或待办期间误发的新任务不会改写上一轮的报告。
@@ -74,7 +78,7 @@ Solo 新任务在已有的会话检查点保存起始消息位置和报告编号
 ```sh
 uv run --no-sync cargo test --locked --manifest-path clients/desktop/Cargo.toml --no-default-features --lib
 uv run --no-sync python -m pytest -q clients/desktop/tests
-node --test clients/desktop/tests/conversation.test.cjs
+node --test clients/desktop/tests/*.test.cjs
 ```
 
 界面测试可在能加载 Playwright 和 Chromium 的 Node.js 环境中运行 `node clients/desktop/tests/workspace.browser.cjs` 和 `node clients/desktop/tests/models.browser.cjs`。前者验证并行对话、审批、重试、归档、附件和应用内更新。后者验证不同工作区的模型、推理强度、订阅和余额。两者均使用模拟宿主。Markdown 渲染使用随包分发的 Marked 和 highlight.js，更新时同步维护[版本和许可](../clients/desktop/ui/vendor/LICENSE.txt)。当前 Core 只接受文本查询，桌面端将图片保存在会话目录，并在模型请求编码时加入图片。Core 支持跨服务商的图片输入后应移除这层适配。
@@ -120,7 +124,8 @@ Windows 和 Linux 桌面版共用 `desktop-vX.Y.Z` 标签。推送前同步桌�
 
 ### 容易遗漏的边界
 
-- **精简上下文**时，分别检查模型请求和原始会话记录。[Session](../src/agent/session.py) 按角色和状态提供工具，[context.py](../src/agent/context.py) 构造请求。恢复会话前先核实结果未知的外部写入。
+- **精简上下文**时，分别检查模型请求和原始会话记录。[Session](../src/agent/session.py) 将本轮权限说明、计划、记忆和角色信息传给 [`RequestInputs`](../src/agent/context.py)。`prepare_context` 无需读取完整会话。恢复会话前先核实结果未知的外部写入。
+- **调整工具范围**时，由[调度器](../src/coordinator/scheduler.py)选择协作工具，[扩展管理器](../src/modules.py)控制插件工具可见性。即使工具可见，[权限策略](../src/permissions.py)仍检查本轮拒绝、私有输入、分工和失败的必要检查。工具执行前还要校验实际路径和参数。
 - **续读文件**时，沿用 `snapshot_id`，把 `next_offset` 原样传给 `offset`。普通文本按行，超长行用从 1 开始的「行:列」，列按 Unicode 码点计算。目录按条目，`output:` 日志按 UTF-8 字节。
 - **命令授权**绑定工作区、工具指纹和执行参数。简单命令链只保存待确认项，仍将整条原文交给 Shell。人工通过后重做预检，同一调用免去二次模型审核。允许从执行失败中恢复，尊重用户在本轮的拒绝。
 - **智能审批**参照 [Claude Code 的客户端判断顺序](https://code.claude.com/docs/en/permission-modes#how-auto-mode-evaluates-actions)。用 [会话测试](../tests/tools/test_auto_review.py) 分别核对本地放行、整批审核、用户决定和实际落盘。只读测试要把同一种操作放进不同管道和条件分支，再加入写入、执行或不确定的步骤。模拟模型能验证请求次数和内容，不能衡量线上误判率。
@@ -151,5 +156,7 @@ uv build
 ```
 
 [CI](../.github/workflows/test.yml) 在 Linux、Windows 和 macOS 上运行测试并从仓库外检查已安装的 wheel。联调两份制品时，用实际路径运行 `python tests/wheel_smoke.py --core-wheel CORE_WHEEL --host-wheel HOST_WHEEL`。
+
+其中 `desktop` 作业核对两份平台锁中的内核 wheel 和摘要，将它与本次构建的宿主一起安装，复验跨端恢复、桌面适配器和三组浏览器场景。原生窗口、系统安装和升级仍需按[桌面打包指南](../clients/desktop/packaging/README.md)单独验证。
 
 同步[版本](../pyproject.toml)和 [CHANGELOG](../CHANGELOG.md)。手动运行[发布工作流](../.github/workflows/publish.yml)可验证构建。推送匹配的 `v<版本>` 标签会触发 PyPI 发布和 GitHub Release。

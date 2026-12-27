@@ -43,6 +43,8 @@
 
 ### Fixed
 
+- A stale approval reply can no longer overwrite a completed task report when two clients open the same session.
+- Desktop checks the saved conversation after a broken connection and keeps drafts and attachments if the refresh fails. Refreshing never resends an approval or command.
 - Typing or pasting feedback during plan review opens the editor and keeps planning active.
 - Resending recalled prompts preserves separate commands, task guidance and queued work. Unsent draft text stays in the editor.
 - Workers can correct mistakes in isolated worktrees and rerun the assigned check before publishing.

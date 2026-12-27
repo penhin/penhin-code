@@ -1,10 +1,19 @@
 # 0002 全仓架构盘点与分阶段重构方案
 
-**状态为提议，待审阅。** 2026-12-27。本文记录工作树基线和实施顺序，不改变[已采纳的 0001](0001-client-boundaries.md)，也不代表下列重构已完成。术语沿用 [CONTEXT.md](../../CONTEXT.md)。文中的「内核」指外部依赖 Penhin，「编程宿主」指本仓 Python 共有逻辑，「桌面适配器」指 `clients/desktop/host.py` 等入口。文件行号按本次工作树，后续以符号为准。
+**实施中，2026-12-28 更新。** 客户端边界沿用[已采纳的 0001](0001-client-boundaries.md)。术语见 [CONTEXT.md](../../CONTEXT.md)。「内核」指外部依赖 Penhin，「编程宿主」指本仓 Python 共有逻辑，「桌面适配器」指 `clients/desktop/host.py` 等入口。
 
-建议先把**同一审批被两个实例打开后，旧实例能覆盖完成报告**写成跨入口回归，再保护报告写入。随后让三端共用命令证据和待办判断。CLI 保留终端和协作体验，桌面保留本机窗口与只读审阅，JSON 继续服务脚本。三者都通过编程宿主解释同一工作区里的事实。
+## 实施进度
 
-阅读顺序为 [A 基线](#a-盘点基线) → [B 调用链](#b-现有调用链) → [C 目标](#c-目标架构) → [D 迁移](#d-迁移计划) → [E 验收](#e-验证与完成定义)。A、B 为实查，C、D、E 为建议，除明确标为已存在的接口、测试外均待实施。
+| 阶段 | 已落实的边界 | 复验入口与限制 |
+| --- | --- | --- |
+| 0–1　会话写入 | 同一会话的执行与元数据修改共用写锁。重读版本后才可写入，B5 的旧答复无法再覆盖完成报告。 | `tests/agent/test_session_writers.py`、`tests/test_core_host.py`。混用不遵守写锁的旧进程仍有风险。 |
+| 2–3　证据与恢复 | `command_facts` 统一命令顺序和退出码，`Session.next_action` 为终端、JSON 和桌面提供下一步操作。 | `tests/agent/test_coding_workflows.py`、`tests/cli/test_recovery.py`、桌面 `test_host.py`。旧记录缺少证据时保留未知状态。 |
+| 4　历史与桌面协议 | `load_for_review` 只按完整 ID 读取可审阅的历史。Python、Rust 和界面共用对话样例。文件审批保存统计并兼容旧预览。断流后优先重读，无法确认状态时保留草稿并等待刷新。 | `tests/test_package_boundaries.py`、桌面 `tests/chat-protocol.json` 和 `workspace.browser.cjs`。 |
+| 5　连接与生命周期 | 各对话入口共用 `provider_connection` 和 `connect_model` 的来源规则。设置、用量查询和模型连接各自管理凭据用途。 | `tests/test_model_environment.py`、`tests/test_model_lifecycle.py` 和桌面设置测试。使用离线服务商。 |
+| 6　执行与协作 | `prepare_context` 只接收所需数据。`permissions.py` 判断本轮拒绝和工作区限制，调度器与成员管理工具和交接，扩展管理器控制插件工具可见性。 | `tests/agent`、`tests/test_permissions.py`、`tests/coordinator`、`tests/test_enhancements.py`。插话与审批附言仍需[内核适配](../development.md#升级-penhin-内核)。 |
+| 7　交付验证中 | 常规 CI 已配置桌面锁文件、wheel 和跨端恢复检查。本地已验证 Linux 原生窗口、两平台打包与测试签名、Windows 内置宿主。 | Linux 用修复草稿问题前的源码模拟旧版，离线升级后原审批只执行一次。仍需验证 Windows 原生窗口与安装升级、真实下载和系统授权流程，以及托管 CI。 |
+
+[A 基线](#a-盘点基线)和 [B 调用链](#b-现有调用链)保留 2026-12-27 盘点时的工作树、行号和失败现象。查当前实现请按符号定位。[C 目标](#c-目标架构)、[D 迁移](#d-迁移计划)和 [E 验收](#e-验证与完成定义)记录原方案、顺序和完成条件。
 
 ## A 盘点基线
 
@@ -221,7 +230,7 @@ flowchart TD
 
 ## D 迁移计划
 
-以下全部未实施。按已复现影响、跨入口收益和改动风险排序。每行可独立验收，首批为 0–3。先固定对外行为，再替换内部读取或写入路径。除明确列出的 B5 修复外，差异需单独审查。回退指切回上一版实现或制品，保留工作树、用户数据和失败证据。
+原计划按已复现影响、跨入口收益和改动风险排序。每行可独立验收，首批为 0–3。先固定对外行为，再替换内部读取或写入路径。除明确列出的 B5 修复外，差异需单独审查。回退指切回上一版实现或制品，保留工作树、用户数据和失败证据。
 
 ### D1 第一批跨入口切片
 
@@ -245,9 +254,9 @@ flowchart TD
 
 ## E 验证与完成定义
 
-以下为后续实施时的验收路径。A3 仅代表本轮基线。优先复用 `tests/helpers.py:Provider`、`tests/terminal.py`、`tests/test_core_host.py:invoke` 与桌面测试的子进程夹具。每个端到端场景使用独立用户目录和临时工作区，同一场景内按需跨进程重开。比较落盘事实、命令次数和用户所见。
+以下场景用于迁移验收和后续复验。A3 仅代表最初基线。优先复用 `tests/helpers.py:Provider`、`tests/terminal.py`、`tests/test_core_host.py:invoke` 与桌面测试的子进程夹具。每个端到端场景使用独立用户目录和临时工作区，同一场景内按需跨进程重开。比较落盘事实、命令次数和用户所见。
 
-| 编号 | 后续验收场景和现有测试锚点 |
+| 编号 | 验收场景和测试入口 |
 | --- | --- |
 | E1 入口 | B1 子进程矩阵加 `--once` 待答、交互启动、帮助/补全、插件命令和 Ctrl+O。核对标准流、状态、码、草稿及无模型只读。跑 `tests/cli`、`tests/test_core_host.py`、`tests/test_package_boundaries.py`。 |
 | E2 审批 | 扩展 `tests/test_core_host.py:86` 已有的 JSON 发起、桌面读、CLI 检查、JSON 批准、桌面重读。补 CLI 发起后桌面批准、桌面发起后 CLI 拒绝，重开确认文件只按决定变化。换错误 ID、问题回答、变更快照和 B5 两实例/进程。配合 `test_approval_feedback.py`、`test_minimal_planning.py`、桌面 `test_host.py`。 |
@@ -257,4 +266,4 @@ flowchart TD
 | E6 共有逻辑 | 跑 `tests/test_{config,host_auth,model_environment,model_lifecycle,provider_models,permissions,modules}.py`、`tests/{agent,tools,coordinator}` 及桌面设置、用量和订阅测试。核只读计划、拒绝后重试、私有输入、失败检查阻断和修正后只放行一次。离线夹具不得访问真实账号。 |
 | E7 制品 | 根套件与 history 分跑，桌面套件显式运行。按[开发指南](../development.md)在 CI 验证仓库外两条命令、无界面导入及 wheel。按[桌面打包指南](../../clients/desktop/packaging/README.md)核 Linux 默认特性全部目标和双平台嵌入式解释器、SQLite、模型资料、离线启动与升级校验。记录未覆盖平台。 |
 
-**完成判定**　每阶段交付可独立回退的变更、通过的关联测试和明确的未验证项。只有旧会话与配置可直接重开、三端契约与故障场景通过、无未解释的副作用或权限差异、原生与制品验证齐全，并移除已被替代的重复路径后，才可称全仓迁移完成。按需在原指南更新用户可见结论，长期决策另行确认。当前只有 A、B 的盘点和这份提案已完成。下一线程从阶段 0 的 B5 回归开始，首个实现边界是报告写入权。
+**完成判定**　每阶段交付可独立回退的变更、通过的关联测试和明确的未验证项。只有旧会话与配置可直接重开、三端契约与故障场景通过、无未解释的副作用或权限差异、原生与制品验证齐全，并移除已被替代的重复路径后，才可称全仓迁移完成。按需在原指南更新用户可见结论，长期决策另行确认。当前覆盖范围见[实施进度](#实施进度)。
