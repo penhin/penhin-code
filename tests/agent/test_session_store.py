@@ -41,7 +41,12 @@ def test_next_action_is_local_and_readable_during_execution_and_shutdown(make_ru
     assert len(provider.requests) == 1 and not (tmp_path / "note").exists()
 
 
-def test_checkpoint_reads_are_bounded_when_a_writer_keeps_committing(make_runner, monkeypatch):
+def test_legacy_checkpoint_reads_are_bounded_when_a_writer_keeps_committing(make_runner, monkeypatch):
+    # Exercise the two-read fallback even when developing with Session.snapshot().
+    from penhin_code.agent._legacy_store import local_checkpoint
+
+    monkeypatch.setattr("penhin_code.agent.history.local_checkpoint", local_checkpoint)
+    monkeypatch.setattr("penhin_code.agent.session.local_checkpoint", local_checkpoint)
     runner, _ = make_runner(call("write", {"path": "note", "content": "hello"}))
     runner.run("write")
     original = runner.input_request
@@ -131,6 +136,29 @@ def test_archived_conversation_cannot_be_deleted_after_another_owner_restores_it
         session.delete_archived()
     assert open_session(tmp_path, other.id).state == other.state
     assert session.report.path.exists()
+
+
+@pytest.mark.parametrize("case", ["unexpected", "linked_report", "linked_image", "linked_checkpoint"])
+def test_rejected_archive_deletion_keeps_the_whole_conversation(make_runner, tmp_path, case):
+    session, _ = make_runner(text("saved"))
+    session.run("keep the report and attachments")
+    session.set_archived(True)
+    directory = session.conversation().directory
+    image = directory / ("a" * 32 + ".images")
+    image.write_text("saved image")
+    report = session.report.path
+    if case == "unexpected":
+        (directory / "unknown").write_text("other data")
+    else:
+        (tmp_path / "outside").hardlink_to({
+            "linked_report": report, "linked_image": image, "linked_checkpoint": directory / "0.json",
+        }[case])
+
+    with pytest.raises(ValueError):
+        session.delete_archived()
+
+    assert report.exists() and image.read_text() == "saved image"
+    assert open_session(tmp_path, session.core.id).state == session.core.state
 
 
 @pytest.mark.parametrize("case", ["managed", "custom_store", "unexpected_report", "linked_lock"])

@@ -18,14 +18,19 @@ from threading import Event, Lock, RLock
 from typing import Annotated, Callable, Iterator, Literal, TYPE_CHECKING, TypedDict
 from uuid import uuid4
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 from penhin import (
-    Agent, AuthenticationRequired, AutoCompaction, CancellationToken, Context,
+    AuthenticationRequired, AutoCompaction, CancellationToken, Context,
     FileSessionStore, InterruptedTool, ModelClient, Permission, PluginRuntime, ResourceBudget, RunResult,
     Session as CoreSession, SessionConflict, SessionView, Tool, ToolInput, ToolResult, ToolWait, load_plugin,
     redact_text, tool,
 )
 from pydantic import Field, model_validator
+
+try:
+    from penhin import Agent, InputBatch
+except ImportError:  # Published Penhin 0.1.2 only.
+    from ._legacy_agent import LegacyAgent as Agent, InputBatch
 
 from penhin_code.agent.context import (
     ASIDE_INPUT_TOKENS, WORKER_REPORT_PREFIX, Aside, RequestInputs, create_compactor, instructions_changed,
@@ -33,9 +38,10 @@ from penhin_code.agent.context import (
 )
 from penhin_code.agent.history import (
     Conversation, checked_session_store, clarification_data, conversation_status,
-    load_solo, local_checkpoint, session_store,
+    load_solo, local_checkpoint, local_files, lookup_call, session_store,
 )
 from penhin_code.agent.report import CodingReport
+from penhin_code.atomic_io import UnsafeStatePath, local_state_path
 from penhin_code.coordinator.tasks import TaskPlan
 from penhin_code.permissions import (
     ApprovalAction, ApprovalFlow, decline_key, normalize_permission_mode, remote_fingerprints, was_declined,
@@ -249,65 +255,20 @@ class Steering:
     def take(self) -> list[str]:
         return list(self.drain().values())
 
-    def restore(self, messages: dict[int, str]) -> None:
+    def take_input(self) -> InputBatch | None:
+        """Reserve the queue for one checkpoint, preserving urgency on failed saves."""
         with self._lock:
-            self._messages = messages | self._messages
+            if not self._messages:
+                return None
+            messages, self._messages = self._messages, {}
+            urgent, self._urgent = self._urgent, set()
 
+        def restore():
+            with self._lock:
+                self._messages = messages | self._messages
+                self._urgent.update(urgent)
 
-class _SteerableAgent(Agent):
-    # Penhin 0.1.2 has no public pre-turn input hook. Keep both internal calls here
-    # until the core can accept user messages under its existing exclusive lease.
-    steering: Steering | None = None
-    _rejection: tuple[str, str] | None = None
-
-    async def resume(self, session, request_id, answer, *, cancellation=None) -> RunResult:
-        if isinstance(answer, ApprovalFeedback):
-            reason = bound_text(redact_text(answer.text), max_bytes=4_000, max_lines=80).text
-            self._rejection = (request_id, reason)
-            answer = False
-        try:
-            return await super().resume(session, request_id, answer, cancellation=cancellation)
-        finally:
-            self._rejection = None
-
-    async def _finish_call(self, session: CoreSession, result: ToolResult) -> None:
-        # Core accepts only bool for permission replies. Attach the reason to
-        # the same durable result until resume supports a reason directly.
-        if self._rejection and result.error == "permission_denied" and result.value is None:
-            pending_id, reason = self._rejection
-            wait = session.inspect().waiting
-            if wait and wait.id == pending_id and wait.kind == "permission":
-                result = result.model_copy(update={"value": {"user_feedback": reason}})
-        await super()._finish_call(session, result)
-
-    async def _model_turn(self, session: CoreSession, token: CancellationToken) -> None:
-        updates = self.steering
-        if updates is not None:
-            await self._accept_steering(session, token, updates)
-        await super()._model_turn(session, token)
-        # A text-only answer would otherwise end the task and reset its approval history.
-        if updates is not None and updates.pending and not session.state.pending:
-            await self._accept_steering(session, token, updates)
-
-    @staticmethod
-    async def _accept_steering(session: CoreSession, token: CancellationToken, updates: Steering) -> None:
-        token.check()
-        messages = updates.drain()
-        if not messages:
-            return
-
-        def append(state):
-            state.messages.extend({"role": "user", "content": text} for text in messages.values())
-            state.needs_response = True
-
-        revision = session.revision
-        try:
-            await session._acommit(append)
-        finally:
-            # A cancelled save can still publish a checkpoint before it returns.
-            if session.revision == revision:
-                updates.restore(messages)
-        token.check()
+        return InputBatch(tuple(messages.values()), restore)
 
 
 class Session:
@@ -353,7 +314,6 @@ class Session:
         self._streamed = False
         self._unanswered_start: int | None = None
         self._read_for_assignment = False
-        self._approved_call = None
         self._instruction_versions: dict[str, str] = {}
         self.cancellation = CancellationToken()
         self._report_id = None
@@ -362,7 +322,8 @@ class Session:
         self._reduced_results = {}
         self.workspace.on_command = lambda value: self.report.record("commands", value)
         self.workspace.on_output = lambda **data: self._notify("tool_output", **data)
-        self.agent = _SteerableAgent(
+        self._steering: Steering | None = None
+        self.agent = Agent(
             model,
             tools=self._host_tools(),
             plugins=self._agent_plugins(),
@@ -379,17 +340,19 @@ class Session:
     def steering(self, updates: Steering):
         """Keep the same input channel across tool approvals and clarification."""
         with self._lock:
-            self.agent.steering = updates
+            self._steering = updates
+            self.agent.take_input = updates.take_input
             self.workspace.interrupt_search = updates.has_urgent
             try:
                 yield
             finally:
                 self.workspace.interrupt_search = None
-                self.agent.steering = None
+                self.agent.take_input = None
+                self._steering = None
 
     @property
     def steering_active(self) -> bool:
-        return self.agent.steering is not None
+        return self._steering is not None
 
     def side_question(
         self, question: str, *, input_tokens: int = ASIDE_INPUT_TOKENS, output_tokens: int | None = None,
@@ -568,40 +531,39 @@ class Session:
         def remove():
             saved = self._idle_solo()
             directory = saved.directory
-            if (directory is None or saved.workspace != str(self.workspace.root)
-                    or self.workspace.storage_root != self.workspace.root
-                    or directory != session_store(self.workspace.root).directory / saved.id):
+            root = self.workspace.root
+            if (directory is None or saved.workspace != str(root) or self.workspace.storage_root != root
+                    or self.core.store.directory != session_store(root).directory):
                 raise ValueError("Deletion requires the workspace's default session store")
-            # Until FileSessionStore supports deletion, recognize only its own
-            # checkpoints, the host's reports and the existing image sidecars.
+            if self.core.state.metadata.get("archived") is not True:
+                raise ValueError("Only archived conversations can be deleted")
+            # Validate the host's files before committing the deletion. A rejected
+            # revision or unknown checkpoint must leave all reports untouched.
             report = self.report.path.parent
-            lock = directory / ".lock"
-            if (directory.resolve() != directory or report.resolve() != report or lock.is_symlink()
-                    or lock.exists() and lock.stat().st_nlink != 1):
-                raise ValueError("Linked session files cannot be deleted")
-            with FileLock(str(lock), timeout=2), self.core.exclusive():
-                contents = list(directory.iterdir())
-                reports = list(report.iterdir()) if report.exists() else []
-                if (self.core.state.metadata.get("archived") is not True
-                        or any(p.is_symlink() or not p.is_file() for p in contents + reports)
-                        or any(not re.fullmatch(r"(?:[0-9]+\.json|\.head|\.lock|[a-f0-9]{32}\.images)", p.name)
-                               for p in contents)
-                        or any(not re.fullmatch(r"(?:[a-f0-9]{32}|latest)\.json", p.name) for p in reports)):
-                    raise ValueError("Only archives containing known session files may be deleted")
-                for path in reports + contents:
-                    if path != lock:
-                        path.unlink()
-                if report.exists():
-                    report.rmdir()
-            lock.unlink(missing_ok=True)
-            directory.rmdir()
+            try:
+                local_state_path(root, directory, directory=True)
+                images = {p.name for p in directory.glob("*.images") if re.fullmatch(r"[a-f0-9]{32}\.images", p.name)}
+                has_reports = local_state_path(root, report, directory=True)
+                reports = list(report.iterdir()) if has_reports else []
+                for path in reports:
+                    local_state_path(report, path)
+                    if not re.fullmatch(r"(?:[a-f0-9]{32}|latest)\.json", path.name):
+                        raise ValueError("Unknown report file")
+                with self.core.exclusive():
+                    local_files(self.core.store).delete(saved.id, expected_revision=saved.revision, sidecars=images)
+            except UnsafeStatePath as error:
+                raise ValueError("Linked session files cannot be deleted") from error
             self.cancel(closing=True)
+            for path in reports:
+                path.unlink()
+            if has_reports:
+                report.rmdir()
 
         self._write(remove)
 
     def status(self) -> SessionStatus:
         """A display snapshot; safe to read while a model call holds the run lock."""
-        from penhin.context.tokens import estimate_message_tokens
+        from penhin.context.tokens import estimate_trailing_tokens
         from penhin_code.models import configured_provider, configured_model
 
         model = self.model
@@ -611,7 +573,7 @@ class Session:
         state, view = local_checkpoint(self.core)
         used = self.context_usage.get("estimated_input_tokens")
         if used is None:
-            used = sum(estimate_message_tokens(m) for m in self.project_snips(state.messages, state.metadata))
+            used = estimate_trailing_tokens(self.project_snips(state.messages, state.metadata), 0)
         return SessionStatus(
             view.session_id, view.revision, state.metadata.get("name", ""),
             conversation_status(view, state.metadata), provider or "not configured",
@@ -878,15 +840,11 @@ class Session:
             return await self._advance(new_turn=False)
         # Core revalidates the call on resume. Keep preflight, skip a second model verdict.
         if wait.kind == "permission" and answer:
-            self._approved_call = wait.call_id
             self._instruction_versions = wait.payload.get("instruction_versions", {})
-        try:
-            result = await self.agent.resume(
-                self.core, wait.id, reply if isinstance(reply, ApprovalFeedback) else answer,
-                cancellation=self.cancellation,
-            )
-        finally:
-            self._approved_call = None
+        if isinstance(reply, ApprovalFeedback):
+            reason = bound_text(redact_text(reply.text), max_bytes=4_000, max_lines=80).text
+            answer = Permission("deny", {"user_feedback": reason})
+        result = await self.agent.resume(self.core, wait.id, answer, cancellation=self.cancellation)
         return self._after_run(result)
 
     @property
@@ -1019,16 +977,17 @@ class Session:
 
     @property
     def tools(self) -> tuple[Tool, ...]:
-        return (*self.agent.tools, *self.agent.plugins.catalog().values())
+        return tuple(self.agent.catalog().values())
 
-    def _permission(self, item, arguments, _context):
+    def _permission(self, item, arguments, context):
         # The user's approval for this exact call still gets normal preflight.
-        updates = self.agent.steering
-        if not updates or (self._approved_call is not None and self._approved_call == _context.invocation_id):
-            return self._tool_permission(item, arguments, _context)
-        return updates.guard(lambda: self._tool_permission(item, arguments, _context))
+        approved = context.approved if hasattr(context, "approved") else self.agent.is_approved(context)
+        updates = self._steering
+        if not updates or approved:
+            return self._tool_permission(item, arguments, approved)
+        return updates.guard(lambda: self._tool_permission(item, arguments, approved))
 
-    def _tool_permission(self, item, arguments, _context):
+    def _tool_permission(self, item, arguments, approved):
         changes_files = item.name in files.FILE_CHANGES
         workspace_tool = changes_files or item.name in {"bash", "run_required_check", "read"}
         required_check = self.member.required_check if self.member else None
@@ -1067,9 +1026,7 @@ class Session:
                     return Permission("deny", str(error))
         task = ""
         preexisting = initial_remotes = None
-        if self._approved_call is not None and self._approved_call == _context.invocation_id:
-            self._approved_call = None
-        elif self.permission_mode == "auto-review" and (item.name == "bash" or changes_files):
+        if not approved and self.permission_mode == "auto-review" and (item.name == "bash" or changes_files):
             # Only actual user turns and their steering, never tool output or earlier requests.
             state = self.core.state
             initial_remotes = state.metadata.get("review_remotes")
@@ -1147,15 +1104,9 @@ class Session:
         return self._reduced_results[key]
 
     def _call(self, call_id, name) -> ToolCall:
-        for message in reversed(self.messages):
-            if message["role"] == "assistant" and isinstance(message["content"], list):
-                for block in message["content"]:
-                    if block.get("type") == "tool_use" and block.get("id") == call_id:
-                        return ToolCall(
-                            name or block.get("name", ""),
-                            block.get("input", {}),
-                            call_id,
-                        )
+        block = lookup_call(self.core, call_id)
+        if block is not None:
+            return ToolCall(name or block["name"], block.get("input", {}), call_id)
         return ToolCall(name, {}, call_id)
 
     async def _observe(self, event):

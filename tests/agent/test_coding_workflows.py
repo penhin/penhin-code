@@ -298,6 +298,9 @@ def test_snipping_is_host_metadata_and_does_not_rewrite_execution_history(
     runner.force_snip_turns([1])
     assert runner.core.state.messages == original
     restored = Session(open_session(tmp_path, runner.core.id))
+    from penhin.context.tokens import estimate_trailing_tokens
+
+    assert restored.status().estimated_input_tokens == estimate_trailing_tokens(original[2:], 0)
     assert restored.messages[0]["_meta"]["snipped"]
     assert not restored.messages[2].get("_meta", {}).get("snipped")
     runner.run("continue")

@@ -79,6 +79,7 @@ def test_interrupted_steering_retains_exactly_one_copy(make_runner, monkeypatch,
     def interrupt_update(state, **kwargs):
         correction = state.messages and state.messages[-1]["content"] == "Only review"
         if correction and failure == "disk_full":
+            updates.submit("Also check documentation")
             raise OSError("disk full")
         save(state, **kwargs)
         if correction:
@@ -86,7 +87,7 @@ def test_interrupted_steering_retains_exactly_one_copy(make_runner, monkeypatch,
 
     def observe(kind, **data):
         if kind == "tool_finished":
-            updates.submit("Only review")
+            updates.submit("Only review", urgent=True)
 
     runner.on_event = observe
     monkeypatch.setattr(runner.core.store, "save", interrupt_update)
@@ -94,7 +95,8 @@ def test_interrupted_steering_retains_exactly_one_copy(make_runner, monkeypatch,
         if failure == "disk_full":
             with pytest.raises(OSError, match="disk full"):
                 runner.run("Review")
-            assert updates.take() == ["Only review"]
+            assert updates.has_urgent()
+            assert updates.take() == ["Only review", "Also check documentation"]
         else:
             assert runner.run("Review").status == "cancelled"
             assert updates.take() == []

@@ -134,10 +134,9 @@ def test_tool_preview_bounds_work_and_never_calls_arbitrary_representations():
             assert all(ui._terminal_width(line) <= width for line in rendered.splitlines())
 
 
-def test_tool_preview_redacts_before_truncation_and_removes_controls(monkeypatch):
+def test_tool_preview_redacts_before_truncation_and_removes_controls():
     from penhin.auth import secrets
 
-    monkeypatch.setattr(secrets, "_secret_values", set())
     secrets.register_secret("private-token-value")
     card = ui.Transcript().add_tool_call("bash", {
         "nested": [{"password": "never-print-me", "authorization": "never-print-this"}],

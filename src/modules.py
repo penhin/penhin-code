@@ -21,6 +21,11 @@ from zipfile import BadZipFile, ZipFile
 
 from penhin import Plugin, PluginRuntime, discover_plugins, load_plugin
 
+try:
+    from penhin.plugins import PluginHooks
+except ImportError:  # Penhin 0.1.2
+    from .agent._legacy_agent import PluginHooks
+
 
 @dataclass(frozen=True)
 class EnhancementModule:
@@ -243,23 +248,6 @@ def discover_enhancements() -> tuple[str, ...]:
     return tuple(sorted({name for name in discover_plugins() if _valid_name(name)}))
 
 
-class _PluginHooks:
-    """Keep active plugin lifecycle and context hooks when plugin tools are unavailable."""
-
-    def __init__(self, runtime: PluginRuntime):
-        self.runtime = runtime
-
-    @property
-    def active(self):
-        return self.runtime.active
-
-    def lease(self):
-        return self.runtime.lease()
-
-    def catalog(self):
-        return {}
-
-
 class EnhancementManager:
     """Map user IDs to activation instances; the caller owns and closes the runtime.
 
@@ -271,8 +259,8 @@ class EnhancementManager:
         self._runtime = runtime
         self._enabled: dict[str, Plugin] = {}
 
-    def agent_plugins(self, *, allow_tools: bool) -> PluginRuntime | _PluginHooks:
-        return self._runtime if allow_tools else _PluginHooks(self._runtime)
+    def agent_plugins(self, *, allow_tools: bool) -> PluginRuntime | PluginHooks:
+        return self._runtime if allow_tools else PluginHooks(self._runtime)
 
     def _active_bindings(self) -> dict[str, Plugin]:
         active = {plugin.name: plugin for plugin in self._runtime.active}

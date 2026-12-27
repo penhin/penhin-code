@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import ntpath
-import re
 from collections.abc import Iterator
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 from penhin import FileSessionStore, Session as CoreSession, SessionView, WaitRequest, redact_text
 
@@ -15,23 +13,21 @@ from penhin_code.atomic_io import UnsafeStatePath, local_state_path
 from penhin_code.coordinator.tasks import MAX_TITLE_CHARS
 from penhin_code.interaction import ToolCall
 
+if hasattr(FileSessionStore, "load_local"):
+    from penhin.session import UnsafeSessionPath
+
+    local_checkpoint = CoreSession.snapshot
+    lookup_call = CoreSession.lookup_call
+
+    def local_files(store: FileSessionStore) -> FileSessionStore:
+        return store
+else:
+    from ._legacy_store import LegacyFiles as local_files, UnsafeSessionPath, local_checkpoint, lookup_call
+
 
 def session_title(state, *, fallback="-") -> str:
     name = state.metadata.get("name") or next(visible_requests(state), fallback)
     return redact_text(" ".join(name.split()))[:MAX_TITLE_CHARS]
-
-
-def local_checkpoint(core: CoreSession):
-    """Pair local metadata and wait IDs without blocking on a busy writer."""
-    view = core.inspect()
-    state = core.state
-    if view.revision != state.revision:
-        # Copy history only once. If another commit overtook even the second
-        # inspection, suppress actions until the next read instead of spinning.
-        view = core.inspect()
-        if view.revision != state.revision:
-            view = SessionView(state.id, state.revision, "running")
-    return state, view
 
 
 def clarification_data(wait: WaitRequest | None, metadata: dict) -> dict | None:
@@ -66,7 +62,10 @@ class Conversation:
         self._state = state
         metadata = state.metadata
         self.id = state.id
-        self.directory = core.store.directory / state.id if isinstance(core.store, FileSessionStore) else None
+        self.revision = state.revision
+        self.directory = (
+            local_files(core.store).session_directory(state.id) if isinstance(core.store, FileSessionStore) else None
+        )
         self.workspace = metadata.get("workspace")
         self.solo = not any(metadata.get(field) for field in (
             "coordinator", "coordinator_id", "queued_task", "queued_followup", "task_plan",
@@ -172,21 +171,6 @@ def session_store(workspace: Path, state_dir: Path | None = None) -> FileSession
     return FileSessionStore(state_dir or workspace.resolve() / ".penhin" / "core-sessions")
 
 
-def _checked_checkpoint(store: FileSessionStore, identifier: str) -> CoreSession:
-    # Penhin currently reads .head and may fall back to an older full anchor.
-    # Keep these layout checks until the store supports link-safe loading.
-    reserved = getattr(ntpath, "isreserved", lambda name: PureWindowsPath(name).is_reserved())
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", identifier) or reserved(identifier):
-        raise UnsafeStatePath("Invalid session identifier")
-    directory = store.directory / identifier
-    if not local_state_path(store.directory, directory, directory=True):
-        raise KeyError(identifier)
-    for path in directory.iterdir():
-        if path.name.casefold() in (".head", ".lock") or path.suffix.casefold() == ".json":
-            local_state_path(directory, path)
-    return CoreSession.load(store, identifier)
-
-
 def checked_session_store(workspace: Path) -> FileSessionStore:
     root = workspace.resolve()
     store = session_store(root)
@@ -196,7 +180,10 @@ def checked_session_store(workspace: Path) -> FileSessionStore:
 
 def load_solo(workspace: Path, identifier: str) -> tuple[CoreSession, Conversation] | None:
     """Load one exact default-store ID without listing, creating or matching a prefix."""
-    core = _checked_checkpoint(checked_session_store(workspace), identifier)
+    try:
+        core = local_files(checked_session_store(workspace)).load_local(identifier)
+    except UnsafeSessionPath as error:
+        raise UnsafeStatePath("Unsafe local session") from error
     item = Conversation(core)
     if item.id != identifier or item.workspace != str(workspace.resolve()) or not item.solo:
         return None
@@ -216,21 +203,18 @@ def workspace_conversations(
     store: FileSessionStore, workspace: Path, *, skip_links: bool = False,
 ) -> Iterator[Conversation]:
     root = workspace.resolve()
-    if not skip_links:
-        for identifier in store.list():
-            item = Conversation(CoreSession.load(store, identifier))
-            if item.workspace == str(root):
-                yield item
-        return
-
-    # FileSessionStore.list() reads .head before we can inspect each directory.
-    if not local_state_path(root, store.directory, directory=True):
-        return
-    for path in sorted(store.directory.iterdir()):
+    if skip_links:
+        if not local_state_path(root, store.directory, directory=True):
+            return
+        sessions = local_files(store).iter_local()
+    else:
+        sessions = (CoreSession.load(store, identifier) for identifier in store.list())
+    for core in sessions:
         try:
-            item = Conversation(_checked_checkpoint(store, path.name))
+            item = Conversation(core)
         except (KeyError, OSError, ValueError):
-            # A removed, malformed or redirected entry must not hide valid history.
-            continue
+            if skip_links:
+                continue
+            raise
         if item.workspace == str(root):
             yield item
