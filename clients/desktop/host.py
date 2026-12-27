@@ -573,7 +573,14 @@ def approval_details(payload):
             action = "create"
         else:
             action = "edit"
-    return dict(tool=tool, action=action, paths=paths, command=command)
+    details = dict(tool=tool, action=action, paths=paths, command=command)
+    stats = payload.get("preview_stats")
+    if tool in FILE_CHANGES and payload.get("preview") and isinstance(stats, dict):
+        counts = {key: stats.get(key) for key in ("files", "added", "removed")}
+        if (all(type(n) is int and 0 <= n < 2**53 for n in counts.values())
+                and 0 < counts["files"] <= len(paths)):
+            details["preview_stats"] = counts
+    return details
 
 
 def next_action(session):

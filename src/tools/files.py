@@ -443,7 +443,7 @@ def edit_approval_preview(arguments: dict, outputs, *, auto_review: bool = False
                 redact_text(text) == text for pair in prepared.values() for text in pair if text
             ):
                 return Result.success(ordinary=True)
-        diff = _edit_diff(prepared)
+        diff, stats = _edit_diff(prepared)
         preview = redact_text(diff)
         if ordinary and preview == diff:
             return Result.success(ordinary=True)
@@ -453,7 +453,7 @@ def edit_approval_preview(arguments: dict, outputs, *, auto_review: bool = False
                 bound_text(preview, max_bytes=12_000).text
                 + f"\nFull diff: {saved['output']}"
             )
-        return Result.success(preview, complete=preview == diff, implicit=implicit)
+        return Result.success(preview, complete=preview == diff, implicit=implicit, preview_stats=stats)
     except (OSError, ValueError, KeyError, TypeError) as error:
         return Result.failure(
             f"File change cannot be applied: {redact_text(str(error))}",
@@ -489,7 +489,8 @@ def _edit_stats(changes):
 def edit_preview(arguments: dict) -> str:
     """Preview against current bytes. Execution independently revalidates snapshots."""
     prepared, _ = _preview_targets(arguments)
-    return _edit_diff(prepared)
+    preview, _ = _edit_diff(prepared)
+    return preview
 
 
 def _preview_targets(arguments: dict):
@@ -507,7 +508,7 @@ def _preview_targets(arguments: dict):
     return prepared, requested
 
 
-def _edit_diff(prepared) -> str:
+def _edit_diff(prepared) -> tuple[str, dict[str, int]]:
     chunks, added, removed = [], 0, 0
     for path, (before, after) in prepared.items():
         relative = str(path.relative_to(workspace_root()))
@@ -524,9 +525,8 @@ def _edit_diff(prepared) -> str:
             )
         )
     paths = ", ".join(str(path.relative_to(workspace_root())) for path in prepared)
-    return f"{len(prepared)} file(s), +{added} / -{removed}: {paths}\n\n" + "\n\n".join(
-        chunks
-    )
+    header = f"{len(prepared)} file(s), +{added} / -{removed}: {paths}\n\n"
+    return header + "\n\n".join(chunks), dict(files=len(prepared), added=added, removed=removed)
 
 
 def _match_line_endings(text: str, old: str, new: str) -> tuple[str, str]:

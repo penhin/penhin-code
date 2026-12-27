@@ -271,6 +271,28 @@ async function test(page) {
   await page.waitForSelector('.turn-status[data-state=waiting]')
   assert.match(await page.innerText('#pending'), /echo beta/)
   await click('#pending .primary')
+  const fileApproval = (request) => page.evaluate((fields) => running['/beta'].finish({
+    status: 'waiting',
+    request: { kind: 'tool_approval', action: 'edit', tool: 'edit', paths: ['note.txt'], ...fields },
+  }), request)
+  await fileApproval({
+    id: 'edit',
+    message: '保存的预览\n\n--- a/note.txt\n+++ b/note.txt\n@@ -1 +1,2 @@\n-old\n+new\n+more\n',
+    preview_stats: { files: 1, added: 2, removed: 1 },
+  })
+  await page.waitForSelector('#pending .primary')
+  assert.match(await page.innerText('#pending'), /新增 2 行，删除 1 行/)
+  await click('#pending [aria-controls=request-preview]')
+  assert.match(await page.innerText('#request-preview'), /-old[\s\S]*\+more/)
+  await click('#pending .primary')
+  await fileApproval({
+    id: 'old-edit',
+    message: '1 file(s), +1 / -0: note.txt\n\n--- a/note.txt\n+++ b/note.txt\n@@ -1 +1,2 @@\n old\n+extra\n',
+  })
+  await page.waitForSelector('#pending .primary')
+  assert.match(await page.innerText('#pending'), /新增 1 行/)
+  await click('#pending .primary')
+  assert.equal(await page.evaluate(() => calls.filter((c) => c[3]?.op === 'reply').at(-1)[3].request), 'old-edit')
   await page.evaluate(() => running['/beta'].finish())
   await click('.branch')
   await click('[data-ref="1"]')

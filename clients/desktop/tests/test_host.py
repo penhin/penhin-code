@@ -282,19 +282,41 @@ def test_batch_does_not_invent_per_file_counts(tmp_path):
     assert result["turns"][0]["files"] == [["a", None, None], ["b", None, None]]
 
 
-@pytest.mark.parametrize(("text", "action", "paths"), [
-    ("replace", "replace", ["note.txt"]),
-    ("mixed", "edit", ["new.txt", "note.txt"]),
+@pytest.mark.parametrize(("text", "action", "paths", "stats"), [
+    ("replace", "replace", ["note.txt"], {"files": 1, "added": 1, "removed": 1}),
+    ("mixed", "edit", ["new.txt", "note.txt"], {"files": 2, "added": 2, "removed": 1}),
 ])
-def test_approval_uses_saved_targets_without_reopening_files(tmp_path, text, action, paths):
+def test_approval_uses_saved_targets_without_reopening_files(tmp_path, text, action, paths, stats):
     note = tmp_path / "note.txt"
     note.write_text("one two\n")
     waiting = invoke(tmp_path, "run", text=text)[-1]
     request = waiting["request"]
     assert request["action"] == action and sorted(request["paths"]) == paths
+    assert request["preview_stats"] == stats
     assert "snapshot_id" not in str(request) and "arguments" not in request
     note.write_text("changed since preview\n")
     assert invoke(tmp_path, "read", session=waiting["session"])[-1]["request"] == request
+
+
+def test_saved_approval_stays_answerable_without_valid_preview_stats(tmp_path):
+    waiting = invoke(tmp_path, "run", text="write")[-1]
+    session = waiting["session"]
+    expected = waiting["request"]
+    assert expected.pop("preview_stats") == {"files": 1, "added": 1, "removed": 0}
+    assert expected["message"].startswith("1 file(s), +1 / -0: note.txt\n\n")
+    store = session_store(tmp_path)
+    for stats in ({"files": 1, "added": "private", "removed": 0},
+                  {"files": True, "added": 1, "removed": 0}, {"files": 1}, None):
+        state = store.load(session)
+        if stats is None:  # A checkpoint written before the optional field existed.
+            del state.waiting.payload["preview_stats"]
+        else:
+            state.waiting.payload["preview_stats"] = stats
+        state.revision += 1
+        store.save(state, expected_revision=state.revision - 1)
+        assert invoke(tmp_path, "read", session=session)[-1]["request"] == expected
+    result = invoke(tmp_path, "reply", session=session, request=expected["id"], decision="approve")[-1]
+    assert result["status"] == "complete" and (tmp_path / "note.txt").read_text() == "hello\n"
 
 
 def test_shell_approval_has_complete_redacted_command_and_can_be_declined(tmp_path):

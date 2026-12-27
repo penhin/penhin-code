@@ -201,6 +201,7 @@ class ApprovalFlow:
         reason = "plugin"
         pending = []
         preview = ""
+        preview_stats = None
         action = None
         if tool.name == "bash":
             parts = approval_parts(arguments["command"], allow_edits=mode == "auto-review")
@@ -220,6 +221,7 @@ class ApprovalFlow:
             if outcome.meta.get("ordinary"):
                 return Permission()
             preview = outcome.message
+            preview_stats = outcome.meta["preview_stats"]
             reason = "edit"
             if outcome.meta["complete"] and not outcome.meta["implicit"]:
                 action = {"tool": tool.name, "diff": preview}
@@ -259,6 +261,7 @@ class ApprovalFlow:
                 "fingerprint": tool.fingerprint,
                 "reason": reason,
                 "preview": preview,
+                **({"preview_stats": preview_stats} if preview_stats else {}),
                 **({"once_only": True} if auto_edit else {}),
                 **({"requires_approval": pending} if pending else {}),
             },

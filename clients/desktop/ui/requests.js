@@ -1,21 +1,22 @@
-// The saved host preview is immutable. Only use its header for display statistics.
-function filePreview(message) {
+// Keep the saved message intact. Only older approvals need counts from the header.
+function filePreview(message, saved) {
   const header = /^(\d+) file\(s\), \+(\d+) \/ -(\d+): ([^\n]+)\n\n/.exec(message)
-  if (!header) return { content: message }
-  const [, count, added, removed, targets] = header
+  if (!saved && !header) return { content: message }
+  const { files: count, added, removed } = saved ?? {
+    files: Number(header[1]), added: Number(header[2]), removed: Number(header[3]),
+  }
   const stats = [
-    Number(added) && tr(`新增 ${added} 行`, added === '1' ? '1 line added' : `${added} lines added`),
-    Number(removed) &&
-      tr(`删除 ${removed} 行`, removed === '1' ? '1 line deleted' : `${removed} lines deleted`),
+    added && tr(`新增 ${added} 行`, added === 1 ? '1 line added' : `${added} lines added`),
+    removed && tr(`删除 ${removed} 行`, removed === 1 ? '1 line deleted' : `${removed} lines deleted`),
   ]
     .filter(Boolean)
     .join(tr('，', ', '))
-  const body = message.slice(header[0].length)
+  const body = header ? message.slice(header[0].length) : message
   return {
     stats: stats || (!body ? tr('无内容变化', 'No changes') : ''),
-    targets,
+    targets: header?.[4],
     content: body,
-    count: Number(count),
+    count,
   }
 }
 
@@ -73,8 +74,8 @@ function approvalCard(section, request) {
     const verb = { create: tr('新建', 'create'), replace: tr('覆盖', 'overwrite'), edit: tr('修改', 'edit') }[
       action
     ]
-    const { stats, targets, content, count } = filePreview(message)
-    fileCount = count
+    const { stats, targets, content, count } = filePreview(message, request.preview_stats)
+    if (targets) fileCount = count
     const single = (count ?? paths.length) === 1
     const target = single
       ? tr(`文件 ${targets || paths[0]} `, targets || paths[0])
