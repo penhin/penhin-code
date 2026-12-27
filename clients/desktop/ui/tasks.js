@@ -251,10 +251,11 @@ async function run(command, preserveDraft = false) {
     recordUsage()
     t.live = null
   }
+  // Keep the local draft during a failed refresh. Only a confirmed idle chat can offer a retry.
   if (
     sending &&
     (t.error || cancelled) &&
-    !pendingThread(t) &&
+    (t.needsRefresh || !pendingThread(t)) &&
     t.turns.length === previous &&
     !t.draft &&
     !t.files?.length &&

@@ -154,19 +154,22 @@ async function test(page) {
     await input.fill(text)
     await input.press('Enter')
   }
+  const attachFileAndImage = async () => {
+    await page.evaluate(() => nativeEvent('penhin-drop'))
+    await page.evaluate(async () => {
+      const clipboardData = new DataTransfer()
+      const blob = await new Promise((r) => document.createElement('canvas').toBlob(r))
+      clipboardData.items.add(new File([blob], 'screenshot.png', { type: 'image/png' }))
+      document.querySelector('#input').dispatchEvent(new ClipboardEvent('paste', { clipboardData }))
+    })
+    await page.waitForSelector('.thumbnail')
+  }
   const menuItem = (label) => page.locator('#menu button').filter({ hasText: label }).click()
   await input.fill('请检查 @sr')
   await page.waitForSelector('#menu[data-anchor=references] .chosen')
   await input.press('ArrowDown')
   await input.press('Tab')
-  await page.evaluate(() => nativeEvent('penhin-drop'))
-  await page.evaluate(async () => {
-    const clipboardData = new DataTransfer()
-    const blob = await new Promise((r) => document.createElement('canvas').toBlob(r))
-    clipboardData.items.add(new File([blob], 'screenshot.png', { type: 'image/png' }))
-    document.querySelector('#input').dispatchEvent(new ClipboardEvent('paste', { clipboardData }))
-  })
-  await page.waitForSelector('.thumbnail')
+  await attachFileAndImage()
   assert.equal(await page.locator('#files [data-remove]').count(), 2)
   await input.press('Enter')
   assert.match(
@@ -318,6 +321,33 @@ async function test(page) {
   await click('#status button')
   await page.evaluate(() => running['/beta'].finish())
   assert.match(await page.innerText('#timeline'), /retry/)
+  // An existing chat can lose both the submission and the read before any session event.
+  await attachFileAndImage()
+  const beforeFailure = await page.evaluate(() => {
+    window.fail = true
+    window.disconnect = 'unreadable'
+    return calls.length
+  })
+  await send('keep after disconnect')
+  const refresh = page.locator('#pending').getByRole('button', { name: '刷新会话' })
+  await refresh.waitFor()
+  assert.equal(await input.inputValue(), 'keep after disconnect')
+  assert.equal(await page.locator('#files [data-remove]').count(), 1)
+  assert.equal(await page.locator('#files .thumbnail').count(), 1)
+  assert.ok(await page.isDisabled('#send'))
+  assert.equal(await page.locator('#status button').count(), 0)
+  await page.evaluate(() => { window.disconnect = null })
+  await refresh.click()
+  await page.waitForSelector('#send:enabled')
+  assert.equal(await input.inputValue(), 'keep after disconnect')
+  const exchanges = await page.evaluate(
+    (start) => calls.slice(start).filter(([method]) => method === 'exchange').map((c) => c[3].op),
+    beforeFailure,
+  )
+  assert.deepEqual(exchanges, ['run', 'read', 'read'])
+  await click('#files [data-remove]')
+  await click('#files [data-remove-image]')
+  await input.fill('')
   await page.keyboard.press('Control+,')
   await click('#notify-tasks')
   await click('[data-page=about]')
