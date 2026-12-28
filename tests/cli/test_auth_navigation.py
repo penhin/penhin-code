@@ -121,7 +121,7 @@ def test_device_auth_cancellation_interrupts_wait_before_polling(monkeypatch, ou
         })
 
     client = httpx.Client(transport=httpx.MockTransport(handle_request))
-    monkeypatch.setattr("penhin.auth.oauth._flows.httpx.Client", lambda **_kwargs: client)
+    monkeypatch.setattr(httpx, "Client", lambda **_kwargs: client)
     monkeypatch.setattr(providers, "_writable_store", lambda: store)
 
     async def exercise(pipe):

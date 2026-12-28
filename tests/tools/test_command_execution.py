@@ -16,11 +16,20 @@ import pytest
 
 from penhin import CancellationToken, ToolResult
 from penhin_code.tools.shell import run_bash
-from penhin_code.tools.workspace import Workspace, using_workspace
+from penhin_code.tools.workspace import Workspace, run_git, using_workspace
 from tests.helpers import call, results, text
 
 
 PYTHON = "python" if os.name == "nt" else "python3"
+
+
+def test_git_inspection_does_not_inherit_the_host_control_pipe(monkeypatch):
+    def inspect(args, **options):
+        assert options.get("stdin") == subprocess.DEVNULL
+        return subprocess.CompletedProcess(args, 0, stdout="main\n")
+
+    monkeypatch.setattr(subprocess, "run", inspect)
+    assert run_git(["branch", "--show-current"]).stdout == "main\n"
 
 
 def test_tail_lines_limits_each_preview_without_changing_exit_or_logs(tmp_path, make_runner):

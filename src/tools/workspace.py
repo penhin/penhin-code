@@ -266,6 +266,8 @@ def run_git(args: list[str]) -> subprocess.CompletedProcess[str] | None:
         result = subprocess.run(
             ["git", *args],
             cwd=workspace_root(),
+            # Windows Git can block on the desktop's live cancellation pipe.
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             encoding="utf-8",
             timeout=5,

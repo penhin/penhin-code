@@ -1,4 +1,6 @@
 """Workspace inspection through the model's public read invocation."""
+from pathlib import Path
+
 import pytest
 
 from penhin_code.tools.files import run_read
@@ -76,14 +78,15 @@ def test_scoped_search_shares_directory_visibility_and_validates_filtered_cache(
     terms = ["old()", "replacement()"]
     scope = dict(path="lib", query=terms, pattern="**/*.fn")
     result = inspect(**scope)
-    assert result.ok and result.message.splitlines() == ["lib/impl.fn:1:old()", "lib/impl.fn:2:replacement()"]
+    impl = Path("lib", "impl.fn")
+    assert result.ok and result.message.splitlines() == [f"{impl}:1:old()", f"{impl}:2:replacement()"]
     assert result.data["pattern"] == scope["pattern"] and inspect(**scope).meta["cached"]
-    assert inspect(path="lib", query=terms, pattern="notes").message == "lib/notes:1:old()"
+    assert inspect(path="lib", query=terms, pattern="notes").message == f"{Path('lib', 'notes')}:1:old()"
     assert inspect(path="lib", query=terms, pattern="*.none").meta["count"] == 0
     assert inspect(**scope, limit=1).data["narrow_query_to_continue"]
     (lib / "nested").mkdir()
     (lib / "nested" / "added.fn").write_text("old()")
-    assert "lib/nested/added.fn:1:" in inspect(**scope).message
+    assert f"{Path('lib', 'nested', 'added.fn')}:1:old()" in inspect(**scope).message.splitlines()
     assert not inspect(path="lib/impl.fn", query=terms, pattern="*.fn").ok
 
 

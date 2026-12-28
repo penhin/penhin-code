@@ -183,6 +183,8 @@ def test_importing_headless_entry_points_does_not_load_terminal_or_vendor_sdks()
     result = subprocess.run([sys.executable, "-I", "-c", '''
 import runpy
 import sys
+from importlib.metadata import version
+from importlib.util import find_spec
 import penhin
 def forbid_factory(*args, **kwargs):
     raise AssertionError("metadata inspection must not activate plugins")
@@ -198,6 +200,9 @@ module_catalog()
 discover_enhancements()
 forbidden = {"penhin_code.cli", "prompt_toolkit", "rich", "markdown_it", "pygments", "openai", "anthropic"}
 loaded = forbidden.intersection(sys.modules)
+if loaded:
+    print("Penhin", version("penhin"), "Click available", find_spec("click") is not None,
+          "HTTPX CLI loaded", "httpx._main" in sys.modules, file=sys.stderr)
 assert not loaded, loaded
 ''', *map(str, DESKTOP_SCRIPTS)], cwd=ROOT, text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
