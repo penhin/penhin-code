@@ -59,7 +59,7 @@ uv run --no-sync cargo run --locked --manifest-path clients/desktop/Cargo.toml -
 
 Rust 按工作区的规范路径管理 Python 子进程，每个工作区有独立的请求编号和取消管道。子进程从标准输入读取指定长度的[宿主适配器](../clients/desktop/host.py)，再通过 JSON 行交换请求和事件。启动器依次查找 `PENHIN_PYTHON` 指定的绝对路径、包内的 `runtime/python.exe`（Windows）或 `runtime/bin/python3`（Linux）、已激活的虚拟环境和系统的 `python3`（Windows 用 `python.exe`）。单独使用 Cargo 生成的二进制文件需要另行安装当前源码的 Python 环境。带解释器的安装版和便携版见 [桌面打包指南](../clients/desktop/packaging/README.md)。
 
-使用 `PENHIN_PYTHON` 时，解释器里的 Penhin Code 需要与桌面脚本同步更新。缺少共享连接选择或 Solo 打开接口时，工作区请求会提示升级。旧宿主缺少历史查询接口时，关联任务的补丁显示不可用。更新无需迁移会话或统计库。
+使用 `PENHIN_PYTHON` 时，解释器里的 Penhin Code 需要与桌面脚本同步更新。Code 正式版 `v0.1.2` 还没有桌面历史接口，启动时会提示升级。缺少共享连接选择或 Solo 打开接口时，工作区请求也会提示升级。旧宿主缺少历史查询接口时，关联任务的补丁显示不可用。更新无需迁移会话或统计库。
 
 修改对话协议时，同步检查 Python、Rust 和 WebView 共用的[请求与事件样例](../clients/desktop/tests/chat-protocol.json)。宿主在执行前拒绝混合操作。Rust 收到唯一终帧并确认子进程正常退出后才返回结果。已有会话断流时，界面先重读检查点。重读失败就保留草稿，等待用户刷新，禁止自动重放审批或命令。
 
@@ -81,7 +81,7 @@ uv run --no-sync python -m pytest -q clients/desktop/tests
 node --test clients/desktop/tests/*.test.cjs
 ```
 
-界面测试可在能加载 Playwright 和 Chromium 的 Node.js 环境中运行 `node clients/desktop/tests/workspace.browser.cjs` 和 `node clients/desktop/tests/models.browser.cjs`。前者验证并行对话、审批、重试、归档、附件和应用内更新。后者验证不同工作区的模型、推理强度、订阅和余额。两者均使用模拟宿主。Markdown 渲染使用随包分发的 Marked 和 highlight.js，更新时同步维护[版本和许可](../clients/desktop/ui/vendor/LICENSE.txt)。桌面负责图片格式与大小校验、会话附件和历史展示。使用 Penhin 0.1.3 时，桌面通过 `ModelClient.project_user_images` 在可见请求中解析附件引用，内核把 `InputImage` 编成对应服务商的请求。检查点只记录文本和附件引用。文本预算不含图片成本。
+界面测试可在能加载 Playwright 和 Chromium 的 Node.js 环境中运行 `node clients/desktop/tests/workspace.browser.cjs` 和 `node clients/desktop/tests/models.browser.cjs`。前者验证并行对话、审批、重试、归档、附件和应用内更新。后者验证不同工作区的模型、推理强度、订阅和余额。两者均使用模拟宿主。Markdown 渲染使用随包分发的 Marked 和 highlight.js，更新时同步维护[版本和许可](../clients/desktop/ui/vendor/LICENSE.txt)。桌面负责图片格式与大小校验、会话附件和历史展示。桌面通过 `ModelClient.project_user_images` 在可见请求中解析附件引用，内核把 `InputImage` 编成对应服务商的请求。检查点只记录文本和附件引用。文本预算不含图片成本。
 
 在同一 Playwright 环境运行 `PENHIN_PYTHON="$PWD/.venv/bin/python" node clients/desktop/tests/review.browser.cjs` 验证审阅。测试用临时 Git 工作区、离线模型和真实 Python 宿主，模拟 Tauri 桥接和系统操作。可用 `REVIEW_SHOTS` 指向已创建的截图目录。
 
@@ -137,15 +137,19 @@ Windows 和 Linux 桌面版共用 `desktop-vX.Y.Z` 标签。推送前同步桌�
 
 Code 依赖 `penhin[providers,keyring]>=0.1.3,<0.2`。Code 与内核分别维护版本号。桌面包使用两份锁中指定的内核版本。
 
-| Penhin 机制 | Code 保留的行为 | 旧版适配与复验 |
+| Penhin 机制 | Code 保留的行为 | 复验 |
 | --- | --- | --- |
-| `Agent.take_input`、`InputBatch`、`Permission("deny", detail)`、`ToolContext.approved` | 排队、紧急插话、拒绝附言、写入前重新核对项目指令 | [执行适配](../src/agent/_legacy_agent.py) · [队列](../tests/cli/test_prompt_queue.py) · [审批](../tests/agent/test_runner.py) |
-| `Agent.catalog()`、`PluginHooks` | 按角色、规划阶段和宿主资源控制插件工具的可见性 | [执行适配](../src/agent/_legacy_agent.py) · [扩展](../tests/test_enhancements.py) |
-| `Session.snapshot()`、`lookup_call()`、`FileSessionStore.load_local/iter_local/delete` | 工作区归属、只读展示、归档条件、图片文件名和报告清理 | [存储适配](../src/agent/_legacy_store.py) · [历史测试](../tests/agent/test_session_store.py) |
-| `ResourceBudget.estimate_request/fit_prompt`、`model_summarizer(chunked=True)`、`generate_text_result()` | 可见消息、旁问与摘要提示词、计划和报告关联、审核档位与费用记录 | [模型适配](../src/_legacy_model.py) · [压缩](../tests/agent/test_compact.py) · [旁问](../tests/agent/test_aside.py) · [审核](../tests/tools/test_auto_review.py) |
-| `InputImage`、`query_account_usage`、`watch_account_usage` | 附件、连接来源、显示字段与 SQLite 统计 | [账户适配](../src/_legacy_account_usage.py) · [图片适配](../clients/desktop/host.py) · [桌面测试](../clients/desktop/tests) |
+| `Agent.take_input`、`InputBatch`、`Permission("deny", detail)`、`ToolContext.approved` | 排队、紧急插话、拒绝附言、写入前重新核对项目指令 | [队列](../tests/cli/test_prompt_queue.py) · [审批](../tests/agent/test_runner.py) |
+| `Agent.catalog()`、`PluginHooks` | 按角色、规划阶段和宿主资源控制插件工具的可见性 | [扩展](../tests/test_enhancements.py) |
+| `Session.snapshot()`、`lookup_call()`、`FileSessionStore.load_local/iter_local/delete` | 工作区归属、只读展示、归档条件、图片文件名和报告清理 | [历史测试](../tests/agent/test_session_store.py) |
+| `ResourceBudget.estimate_request/fit_prompt`、`model_summarizer(chunked=True)`、`generate_text_result()` | 可见消息、旁问与摘要提示词、计划和报告关联、审核档位与费用记录 | [压缩](../tests/agent/test_compact.py) · [旁问](../tests/agent/test_aside.py) · [审核](../tests/tools/test_auto_review.py) |
+| `InputImage`、`query_account_usage`、`watch_account_usage` | 附件、连接来源、显示字段与 SQLite 统计 | [桌面测试](../clients/desktop/tests) |
 
-升级时分别用已发布的最低版本和候选 wheel 运行宿主、桌面和跨入口测试。开发机的 editable 元数据可能与源码不同。只有 PyPI 发布后才能取实际 wheel 的地址和 SHA-256，同时更新 Linux 与 Windows 的 `pylock`。提高最低依赖并验证双平台锁后移除以上 0.1.2 适配和临时型号表。外置 `PENHIN_PYTHON` 的宿主兼容检查另按对应入口的支持范围处理。
+升级时分别用已发布的最低版本和候选 wheel 运行宿主、桌面和跨入口测试。开发机的 editable 元数据可能与源码不同。PyPI 发布后，用实际 wheel 的地址、SHA-256、大小和上传时间同时更新 Linux 与 Windows 的 `pylock`。当前宿主直接调用上表中的公开接口。
+
+[桌面测试](../clients/desktop/tests/test_host.py)默认读取[旧会话样本](../clients/desktop/tests/fixtures/)。样本来自 Penhin 0.1.2，保存了基础修订、待审批的增量检查点和报告。Code `19ea2bf` 的 `write` 可继续批准或拒绝。Code `v0.1.2` 的 `edit` 工具契约已变，批准旧请求会返回 `tool_changed`，需要重新发起修改。测试只替换工作区路径，保留原工具指纹。
+
+外置解释器若已有桌面宿主接口、仍配套 Penhin 0.1.2，桌面脚本会补齐缺少的 Astra 档位和图片传输。设置 `PENHIN_TEST_PYTHON_012` 为该解释器的绝对路径（例如 Code `19ea2bf` 配合 Penhin 0.1.2），再从当前环境运行 `python -m pytest -q clients/desktop/tests`，可加测双向交接审批、图片和型号。测试使用现成环境，不下载依赖。
 
 ## 验证与发布
 

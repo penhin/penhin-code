@@ -10,7 +10,7 @@
 | 2–3　证据与恢复 | `command_facts` 统一命令顺序和退出码，`Session.next_action` 为终端、JSON 和桌面提供下一步操作。 | `tests/agent/test_coding_workflows.py`、`tests/cli/test_recovery.py`、桌面 `test_host.py`。旧记录缺少证据时保留未知状态。 |
 | 4　历史与桌面协议 | `load_for_review` 只按完整 ID 读取可审阅的历史。Python、Rust 和界面共用对话样例。文件审批保存统计并兼容旧预览。断流后优先重读，无法确认状态时保留草稿并等待刷新。 | `tests/test_package_boundaries.py`、桌面 `tests/chat-protocol.json` 和 `workspace.browser.cjs`。 |
 | 5　连接与生命周期 | 各对话入口共用 `provider_connection` 和 `connect_model` 的来源规则。设置、用量查询和模型连接各自管理凭据用途。 | `tests/test_model_environment.py`、`tests/test_model_lifecycle.py` 和桌面设置测试。使用离线服务商。 |
-| 6　执行与协作 | `prepare_context` 只接收所需数据。`permissions.py` 判断本轮拒绝和工作区限制，调度器与成员管理工具和交接，扩展管理器控制插件工具可见性。 | `tests/agent`、`tests/test_permissions.py`、`tests/coordinator`、`tests/test_enhancements.py`。0.1.3 使用公开的输入、审批、存储、压缩和用量接口，0.1.2 使用[版本适配](../development.md#升级-penhin-内核)。 |
+| 6　执行与协作 | `prepare_context` 只接收所需数据。`permissions.py` 判断本轮拒绝和工作区限制，调度器与成员管理工具和交接，扩展管理器控制插件工具可见性。 | `tests/agent`、`tests/test_permissions.py`、`tests/coordinator`、`tests/test_enhancements.py`。宿主直接使用 Penhin 0.1.3 的公开接口，[外置宿主兼容测试](../development.md#升级-penhin-内核)独立覆盖旧会话。 |
 | 7　交付验证中 | 常规 CI 已配置桌面锁文件、wheel 和跨端恢复检查。此前版本本地已验证 Linux 原生窗口、两平台打包与测试签名、Windows 内置宿主。 | Linux 用修复草稿问题前的源码模拟旧版，离线升级后原审批只执行一次。仍需验证 Windows 原生窗口与安装升级、真实下载和系统授权流程，以及托管 CI。 |
 
 [A 基线](#a-盘点基线)和 [B 调用链](#b-现有调用链)保留 2026-12-27 盘点时的工作树、行号和失败现象。查当前实现请按符号定位。[C 目标](#c-目标架构)、[D 迁移](#d-迁移计划)和 [E 验收](#e-验证与完成定义)记录原方案、顺序和完成条件。
@@ -215,7 +215,7 @@ flowchart TD
 - **存储兼容。** 不批量重写旧配置、检查点、报告、输出、图片、项目或任务文件。保存时保留无关配置键。保留 `latest` 和缺少 identity 的旧摘要读取，禁止拿它们补造历史关联。无摘要、歧义或压缩丢失关联均安全降级。版本缺失和有证据的删除分开。检查点恢复不回滚磁盘。入口读取不得激活插件、执行工具或重写会话。
 - **IPC 兼容。** 现有无版本 JSON 行作为基线。聊天请求保留 `op` 和现有可选字段。`run` 需文本或图片，`reply` 绑定请求和决定或回答，`continue` 不能携新任务，`read` 无副作用。设置与 review 使用现有枚举。取消是同一 stdin 的控制行。保留原进度类型、`result` 与 `error.message`。添加可选响应字段前先验证旧消费者忽略、新消费者可缺省。Rust 请求禁未知字段，新增请求字段、事件种类或必填字段必须先部署兼容读取端，必要时才协商能力。嵌入脚本和 Rust 一起验证，外置解释器还要测旧 Python 包。
 - **隐私与预览。** 普通步骤只含经筛选的名称、状态、目标摘要、命令序号/退出码/比较。审批可以按原契约显示已脱敏命令和保存的预览，不能从当前工作树重造。拟补充可选结构化统计，仅在已有可信数据时生成，旧标题解析只作显示回退。工具正文、日志、凭据、指纹、检查点和私有推理不进入普通步骤。原始诊断和显式审阅仍是不同用途。
-- **临时适配退出条件。** 新内核已承担整批工具后的输入提交、带附言拒绝、会话快照和删除、摘要预算、独立文本计量、请求图片与账户协议。最低依赖和两份桌面锁均升级到支持这些接口的版本且通过跨端验证后，删除 [0.1.2 兼容实现](../development.md#升级-penhin-内核)。
+- **临时适配退出条件。** 新内核已承担整批工具后的输入提交、带附言拒绝、会话快照和删除、摘要预算、独立文本计量、请求图片与账户协议。最低依赖和两份桌面锁已升级到 0.1.3，跨端验证后移除了宿主内的四个旧版适配模块。[外置解释器](../development.md#升级-penhin-内核)的兼容逻辑留在桌面脚本，随对应宿主停止支持时移除。
 
 ### C4 失败、并发与生命周期
 

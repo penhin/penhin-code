@@ -6,23 +6,13 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from penhin import FileSessionStore, Session as CoreSession, SessionView, WaitRequest, redact_text
+from penhin.session import UnsafeSessionPath
 
 from penhin_code.agent.context import is_snipped, project_snips, task_reports, visible_requests
 from penhin_code.agent.report import CodingReport
 from penhin_code.atomic_io import UnsafeStatePath, local_state_path
 from penhin_code.coordinator.tasks import MAX_TITLE_CHARS
 from penhin_code.interaction import ToolCall
-
-if hasattr(FileSessionStore, "load_local"):
-    from penhin.session import UnsafeSessionPath
-
-    local_checkpoint = CoreSession.snapshot
-    lookup_call = CoreSession.lookup_call
-
-    def local_files(store: FileSessionStore) -> FileSessionStore:
-        return store
-else:
-    from ._legacy_store import LegacyFiles as local_files, UnsafeSessionPath, local_checkpoint, lookup_call
 
 
 def session_title(state, *, fallback="-") -> str:
@@ -58,13 +48,13 @@ class Conversation:
     """Detached history for display. Execution and replies belong to Session."""
 
     def __init__(self, core: CoreSession):
-        state, self._view = local_checkpoint(core)
+        state, self._view = core.snapshot()
         self._state = state
         metadata = state.metadata
         self.id = state.id
         self.revision = state.revision
         self.directory = (
-            local_files(core.store).session_directory(state.id) if isinstance(core.store, FileSessionStore) else None
+            core.store.session_directory(state.id) if isinstance(core.store, FileSessionStore) else None
         )
         self.workspace = metadata.get("workspace")
         self.solo = not any(metadata.get(field) for field in (
@@ -181,7 +171,7 @@ def checked_session_store(workspace: Path) -> FileSessionStore:
 def load_solo(workspace: Path, identifier: str) -> tuple[CoreSession, Conversation] | None:
     """Load one exact default-store ID without listing, creating or matching a prefix."""
     try:
-        core = local_files(checked_session_store(workspace)).load_local(identifier)
+        core = checked_session_store(workspace).load_local(identifier)
     except UnsafeSessionPath as error:
         raise UnsafeStatePath("Unsafe local session") from error
     item = Conversation(core)
@@ -206,7 +196,7 @@ def workspace_conversations(
     if skip_links:
         if not local_state_path(root, store.directory, directory=True):
             return
-        sessions = local_files(store).iter_local()
+        sessions = store.iter_local()
     else:
         sessions = (CoreSession.load(store, identifier) for identifier in store.list())
     for core in sessions:

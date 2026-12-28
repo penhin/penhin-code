@@ -20,11 +20,7 @@ from typing import Callable
 from zipfile import BadZipFile, ZipFile
 
 from penhin import Plugin, PluginRuntime, discover_plugins, load_plugin
-
-try:
-    from penhin.plugins import PluginHooks
-except ImportError:  # Penhin 0.1.2
-    from .agent._legacy_agent import PluginHooks
+from penhin.plugins import PluginHooks
 
 
 @dataclass(frozen=True)

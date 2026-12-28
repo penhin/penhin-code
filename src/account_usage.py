@@ -17,32 +17,18 @@ def _subscription(usage) -> dict:
 
 def watch_subscription(model, on_usage):
     """Expose optional quota updates from the current model without opening a new connection."""
-    if watch := getattr(model, "watch_account_usage", None):
-        watch(lambda usage: on_usage(_subscription(usage)))
-    else:
-        from penhin_code._legacy_account_usage import watch_subscription as legacy_watch
-
-        legacy_watch(model, on_usage)
+    model.watch_account_usage(lambda usage: on_usage(_subscription(usage)))
 
 
 def _query(resolved: ResolvedAuth, url: str) -> dict:
-    credential = resolved.credential
-    if query := getattr(providers, "query_account_usage", None):
-        usage = query(resolved, base_url=url)
-        if credential.type == "oauth":
-            return _subscription(usage)
-        result = dict(status=usage.status, balances=[
-            dict(currency=b.currency, amount=b.amount) for b in usage.balances
-        ])
-    else:
-        from penhin_code._legacy_account_usage import api_balance, refresh_subscription
-
-        if credential.type == "oauth":
-            return refresh_subscription(resolved.provider, credential, url)
-        result = api_balance(resolved.provider, credential.key, url)
-    if result["status"] == "unsupported":
+    usage = providers.query_account_usage(resolved, base_url=url)
+    if resolved.credential.type == "oauth":
+        return _subscription(usage)
+    if usage.status == "unsupported":
         return dict(status="unsupported", custom=bool(url))
-    return result
+    return dict(status=usage.status, balances=[
+        dict(currency=b.currency, amount=b.amount) for b in usage.balances
+    ])
 
 
 def account_usage(provider: str | None = None) -> dict:

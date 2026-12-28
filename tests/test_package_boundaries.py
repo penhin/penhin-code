@@ -56,18 +56,12 @@ def test_kernel_implementations_and_old_plugin_platform_are_retired():
         assert not {name for name in imports(path) if name.startswith(("penhin_code.plugins", "penhin_code.providers"))}
 
 
-def test_only_published_kernel_adapters_use_private_execution_and_transport_hooks():
-    legacy = {
-        PACKAGE / "agent/_legacy_agent.py", PACKAGE / "agent/_legacy_store.py",
-        PACKAGE / "_legacy_model.py", PACKAGE / "_legacy_account_usage.py",
-    }
+def test_host_uses_public_execution_and_transport_hooks():
     private = {"_acommit", "_commit", "_aexclusive", "_model_turn", "_finish_call", "_catalog",
                "_borrow_provider", "_ensure_provider"}
     for path in [*PACKAGE.rglob("*.py"), *DESKTOP_SCRIPTS]:
         names = imports(path)
         assert not {name for name in names if name.startswith("penhin.") and "._" in name}, path
-        if path in legacy:
-            continue
         tree = ast.parse(path.read_bytes())
         for function in tree.body:
             if path == DESKTOP and isinstance(function, ast.FunctionDef) and function.name == "configure_legacy_images":
@@ -87,6 +81,10 @@ def test_only_published_kernel_adapters_use_private_execution_and_transport_hook
 
 def test_same_responsibility_fragments_are_retired():
     retired = (
+        "agent/_legacy_agent.py",
+        "agent/_legacy_store.py",
+        "_legacy_model.py",
+        "_legacy_account_usage.py",
         "agent/runner.py",
         "approval_rules.py",
         "agent/clarification.py",
@@ -198,7 +196,7 @@ for script in sys.argv[1:]:
     runpy.run_path(script)
 module_catalog()
 discover_enhancements()
-forbidden = {"penhin_code.cli", "prompt_toolkit", "rich", "markdown_it", "pygments", "openai", "anthropic"}
+forbidden = {"penhin_code.cli", "prompt_toolkit", "rich", "markdown_it", "pygments", "openai", "anthropic", "httpx"}
 loaded = forbidden.intersection(sys.modules)
 if loaded:
     print("Penhin", version("penhin"), "Click available", find_spec("click") is not None,

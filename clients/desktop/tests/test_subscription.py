@@ -22,14 +22,13 @@ TOKEN = "header." + base64.urlsafe_b64encode(json.dumps(CLAIMS).encode()).decode
 AUTH = OAuthCredential(TOKEN, "refresh-secret", 4_000_000_000, "test-account")
 
 
-@pytest.fixture(params=["installed", "legacy"])
+@pytest.fixture(params=["personal", "project"])
 def replies(monkeypatch, request):
-    if request.param == "legacy":
-        monkeypatch.delattr(accounts.providers, "query_account_usage", raising=False)
-    connection = SimpleNamespace(options={}, project_auth=None)
-    monkeypatch.setattr(accounts, "provider_connection", lambda provider: connection)
     resolver = SimpleNamespace(resolve=lambda provider: SimpleNamespace(credential=AUTH, provider=provider))
-    monkeypatch.setattr(accounts, "auth_resolver", lambda: resolver)
+    project = request.param == "project"
+    connection = SimpleNamespace(options={}, project_auth=SimpleNamespace(resolver=resolver) if project else None)
+    monkeypatch.setattr(accounts, "provider_connection", lambda provider: connection)
+    monkeypatch.setattr(accounts, "auth_resolver", lambda: pytest.fail("used personal credentials") if project else resolver)
     responses = []
     client = httpx.Client
 
@@ -125,19 +124,31 @@ def test_existing_codex_transport_reports_only_official_response_headers():
     }]
 
 
-def test_anthropic_subscription_observes_an_existing_request_only_for_oauth():
-    seen = []
-    headers = {"anthropic-ratelimit-unified-7d-utilization": "0.1"}
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, headers=headers))
-    with httpx.Client(transport=transport) as client:
-        sdk = SimpleNamespace(_client=client, auth_token=None)
-        model = SimpleNamespace(provider_id="anthropic", provider=SimpleNamespace(client=sdk))
-        watch_subscription(model, seen.append)
-        client.post("https://api.anthropic.com/v1/messages")
-        assert not seen
-        sdk.auth_token = "synthetic"
-        watch_subscription(model, seen.append)
-        client.post("https://api.anthropic.com/v1/messages?beta=true")
+def test_anthropic_subscription_observes_an_existing_request_only_for_oauth(monkeypatch):
+    import httpx2
+    from penhin.providers.anthropic import AnthropicProvider
+
+    seen, requests = [], []
+
+    def respond(transport, request):
+        assert request.method == "POST" and request.url.host == "api.anthropic.com"
+        requests.append(request.url.path)
+        return httpx2.Response(200, headers={"anthropic-ratelimit-unified-7d-utilization": "0.1"}, json={
+            "id": "msg_test", "type": "message", "role": "assistant", "model": "test",
+            "content": [{"type": "text", "text": "done"}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 10, "output_tokens": 2},
+        })
+
+    monkeypatch.setattr(httpx2.HTTPTransport, "handle_request", respond)
+    for credentials in ({"api_key": "test-only"}, {"auth_token": "test-only", "oauth": True}):
+        provider = AnthropicProvider(base_url="https://api.anthropic.com", **credentials)
+        with ModelClient(provider, "test", provider_id="anthropic", retry_delays=()) as model:
+            watch_subscription(model, seen.append)
+            assert model.generate_text(system="", prompt="hello") == "done"
+        if "api_key" in credentials:
+            assert not seen
+    assert requests == ["/v1/messages", "/v1/messages"]
+    assert len(seen) == 1 and seen[0]["provider"] == "anthropic"
     assert seen[0]["windows"] == [{"minutes": 10080, "used": 10, "resets_at": None}]
 
 

@@ -20,17 +20,12 @@ from uuid import uuid4
 
 from filelock import Timeout
 from penhin import (
-    AuthenticationRequired, AutoCompaction, CancellationToken, Context,
+    Agent, AuthenticationRequired, AutoCompaction, CancellationToken, Context, InputBatch,
     FileSessionStore, InterruptedTool, ModelClient, Permission, PluginRuntime, ResourceBudget, RunResult,
     Session as CoreSession, SessionConflict, SessionView, Tool, ToolInput, ToolResult, ToolWait, load_plugin,
     redact_text, tool,
 )
 from pydantic import Field, model_validator
-
-try:
-    from penhin import Agent, InputBatch
-except ImportError:  # Published Penhin 0.1.2 only.
-    from ._legacy_agent import LegacyAgent as Agent, InputBatch
 
 from penhin_code.agent.context import (
     ASIDE_INPUT_TOKENS, WORKER_REPORT_PREFIX, Aside, RequestInputs, create_compactor, instructions_changed,
@@ -38,7 +33,7 @@ from penhin_code.agent.context import (
 )
 from penhin_code.agent.history import (
     Conversation, checked_session_store, clarification_data, conversation_status,
-    load_solo, local_checkpoint, local_files, lookup_call, session_store,
+    load_solo, session_store,
 )
 from penhin_code.agent.report import CodingReport
 from penhin_code.atomic_io import UnsafeStatePath, local_state_path
@@ -453,7 +448,7 @@ class Session:
     @property
     def unfinished(self) -> bool:
         """Outstanding execution. A plan awaiting review can be idle in the core."""
-        state, view = local_checkpoint(self.core)
+        state, view = self.core.snapshot()
         return not view.can_accept_query or bool(state.metadata.get("planning_submission"))
 
     def set_permission_mode(self, mode: str, *, persist: bool = True) -> None:
@@ -550,7 +545,7 @@ class Session:
                     if not re.fullmatch(r"(?:[a-f0-9]{32}|latest)\.json", path.name):
                         raise ValueError("Unknown report file")
                 with self.core.exclusive():
-                    local_files(self.core.store).delete(saved.id, expected_revision=saved.revision, sidecars=images)
+                    self.core.store.delete(saved.id, expected_revision=saved.revision, sidecars=images)
             except UnsafeStatePath as error:
                 raise ValueError("Linked session files cannot be deleted") from error
             self.cancel(closing=True)
@@ -570,7 +565,7 @@ class Session:
         provider = (model.provider_id if model else None) or (
             self._runtime.configured_provider() if self._runtime else configured_provider()
         )
-        state, view = local_checkpoint(self.core)
+        state, view = self.core.snapshot()
         used = self.context_usage.get("estimated_input_tokens")
         if used is None:
             used = estimate_trailing_tokens(self.project_snips(state.messages, state.metadata), 0)
@@ -720,7 +715,7 @@ class Session:
         return self._inspect_action()[1]
 
     def _inspect_action(self) -> tuple[SessionView, NextAction]:
-        state, view = local_checkpoint(self.core)
+        state, view = self.core.snapshot()
         status = conversation_status(view, state.metadata)
         request = self._input_request(view, state.metadata) if status == "waiting" else None
         return view, NextAction(view.session_id, view.revision, status, request, view.interrupted_call_id)
@@ -981,7 +976,7 @@ class Session:
 
     def _permission(self, item, arguments, context):
         # The user's approval for this exact call still gets normal preflight.
-        approved = context.approved if hasattr(context, "approved") else self.agent.is_approved(context)
+        approved = context.approved
         updates = self._steering
         if not updates or approved:
             return self._tool_permission(item, arguments, approved)
@@ -1104,7 +1099,7 @@ class Session:
         return self._reduced_results[key]
 
     def _call(self, call_id, name) -> ToolCall:
-        block = lookup_call(self.core, call_id)
+        block = self.core.lookup_call(call_id)
         if block is not None:
             return ToolCall(name or block["name"], block.get("input", {}), call_id)
         return ToolCall(name, {}, call_id)

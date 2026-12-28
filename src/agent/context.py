@@ -422,12 +422,6 @@ def messages_for_api(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-if hasattr(ResourceBudget, "fit_prompt"):
-    fit_prompt = ResourceBudget.fit_prompt
-else:
-    from penhin_code._legacy_model import fit_prompt, summarize_chunks
-
-
 @dataclass(frozen=True)
 class Aside:
     revision: int
@@ -497,8 +491,8 @@ def prepare_aside(
 
     budget = ResourceBudget(context_tokens=input_tokens + output)
     try:
-        size = fit_prompt(
-            budget, ASIDE_SYSTEM, prompt, max_size=min(limit, len(transcript)),
+        size = budget.fit_prompt(
+            ASIDE_SYSTEM, prompt, max_size=min(limit, len(transcript)),
             context_window=model.context_window, max_tokens=output,
         )
     except BudgetExceeded as error:
@@ -521,8 +515,6 @@ async def summarize_history(model, messages, hint=None):
         + (hint or "")
     )
     visible = messages_for_api(messages)
-    if not hasattr(ResourceBudget, "fit_prompt"):
-        return await summarize_chunks(model, system, visible)
     return await model_summarizer(model, system=system, chunked=True)(visible)
 
 

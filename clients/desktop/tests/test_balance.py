@@ -1,9 +1,25 @@
-"""Retain the locked Penhin 0.1.2 balance adapter's offline safety checks."""
+"""Exercise the desktop balance response through Penhin's offline transport."""
+
+from types import SimpleNamespace
 
 import httpx
 import pytest
+from penhin.auth import ApiKeyCredential, ResolvedAuth
 
-from penhin_code._legacy_account_usage import api_balance, read_usage
+from penhin_code import account_usage as accounts
+
+
+@pytest.fixture
+def api_balance(monkeypatch):
+    def query(provider, key, base_url=""):
+        auth = ResolvedAuth(provider, ApiKeyCredential(key=key), "test") if key else None
+        resolver = SimpleNamespace(resolve=lambda _: auth)
+        connection = SimpleNamespace(options={"base_url": base_url}, project_auth=None)
+        monkeypatch.setattr(accounts, "provider_connection", lambda _: connection)
+        monkeypatch.setattr(accounts, "auth_resolver", lambda: resolver)
+        return accounts.account_usage(provider)
+
+    return query
 
 
 @pytest.fixture
@@ -31,7 +47,7 @@ def server(monkeypatch):
 
 
 @pytest.mark.parametrize("base_url", ["", "https://api.deepseek.com", "https://api.deepseek.com/v1/"])
-def test_total_balance_is_exact_and_does_not_imply_a_quota(server, base_url):
+def test_total_balance_is_exact_and_does_not_imply_a_quota(server, api_balance, base_url):
     server.append(httpx.Response(200, json={
         "is_available": True,
         "balance_infos": [
@@ -41,7 +57,7 @@ def test_total_balance_is_exact_and_does_not_imply_a_quota(server, base_url):
         "unknown": "test-secret",
     }))
     assert api_balance("deepseek", "test-secret", base_url) == {
-        "kind": "api", "status": "ok", "balances": [
+        "provider": "deepseek", "kind": "api", "status": "ok", "balances": [
             {"currency": "CNY", "amount": "1.000006"},
             {"currency": "USD", "amount": "0.00"},
         ],
@@ -56,8 +72,10 @@ def test_total_balance_is_exact_and_does_not_imply_a_quota(server, base_url):
     ("deepseek", "https://api.deepseek.com/v1/custom"),
     ("deepseek", "http://api.deepseek.com"),
 ])
-def test_unknown_gateways_never_send_keys(server, provider, base_url):
-    assert api_balance(provider, "test-secret", base_url)["status"] == "unsupported"
+def test_unknown_gateways_never_send_keys(server, api_balance, provider, base_url):
+    assert api_balance(provider, "test-secret", base_url) == {
+        "provider": provider, "kind": "api", "status": "unsupported", "custom": bool(base_url),
+    }
     assert api_balance("deepseek", None)["status"] == "unconfigured"
 
 
@@ -75,14 +93,16 @@ def test_unknown_gateways_never_send_keys(server, provider, base_url):
         {"currency": "test-secret", "total_balance": "1.00"},
     ]}), "unavailable"),
 ])
-def test_invalid_responses_never_expose_secrets_or_fake_a_zero(server, response, status):
+def test_invalid_responses_never_expose_secrets_or_fake_a_zero(server, api_balance, response, status):
     server.append(response)
-    assert api_balance("deepseek", "test-secret") == {"kind": "api", "status": status, "balances": []}
+    assert api_balance("deepseek", "test-secret") == {
+        "provider": "deepseek", "kind": "api", "status": status, "balances": [],
+    }
 
 
-def test_usage_requires_https_and_a_bounded_json_object(server):
-    headers = {"Authorization": "Bearer test-secret"}
-    assert read_usage("http://api.deepseek.com/user/balance", headers) == ("unavailable", None)
-    for payload in ([], {"data": "x" * 65536}):
+def test_usage_requires_https_and_a_bounded_json_object(server, api_balance):
+    assert api_balance("deepseek", "test-secret", "http://api.deepseek.com/user/balance")["status"] == "unsupported"
+    for payload in ([], {"balance_infos": [{"currency": "USD", "total_balance": "5"}], "data": "x" * 65536}):
         server.append(httpx.Response(200, json=payload))
-        assert read_usage("https://api.deepseek.com/user/balance", headers) == ("unavailable", None)
+        assert api_balance("deepseek", "test-secret")["status"] == "unavailable"
+        assert not server

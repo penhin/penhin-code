@@ -31,7 +31,8 @@ for package in (penhin, penhin_code):
     assert Path(package.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 assert not any(name == prefix or name.startswith(prefix + ".")
     for name in sys.modules
-    for prefix in ("penhin_code.cli", "openai", "anthropic", "google.genai", "sounddevice"))
+    for prefix in ("penhin_code.cli", "openai", "anthropic", "google.genai", "sounddevice",
+                   "httpx", "rich", "pygments"))
 business = Result.failure("failure", code="sample_error",
     data={"text": "x" * (MAX_RESULT_CHARS + 10)}, output_ref="output:sample")
 native = business.to_tool_result()

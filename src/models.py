@@ -53,11 +53,7 @@ def review_thinking_level(model: ModelClient) -> str | None:
     profile = model.profile
     if profile is None:
         return model.thinking_level
-    if hasattr(profile, "minimum_thinking_level"):
-        return profile.minimum_thinking_level or model.thinking_level
-    from ._legacy_model import minimum_level
-
-    return minimum_level(profile, model.thinking_level)
+    return profile.minimum_thinking_level or model.thinking_level
 
 
 def metered_text(
@@ -66,10 +62,6 @@ def metered_text(
 ) -> str:
     """Run one independent request and account for responses rejected by text validation."""
     request = dict(system=system, prompt=prompt, max_tokens=max_tokens, thinking_level=thinking_level)
-    if not hasattr(model, "generate_text_result"):
-        from ._legacy_model import metered_text as legacy_text
-
-        return legacy_text(model, **request, on_usage=on_usage)
     try:
         result = model.generate_text_result(**request, retry_delays=(), circuit_breaker=None)
     except TextGenerationError as error:

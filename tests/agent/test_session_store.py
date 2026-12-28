@@ -1,6 +1,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from threading import current_thread
 
 import pytest
 from penhin import SessionConflict
@@ -41,51 +42,36 @@ def test_next_action_is_local_and_readable_during_execution_and_shutdown(make_ru
     assert len(provider.requests) == 1 and not (tmp_path / "note").exists()
 
 
-def test_legacy_checkpoint_reads_are_bounded_when_a_writer_keeps_committing(make_runner, monkeypatch):
-    # Exercise the two-read fallback even when developing with Session.snapshot().
-    from penhin_code.agent._legacy_store import local_checkpoint
-
-    monkeypatch.setattr("penhin_code.agent.history.local_checkpoint", local_checkpoint)
-    monkeypatch.setattr("penhin_code.agent.session.local_checkpoint", local_checkpoint)
+def test_checkpoint_reads_are_bounded_when_a_writer_keeps_committing(make_runner, monkeypatch):
     runner, _ = make_runner(call("write", {"path": "note", "content": "hello"}))
     runner.run("write")
     original = runner.input_request
     core = runner.core
-    inspect = core.inspect
+    state_type = type(core.state)
+    copy = state_type.model_copy
+    reader = current_thread()
 
-    with ThreadPoolExecutor(1) as writer:
-        def racing_inspect():
+    with ThreadPoolExecutor(1) as writer, monkeypatch.context() as patch:
+        def racing_copy(state, **kwargs):
             nonlocal reads
-            reads += 1
-            assert reads <= 2, "the UI must not spin waiting for a stable revision"
-            # Force a real commit on each side of the view, without relying on timing.
-            writer.submit(core.update_metadata, name="before").result(timeout=3)
-            view = inspect()
-            writer.submit(core.update_metadata, name="after").result(timeout=3)
-            return view
+            snapshot = copy(state, **kwargs)
+            if current_thread() is reader:
+                reads += 1
+                assert reads == 1, "the UI must not spin waiting for a stable revision"
+                # Commit between the state copy and the view of the same revision.
+                writer.submit(core.update_metadata, name="changed").result(timeout=3)
+            return snapshot
 
-        with monkeypatch.context() as patch:
-            patch.setattr(core, "inspect", racing_inspect)
-            for read in (runner.status, runner.conversation):
-                reads = 0
-                assert read().status == "running"
+        patch.setattr(state_type, "model_copy", racing_copy)
+        for read in (runner.status, runner.conversation, runner.next_action):
             reads = 0
-            busy = runner.next_action()
-            assert busy.status == "running" and busy.request is None
-            assert not busy.can_start_task and not busy.can_continue
+            revision = core.revision
+            busy = read()
+            assert reads == 1 and busy.revision == revision
+            assert busy.status == "running" and core.revision > revision
+        assert busy.request is None and not busy.can_start_task and not busy.can_continue
 
-        def one_commit():
-            view = inspect()
-            if view.revision == last_revision:
-                writer.submit(core.update_metadata, name="stable").result(timeout=3)
-            return view
-
-        last_revision = core.revision
-        with monkeypatch.context() as patch:
-            patch.setattr(core, "inspect", one_commit)
-            caught_up = runner.next_action()
     ready = runner.next_action()
-    assert caught_up == ready
     assert ready.revision == core.revision and ready.request.id != original.id
     assert ready.status == "waiting" and ready.request == runner.input_request
 
