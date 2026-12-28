@@ -85,7 +85,7 @@ node --test clients/desktop/tests/*.test.cjs
 
 在同一 Playwright 环境运行 `PENHIN_PYTHON="$PWD/.venv/bin/python" node clients/desktop/tests/review.browser.cjs` 验证审阅。测试用临时 Git 工作区、离线模型和真实 Python 宿主，模拟 Tauri 桥接和系统操作。可用 `REVIEW_SHOTS` 指向已创建的截图目录。
 
-仅当 0.1.2 的内核目录缺少相应模型时，`host.py` 补全旧模型列表。打包检查对两个版本都验证模型、额度与本机统计。
+Windows 和 Linux 桌面包使用同一份 PyPI 内核 wheel。打包检查验证模型、额度与本机统计。
 
 ### 账户额度与本机统计
 
@@ -93,7 +93,7 @@ node --test clients/desktop/tests/*.test.cjs
 
 DeepSeek 使用[余额接口](https://api-docs.deepseek.com/zh-cn/api/get-user-balance/)，Codex 采用[官方客户端的只读查询](https://github.com/openai/codex/blob/main/codex-rs/backend-client/src/client/rate_limit_resets.rs)和[响应头](https://github.com/openai/codex/blob/main/codex-rs/codex-api/src/rate_limits.rs)。查询不续签登录，不向自定义网关发送认证信息。[订阅观察](../src/account_usage.py)从已有响应读取额度，不额外请求模型。升级 SDK 时复测 Codex、Anthropic 的 200 和 429，以及观察失败时的聊天流。
 
-Penhin 0.1.3 的 `providers.query_account_usage` 接收已解析的认证和明确端点，负责官方地址、协议和金额或窗口归一化。`ModelClient.watch_account_usage` 观察已有响应，跟随 OAuth 连接轮换，观察失败不影响聊天。Code 决定选用哪个账号，保留桌面 `kind/status/balances/windows/credits` 字段。账户额度和单次调用的 `LLMUsage` 分开处理，额度不写入检查点。旧内核的观察器只对原 HTTP 连接生效。
+Penhin 的 `providers.query_account_usage` 接收已解析的认证和明确端点，负责官方地址、协议和金额或窗口归一化。`ModelClient.watch_account_usage` 观察已有响应，跟随 OAuth 连接轮换，观察失败不影响聊天。Code 决定选用哪个账号，保留桌面 `kind/status/balances/windows/credits` 字段。账户额度和单次调用的 `LLMUsage` 分开处理，额度不写入检查点。
 
 桌面端通过 `model_usage` 和 `review_usage` 事件记录新增调用。[本地统计](../src/usage_history.py)按本机日期、工作区路径哈希、服务商和模型聚合到 `~/.penhin/desktop-usage.sqlite3`。读写时清理最近 30 天以外的数据，写入失败不影响对话。`usage_history` 只查询本地统计，不加载项目环境或查询服务商。打包检查会用临时账号目录验证嵌入式 Python 的 SQLite 读写。
 
@@ -135,7 +135,7 @@ Windows 和 Linux 桌面版共用 `desktop-vX.Y.Z` 标签。推送前同步桌�
 
 [智能审批](../src/permissions.py) 调用 `ModelClient.generate_text_result()`，通过 `retry_delays=()` 关闭审核的内核重试，通过 `circuit_breaker=None` 与主对话的熔断器隔离。独立统计每次审核的耗时、推理档位和用量。即使截断前已输出 `ALLOW`，也要交给用户确认，保留内核返回的用量。
 
-Code 依赖 `penhin[providers,keyring]>=0.1.2,<0.2`。0.1.3 使用以下公开接口。旧版本按能力选择兼容路径，同一操作只调用一种实现。
+Code 依赖 `penhin[providers,keyring]>=0.1.3,<0.2`。Code 与内核分别维护版本号。桌面包使用两份锁中指定的内核版本。
 
 | Penhin 机制 | Code 保留的行为 | 旧版适配与复验 |
 | --- | --- | --- |

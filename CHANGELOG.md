@@ -24,7 +24,7 @@
 
 ### Changed
 
-- With Penhin 0.1.3, the desktop uses native image requests and keeps observing account limits when the model connection refreshes. Penhin 0.1.2 remains supported.
+- Penhin Code now requires Penhin 0.1.3 or later in the 0.1 series. Both desktop bundles use the 0.1.3 wheel for native image requests and keep observing account limits when the model connection refreshes.
 
 - Resuming a completed task without new input preserves its original report.
 - `auto-review` runs ordinary project edits and simple shell writes directly. Protected files and other commands get an independent review against your request. Repeated blocks pause automatic review until you approve an action.

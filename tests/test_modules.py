@@ -239,13 +239,14 @@ def test_installer_targets_current_environment_and_pins_core_host(wheel, monkeyp
     monkeypatch.setattr(modules.sys, "prefix", "/test/venv")
     monkeypatch.setattr(modules.sys, "executable", "/test/venv/bin/python")
     monkeypatch.setattr(modules.util, "find_spec", lambda name: object())
-    monkeypatch.setattr(modules.metadata, "version", lambda name: "0.1.2")
+    versions = {"penhin": "0.1.3", "penhin-code": "0.1.2"}
+    monkeypatch.setattr(modules.metadata, "version", versions.__getitem__)
     calls = []
 
     def run(command, **kwargs):
         calls.append(command)
         constraint = Path(command[command.index("--constraint") + 1])
-        assert constraint.read_text() == "penhin==0.1.2\npenhin-code==0.1.2\n"
+        assert constraint.read_text() == "penhin==0.1.3\npenhin-code==0.1.2\n"
         assert command[:6] == [
             "/test/venv/bin/python",
             "-I",

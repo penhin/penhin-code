@@ -154,8 +154,8 @@ wheels = [{ url = "https://files.pythonhosted.org/packages/df/7a/5fb1f2575720f2e
 
 [[packages]]
 name = "penhin"
-version = "0.1.2"
-wheels = [{ url = "https://files.pythonhosted.org/packages/83/be/4b1edd83af26da8de94c36003753227ad12f69c1deb15445941fee636ec8/penhin-0.1.2-py3-none-any.whl", upload-time = 2026-12-19T20:07:03Z, size = 100567, hashes = { sha256 = "6f1ceec9efd35e7035d44aa98d7df5d169b4e5b41ee401cc68f4b18d0d02c1f8" } }]
+version = "0.1.3"
+wheels = [{ url = "https://files.pythonhosted.org/packages/03/54/fdf493639ddbd9253f700482197ce148582c8cd7b5df37d36658d20f85dc/penhin-0.1.3-py3-none-any.whl", upload-time = 2026-12-28T02:06:50.162348Z, size = 92089, hashes = { sha256 = "9b040960182854da40b943ed59124b7ed07d90045c2b43c8c5e7174cdd5a7c81" } }]
 
 [[packages]]
 name = "prompt-toolkit"
