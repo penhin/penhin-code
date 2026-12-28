@@ -12,6 +12,32 @@ import pytest
 from penhin_code.tools import processes
 
 
+@pytest.mark.parametrize("disappears", [True, False])
+def test_group_cleanup_confirms_exit_after_permission_error(monkeypatch, disappears):
+    calls = []
+    signals = SimpleNamespace(SIGTERM=15, SIGKILL=9)
+    process = SimpleNamespace(pid=42, poll=lambda: -15, wait=lambda timeout=None: -15)
+
+    def killpg(pid, sig):
+        assert pid == process.pid
+        calls.append(sig)
+        if sig == signals.SIGTERM:
+            return
+        if sig == 0 and disappears and calls.count(0) == 2:
+            raise ProcessLookupError
+        raise PermissionError("cannot signal group")
+
+    monkeypatch.setattr(processes, "signal", signals)
+    monkeypatch.setattr(processes, "os", SimpleNamespace(name="posix", killpg=killpg))
+    if disappears:
+        processes._stop_process(process)
+        assert calls == [15, 9, 0, 0]
+    else:
+        with pytest.raises(PermissionError, match="cannot signal group"):
+            processes._stop_process(process)
+        assert calls[:2] == [15, 9] and not any(calls[2:])
+
+
 def test_pipe_reader_does_not_wait_for_data_and_recognizes_eof():
     read_fd, write_fd = os.pipe()
     with os.fdopen(read_fd, "rb", buffering=0) as pipe:

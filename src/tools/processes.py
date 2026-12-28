@@ -113,21 +113,38 @@ def _pipe_reader(pipe):
     return read
 
 
+def _signal_group(process, sig) -> None:
+    try:
+        os.killpg(process.pid, sig)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        if process.poll() is None:
+            raise
+        # macOS can report EPERM while only zombies remain in the group.
+        # Probe for disappearance without sending another terminating signal.
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                time.sleep(0.01)
+            else:
+                break
+        raise
+
+
 def _stop_process(process) -> None:
     """Reap a managed command and its ordinary descendants before returning."""
     if os.name == "posix":
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        _signal_group(process, signal.SIGTERM)
         try:
             process.wait(timeout=0.5)
         except subprocess.TimeoutExpired:
             pass
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        _signal_group(process, signal.SIGKILL)
     elif process.poll() is None:
         errors = []
         try:
