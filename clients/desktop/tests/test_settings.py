@@ -14,7 +14,6 @@ HOST = Path(__file__).resolve().parents[1] / "host.py"
 OFFLINE = r"""
 import os
 from threading import Event
-from types import SimpleNamespace
 
 import httpx
 from penhin import ModelClient, auth
@@ -25,9 +24,6 @@ def query_balance(request):
     assert str(request.url) == 'https://api.deepseek.com/user/balance'
     assert request.headers['Authorization'] == 'Bearer ' + os.environ['EXPECTED_KEY']
     return httpx.Response(200, json={'balance_infos': [{'currency':'CNY', 'total_balance':'13.4900'}]})
-
-client = httpx.Client
-httpx.Client = lambda **kw: client(transport=httpx.MockTransport(query_balance), **kw)
 
 def no_keyring(*args, **kwargs):
     raise auth.CredentialStoreUnavailable("no keyring in tests")
@@ -43,6 +39,7 @@ def check_connection(provider, model, auth, provider_options, thinking_level, **
 ModelClient.connect = staticmethod(check_connection)
 
 def token(request):
+    assert request.method == "POST"
     assert request.url.host == "platform.claude.com"
     assert b"test-code" in request.content
     return httpx.Response(200, json={
@@ -63,8 +60,14 @@ class Callback:
             return "test-code", self.state
         self.done.wait(timeout)
 
+def offline(request):
+    if request.url.host == "platform.claude.com":
+        return token(request)
+    return query_balance(request)
+
+client = httpx.Client
+httpx.Client = lambda **kw: client(transport=httpx.MockTransport(offline), **kw)
 _flows.LoopbackCallback = Callback
-_flows.httpx = SimpleNamespace(Client=lambda **kw: client(transport=httpx.MockTransport(token)))
 auth.open_browser = lambda url: None
 
 import io
