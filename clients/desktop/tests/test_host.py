@@ -13,9 +13,16 @@ from penhin_code.agent.session import session_store
 
 
 HOST = Path(__file__).resolve().parents[1] / "host.py"
+EXTERNAL_012 = os.getenv("PENHIN_TEST_PYTHON_012")
+HOST_PYTHONS = [sys.executable]
+HOST_PAIRS = [(sys.executable, sys.executable)]
+if EXTERNAL_012:
+    HOST_PYTHONS.append(EXTERNAL_012)
+    HOST_PAIRS.extend([(EXTERNAL_012, sys.executable), (sys.executable, EXTERNAL_012)])
 PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aL8AAAAASUVORK5CYII="
 OFFLINE = r"""
 import json, os
+from importlib.metadata import version
 from types import SimpleNamespace
 from uuid import uuid4
 from penhin import AuthenticationRequired, FileSessionStore, ModelClient
@@ -23,6 +30,9 @@ from penhin.cancellation import current_cancellation
 from penhin.models import LLMResponse, LLMUsage
 from penhin_code import models
 from penhin_code.tools import shell
+
+if os.getenv("EXPECT_PENHIN_012"):
+    assert version("penhin") == "0.1.2"
 
 run_bash = shell.run_bash
 def fixture_command(command, *args, **kwargs):
@@ -154,19 +164,21 @@ runpy.run_path(sys.argv[1], run_name="__main__")
 """
 
 
-def invoke(workspace, op, /, *, cancel=None, fail=False, home=None, **fields):
+def invoke(workspace, op, /, *, cancel=None, fail=False, home=None, python=sys.executable, **fields):
     command = json.dumps({"op": op, **fields}, ensure_ascii=False)
     if cancel == "immediate":
         command += '\n{"op":"cancel"}'
     home = str(home or workspace)
     env = dict(HOME=home, USERPROFILE=home, PATH=os.environ["PATH"],
                LLM_PROVIDER="openai", MODEL_ID="offline", TEST_SECRET="example-key")
+    if python == EXTERNAL_012:
+        env["EXPECT_PENHIN_012"] = "1"
     if op == "continue":
         env["RESUME"] = "1"
     if fail:
         env["FAIL_STORE"] = "1"
     with subprocess.Popen(
-        [sys.executable, "-I", "-B", "-X", "utf8", "-u", "-c", OFFLINE, str(HOST)],
+        [python, "-I", "-B", "-X", "utf8", "-u", "-c", OFFLINE, str(HOST)],
         cwd=workspace, env={**os.environ, **env},
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8",
     ) as process:
@@ -241,8 +253,9 @@ def test_changed_permissions_do_not_answer_saved_requests(tmp_path):
 
 
 @pytest.mark.parametrize("decision", ["approve", "deny"])
-def test_tool_decision_survives_restart(tmp_path, decision):
-    first = invoke(tmp_path, "run", text="write")
+@pytest.mark.parametrize(("writer", "reader"), HOST_PAIRS)
+def test_tool_decision_survives_restart(tmp_path, decision, writer, reader):
+    first = invoke(tmp_path, "run", text="write", python=writer)
     waiting = first[-1]
     assert waiting["status"] == "waiting"
     session = first[0]["session"]
@@ -253,16 +266,16 @@ def test_tool_decision_survives_restart(tmp_path, decision):
     assert waiting["request"]["preview_stats"] == {"files": 1, "added": 1, "removed": 0}
     assert waiting["request"]["tool"] == "write" and waiting["request"]["command"] == ""
     assert waiting["turns"][0]["blocks"][-1]["status"] == "waiting"
-    assert invoke(tmp_path, "list")[-1]["sessions"][0]["status"] == "waiting"
+    assert invoke(tmp_path, "list", python=reader)[-1]["sessions"][0]["status"] == "waiting"
     assert "+hello" in waiting["request"]["message"]
-    assert waiting["request"] == invoke(tmp_path, "read", session=session)[-1]["request"]
-    assert invoke(tmp_path, "reply", **fields, text="approve")[-1]["type"] == "error"
+    assert waiting["request"] == invoke(tmp_path, "read", python=reader, session=session)[-1]["request"]
+    assert invoke(tmp_path, "reply", python=reader, **fields, text="approve")[-1]["type"] == "error"
     assert not (tmp_path / "note.txt").exists()
-    events = invoke(tmp_path, "reply", **fields, decision=decision)
+    events = invoke(tmp_path, "reply", python=reader, **fields, decision=decision)
     result = events[-1]
     assert result["status"] == "complete"
-    assert result == invoke(tmp_path, "read", session=session)[-1]
-    assert invoke(tmp_path, "reply", **fields, decision="approve")[-1]["type"] == "error"
+    assert result == invoke(tmp_path, "read", python=writer, session=session)[-1]
+    assert invoke(tmp_path, "reply", python=writer, **fields, decision="approve")[-1]["type"] == "error"
     turn, = result["turns"]
     assert "private" not in str(events)
     if decision == "approve":
@@ -275,6 +288,53 @@ def test_tool_decision_survives_restart(tmp_path, decision):
         assert not (tmp_path / "note.txt").exists()
         assert turn["files"] == []
         assert "已拒绝" in turn["steps"][0]
+
+
+@pytest.mark.parametrize(("tool", "decision", "outcome"), [
+    ("write", "approve", "done"), ("write", "deny", "denied"), ("edit", "approve", "error"),
+])
+def test_resume_penhin_012_approval(tmp_path, tool, decision, outcome):
+    # Frozen base, delta and report from Code v0.1.2 (edit) and 19ea2bf (write).
+    # Preserve the original tool fingerprints, relocating only the workspace.
+    path = Path(__file__).with_name("fixtures") / f"penhin-0.1.2-{tool}.json"
+    saved = json.loads(path.read_bytes())
+    base, checkpoint = saved["base"], saved["checkpoint"]
+    base["metadata"]["workspace"] = str(tmp_path.resolve())
+    session, report = base["id"], base["metadata"]["coding_report"]
+    directory = tmp_path / ".penhin" / "core-sessions" / session
+    reports = tmp_path / ".penhin" / "reports" / session
+    directory.mkdir(parents=True)
+    reports.mkdir(parents=True)
+    (reports / f"{report}.json").write_text(json.dumps(saved["report"]), encoding="utf-8")
+    original = {}
+    for state in (base, checkpoint):
+        file = directory / f"{state['revision']}.json"
+        original[file] = json.dumps(state).encode()
+        file.write_bytes(original[file])
+    head = directory / ".head"
+    head.write_text(str(checkpoint["revision"]), encoding="ascii")
+
+    pending = invoke(tmp_path, "read", session=session)[-1]
+    request = checkpoint["updates"]["waiting"]["id"]
+    assert pending["status"] == "waiting" and pending["request"]["id"] == request
+    assert pending["request"]["paths"] == ["note.txt"] and not (tmp_path / "note.txt").exists()
+    assert head.read_text() == str(checkpoint["revision"])
+    fields = dict(session=session, request=request, decision=decision)
+    result = invoke(tmp_path, "reply", **fields)[-1]
+    assert result["status"] == "complete" and result["request"] is None
+    turn, = result["turns"]
+    assert turn["blocks"][0]["status"] == outcome
+    if tool == "edit":
+        assert turn["text"][0].startswith("tool_changed")
+    revision = head.read_bytes()
+    assert invoke(tmp_path, "reply", **fields)[-1]["type"] == "error"
+    assert invoke(tmp_path, "read", session=session)[-1] == result
+    assert head.read_bytes() == revision
+    assert all(file.read_bytes() == contents for file, contents in original.items())
+    if outcome == "done":
+        assert (tmp_path / "note.txt").read_text() == "hello\n"
+    else:
+        assert not (tmp_path / "note.txt").exists()
 
 
 def test_batch_does_not_invent_per_file_counts(tmp_path):
@@ -757,9 +817,19 @@ def test_delete_rejects_foreign_files_and_managed_sessions(tmp_path):
     assert unexpected.read_text() == "preserve" and len(store.list()) == 2
 
 
+@pytest.mark.parametrize("python", HOST_PYTHONS)
+def test_astra_is_available_once_for_both_openai_connections(tmp_path, python):
+    models = invoke(tmp_path, "list", python=python)[-1]["models"]
+    for provider in ("openai", "openai-codex"):
+        item, = [m for m in models if m["provider"] == provider and m["model"] == "gpt-6.3-astra"]
+        assert item["levels"] == ["low", "medium", "high", "xhigh", "max"]
+        assert item["thinking"] == "high"
+
+
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "openai-codex", "gemini"])
-def test_images_reach_native_payload_and_survive_reopen(tmp_path, provider):
-    result = invoke(tmp_path, "run", text="看图", model="vision", provider=provider, images=[PIXEL])[-1]
+@pytest.mark.parametrize("python", HOST_PYTHONS)
+def test_images_reach_native_payload_and_survive_reopen(tmp_path, provider, python):
+    result = invoke(tmp_path, "run", python=python, text="看图", model="vision", provider=provider, images=[PIXEL])[-1]
     assert result["type"] == "result", result.get("message")
     turn, = result["turns"]
     assert turn["images"] == [PIXEL] and turn["question"] == result["title"] == "看图"

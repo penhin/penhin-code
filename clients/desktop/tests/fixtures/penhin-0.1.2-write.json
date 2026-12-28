@@ -1,0 +1,124 @@
+{
+  "base": {
+    "schema_version": "penhin.session/v1",
+    "id": "640eb96fd5ed40d2aff387f59c76f24f",
+    "revision": 2,
+    "messages": [
+      {
+        "role": "user",
+        "content": "write"
+      }
+    ],
+    "metadata": {
+      "workspace": "$WORKSPACE",
+      "coding_report": "afc2c1197bcb431283eabb1b87c1c20b",
+      "review_start": 0,
+      "task_reports": {
+        "0": "afc2c1197bcb431283eabb1b87c1c20b"
+      }
+    },
+    "pending": null,
+    "waiting": null,
+    "needs_response": true
+  },
+  "checkpoint": {
+    "schema_version": "penhin.checkpoint/v1",
+    "id": "640eb96fd5ed40d2aff387f59c76f24f",
+    "revision": 4,
+    "base_revision": 2,
+    "message_prefix": 1,
+    "messages": [
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "a3ff610c13244fecbde6d9f5838482fa",
+            "name": "write",
+            "input": {
+              "path": "note.txt",
+              "content": "hello\n"
+            }
+          }
+        ],
+        "_meta": {
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_input_tokens": null,
+            "cache_creation_input_tokens": null,
+            "reasoning_tokens": null,
+            "context_tokens": null
+          },
+          "stop_reason": "tool_use",
+          "provider_metadata": {}
+        }
+      }
+    ],
+    "updates": {
+      "pending": {
+        "calls": [
+          {
+            "id": "a3ff610c13244fecbde6d9f5838482fa",
+            "name": "write",
+            "arguments": {
+              "path": "note.txt",
+              "content": "hello\n"
+            },
+            "fingerprint": "d1dd7ce7d525d04d2b3f8b7e986832f36ebf05bffeee0b8f641660104c60c8cb"
+          }
+        ],
+        "next": 0,
+        "results": [],
+        "executing": null
+      },
+      "waiting": {
+        "id": "18c09064a528457eb41ef3b6f4a8d4f9",
+        "kind": "permission",
+        "call_id": "a3ff610c13244fecbde6d9f5838482fa",
+        "payload": {
+          "tool": "write",
+          "arguments": {
+            "path": "note.txt",
+            "content": "hello\n"
+          },
+          "fingerprint": "d1dd7ce7d525d04d2b3f8b7e986832f36ebf05bffeee0b8f641660104c60c8cb",
+          "reason": "edit",
+          "preview": "1 file(s), +1 / -0: note.txt\n\n--- /dev/null\n+++ b/note.txt\n@@ -0,0 +1 @@\n+hello\n",
+          "preview_stats": {
+            "files": 1,
+            "added": 1,
+            "removed": 0
+          }
+        }
+      }
+    }
+  },
+  "report": {
+    "baseline": {},
+    "preexisting": null,
+    "commands": [],
+    "approval_reasons": {
+      "edit": 1
+    },
+    "reviews": [],
+    "failures": [],
+    "usage": [
+      {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_input_tokens": null,
+        "cache_creation_input_tokens": null,
+        "reasoning_tokens": null,
+        "context_tokens": null
+      }
+    ],
+    "compactions": [],
+    "status": "waiting",
+    "identity": [
+      "640eb96fd5ed40d2aff387f59c76f24f",
+      "afc2c1197bcb431283eabb1b87c1c20b"
+    ],
+    "changes": []
+  }
+}

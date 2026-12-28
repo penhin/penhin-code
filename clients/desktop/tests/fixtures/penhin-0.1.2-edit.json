@@ -1,0 +1,118 @@
+{
+  "base": {
+    "schema_version": "penhin.session/v1",
+    "id": "dc1d4a80064742a8967c62e8a4e44461",
+    "revision": 2,
+    "messages": [
+      {
+        "role": "user",
+        "content": "write"
+      }
+    ],
+    "metadata": {
+      "workspace": "$WORKSPACE",
+      "coding_report": "8f277c6230b64897a6e7055bce0f8b0f"
+    },
+    "pending": null,
+    "waiting": null,
+    "needs_response": true
+  },
+  "checkpoint": {
+    "schema_version": "penhin.checkpoint/v1",
+    "id": "dc1d4a80064742a8967c62e8a4e44461",
+    "revision": 4,
+    "base_revision": 2,
+    "message_prefix": 1,
+    "messages": [
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "old-write",
+            "name": "edit",
+            "input": {
+              "creates": [
+                {
+                  "path": "note.txt",
+                  "content": "hello\n"
+                }
+              ]
+            }
+          }
+        ],
+        "_meta": {
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_input_tokens": null,
+            "cache_creation_input_tokens": null,
+            "reasoning_tokens": null,
+            "context_tokens": null
+          },
+          "stop_reason": "tool_use",
+          "provider_metadata": {}
+        }
+      }
+    ],
+    "updates": {
+      "pending": {
+        "calls": [
+          {
+            "id": "old-write",
+            "name": "edit",
+            "arguments": {
+              "creates": [
+                {
+                  "path": "note.txt",
+                  "content": "hello\n"
+                }
+              ]
+            },
+            "fingerprint": "647449d2af54b20ae9f9c57203bd3237b4fe1ae1752a337b4757121085d8b677"
+          }
+        ],
+        "next": 0,
+        "results": [],
+        "executing": null
+      },
+      "waiting": {
+        "id": "7b2758bfb03045afb6556a8923554641",
+        "kind": "permission",
+        "call_id": "old-write",
+        "payload": {
+          "tool": "edit",
+          "arguments": {
+            "creates": [
+              {
+                "path": "note.txt",
+                "content": "hello\n"
+              }
+            ]
+          },
+          "fingerprint": "647449d2af54b20ae9f9c57203bd3237b4fe1ae1752a337b4757121085d8b677",
+          "preview": "1 file(s), +1 / -0: note.txt\n\n--- /dev/null\n+++ b/note.txt\n@@ -0,0 +1 @@\n+hello\n"
+        }
+      }
+    }
+  },
+  "report": {
+    "baseline": {},
+    "preexisting": null,
+    "commands": [],
+    "failures": [],
+    "usage": [
+      {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_input_tokens": null,
+        "cache_creation_input_tokens": null,
+        "reasoning_tokens": null,
+        "context_tokens": null
+      }
+    ],
+    "compactions": [],
+    "status": "waiting",
+    "changes": []
+  }
+}

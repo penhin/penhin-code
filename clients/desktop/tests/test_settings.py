@@ -124,6 +124,41 @@ def provider(data, name="openai"):
     return next(item for item in data["providers"] if item["id"] == name)
 
 
+def test_external_code_without_history_returns_an_upgrade_message(tmp_path):
+    child = subprocess.run(
+        [sys.executable, "-IB", "-c", """
+import runpy, sys
+sys.modules["penhin_code.agent.history"] = None
+runpy.run_path(sys.argv[1], run_name="__main__")
+""", str(HOST)],
+        cwd=tmp_path, input='{"op":"list"}\n', encoding="utf-8", capture_output=True, check=True, timeout=12,
+    )
+    response = json.loads(child.stdout)
+    assert response["type"] == "error" and "更新 PENHIN_PYTHON" in response["message"]
+    assert not (tmp_path / ".penhin").exists()
+
+
+def test_only_penhin_012_gets_the_missing_astra_profile(monkeypatch):
+    import importlib.metadata
+    import runpy
+    from penhin import models
+    from penhin_code import models as settings
+
+    # Reproduce the 0.1.2 catalog gap without requiring another install in CI.
+    version = importlib.metadata.version
+    monkeypatch.setattr(models, "model_profiles", lambda provider: ())
+    monkeypatch.setattr(settings, "model_thinking_levels", lambda provider, model: ())
+    monkeypatch.setattr(settings, "get_provider_thinking_level", lambda provider: "")
+    for kernel in ("0.1.2", "0.1.3"):
+        monkeypatch.setattr(importlib.metadata, "version", lambda name: kernel if name == "penhin" else version(name))
+        options = runpy.run_path(str(HOST))["model_options"]
+        assert options("anthropic", "") == []
+        for account in ("openai", "openai-codex"):
+            assert options(account, "") == ([{
+                "model": "gpt-6.3-astra", "levels": ("low", "medium", "high", "xhigh", "max"), "thinking": "high",
+            }] if kernel == "0.1.2" else [])
+
+
 def test_release_check_returns_only_desktop_version(call):
     assert call(op="release") == {"type": "result", "latest": "1.2.3"}
 

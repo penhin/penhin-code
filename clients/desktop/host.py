@@ -7,6 +7,7 @@ import os
 import re
 from contextlib import closing
 from importlib.metadata import version
+from importlib.util import find_spec
 from pathlib import Path
 from threading import Event, Thread
 from urllib.parse import urlsplit
@@ -19,6 +20,13 @@ from penhin.auth import (
     provider_auth_ids, provider_display_name, provider_key_name,
 )
 from penhin.models import model_profiles
+
+# The original Code v0.1.2 predates desktop history, unlike later builds with
+# the same distribution version. Report the missing capability on the JSON pipe.
+if __name__ == "__main__" and find_spec("penhin_code.agent.history") is None:
+    print(json.dumps({"type": "error", "message": "请更新 PENHIN_PYTHON 中的 Penhin Code 以使用桌面会话。"}))
+    raise SystemExit(0)
+
 from penhin_code import config, models as model_settings
 from penhin_code.agent.history import workspace_conversations
 from penhin_code.agent.report import CodingReport
@@ -232,8 +240,8 @@ def credential_change(setting, provider, command, stream):
         raise ValueError("凭据存储不可用，请检查系统密钥环或文件权限。") from None
 
 
-# The published 0.1.2 wheel predates this profile in the development kernel.
-# Remove after both desktop locks and the minimum core advance. Never remap the request ID.
+# External PENHIN_PYTHON may still point at an older host paired with Penhin 0.1.2.
+# Keep its missing profile until that external pair is no longer supported.
 EXTRA_MODELS = {}
 if version("penhin") == "0.1.2":
     for account in ("openai", "openai-codex"):
@@ -402,7 +410,7 @@ def configure_images(model, directory):
 
 
 def configure_legacy_images(model, directory):
-    """Remove this SDK adapter when the minimum Penhin supports project_user_images."""
+    """Only older external PENHIN_PYTHON hosts need their own image transport."""
     class ImageClient:
         def __init__(self, client):
             self.client = client
