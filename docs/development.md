@@ -57,11 +57,17 @@ penhin --help
 uv run --no-sync cargo run --locked --manifest-path clients/desktop/Cargo.toml -- .
 ```
 
-Rust 按工作区的规范路径管理 Python 子进程，每个工作区有独立的请求编号和取消管道。子进程从标准输入读取指定长度的[宿主适配器](../clients/desktop/host.py)，再通过 JSON 行交换请求和事件。启动器依次查找 `PENHIN_PYTHON` 指定的绝对路径、包内的 `runtime/python.exe`（Windows）或 `runtime/bin/python3`（Linux）、已激活的虚拟环境和系统的 `python3`（Windows 用 `python.exe`）。单独使用 Cargo 生成的二进制文件需要另行安装当前源码的 Python 环境。带解释器的安装版和便携版见 [桌面打包指南](../clients/desktop/packaging/README.md)。
+Rust 按工作区的规范路径管理 Python 子进程，每个工作区有独立的请求编号和控制管道。子进程从标准输入读取指定长度的[宿主适配器](../clients/desktop/host.py)，再通过 JSON 行交换请求和事件。启动器依次查找 `PENHIN_PYTHON` 指定的绝对路径、包内的 `runtime/python.exe`（Windows）或 `runtime/bin/python3`（Linux）、已激活的虚拟环境和系统的 `python3`（Windows 用 `python.exe`）。单独使用 Cargo 生成的二进制文件需要另行安装当前源码的 Python 环境。带解释器的安装版和便携版见 [桌面打包指南](../clients/desktop/packaging/README.md)。
 
 使用 `PENHIN_PYTHON` 时，解释器里的 Penhin Code 需要与桌面脚本同步更新。Code 正式版 `v0.1.2` 还没有桌面历史接口，启动时会提示升级。缺少共享连接选择或 Solo 打开接口时，工作区请求也会提示升级。旧宿主缺少历史查询接口时，关联任务的补丁显示不可用。更新无需迁移会话或统计库。
 
 修改对话协议时，同步检查 Python、Rust 和 WebView 共用的[请求与事件样例](../clients/desktop/tests/chat-protocol.json)。宿主在执行前拒绝混合操作。Rust 收到唯一终帧并确认子进程正常退出后才返回结果。已有会话断流时，界面先重读检查点。重读失败就保留草稿，等待用户刷新，禁止自动重放审批或命令。
+
+桌面端和 CLI 共用 `Session.steering`。收到 `can_steer` 为真的会话事件后，Rust 按任务编号和会话 ID 把 `steer`、`recall` 转到当前子进程。旧宿主仍支持停止。管道写入成功只表示已发出，`steering` 事件确认内核已保存这批输入，`recalled` 只确认成功取回的消息。补充不能答复提问或授予权限。遇到等待时，宿主返回尚未提交的消息编号，界面只在用户明确答复同一请求时带回对应文字。
+
+Solo 任务报告记录补充的顺序、编号和内容摘要，正文只随会话保存。重开时按任务关联和原始用户消息顺序核对摘要，再把补充投影到该轮的步骤之间。旧报告或证据不完整时保留独立消息。
+
+预估请求仍在模型预算内时，自动压缩会把正在处理的 Solo 请求和补充一起保留。超出预算时沿用内核的保留范围，允许摘要覆盖较早的要求。自动审核按压缩后有效的任务起点读取可见要求，避免旧的消息计数截断补充。
 
 文件工具在预检时生成 `preview_stats`，随待审批请求保存文件数和增删行数。桌面只转发与目标数量相符的有效统计。旧请求仍可从原预览标题读取统计，无法识别的内容按原文显示。批准后照常执行快照校验。
 
@@ -135,7 +141,7 @@ Windows 和 Linux 桌面版共用 `desktop-vX.Y.Z` 标签。推送前同步桌�
 
 [智能审批](../src/permissions.py) 调用 `ModelClient.generate_text_result()`，通过 `retry_delays=()` 关闭审核的内核重试，通过 `circuit_breaker=None` 与主对话的熔断器隔离。独立统计每次审核的耗时、推理档位和用量。即使截断前已输出 `ALLOW`，也要交给用户确认，保留内核返回的用量。
 
-Code 依赖 `penhin[providers,keyring]>=0.1.3,<0.2`。Code 与内核分别维护版本号。桌面包使用两份锁中指定的内核版本。
+Code 依赖 `penhin[providers,keyring]>=0.1.3,<0.2`。`penhin --version` 显示 Penhin Code 的版本。要核对实际加载的内核，请在启动宿主的 Python 环境中运行 `python -c "from importlib.metadata import version; print(version('penhin'))"`。桌面包使用两份锁中指定的内核版本。
 
 | Penhin 机制 | Code 保留的行为 | 复验 |
 | --- | --- | --- |

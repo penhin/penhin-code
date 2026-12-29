@@ -13,7 +13,7 @@ Penhin Code 是一个轻量的编程助手。打开项目，直接说出需求�
 | Windows，需 WebView2 | [安装程序](https://github.com/penhin/penhin-code/releases/download/desktop-latest/Penhin-Code-Setup-x64.exe) | [ZIP](https://github.com/penhin/penhin-code/releases/download/desktop-latest/Penhin-Code-Portable-x64.zip) |
 | Linux，面向 Ubuntu 24.04、Debian 13 及更新版本 | [DEB](https://github.com/penhin/penhin-code/releases/download/desktop-latest/Penhin-Code-Linux-x64.deb) | [tar.gz](https://github.com/penhin/penhin-code/releases/download/desktop-latest/Penhin-Code-Linux-x64.tar.gz) |
 
-[安装并打开桌面版](docs/usage.md#桌面客户端开发预览)，在「设置 → 模型」登录并选择模型。新版就绪后，点击侧栏底部的更新图标即可安装并重启。
+[安装并打开桌面版](docs/usage.md#桌面客户端开发预览)，在「设置 → 模型」登录并选择模型。任务运行时，直接输入新要求并点「补充」，还没送达的消息可以取回。新版就绪后，点击侧栏底部的更新图标即可安装并重启。
 
 ### 终端版
 

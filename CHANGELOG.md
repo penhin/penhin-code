@@ -4,6 +4,7 @@
 
 ### Added
 
+- Guide a running desktop task with a text update. Recall pending updates or use Ctrl+Shift+Enter to prioritize a correction. Updates follow the same tool and approval rules as the CLI.
 - Type or paste a reason at a terminal approval prompt to decline the action and guide the next response.
 - File searches can combine a literal query with a directory glob. Built-in file tools load applicable nested `AGENTS.md` instructions before edits.
 - Solo reports show which commands ran after the last built-in edit and flag edited files that changed after a command ended.
@@ -45,6 +46,7 @@
 
 ### Fixed
 
+- Reopening a Solo task on desktop keeps confirmed CLI and desktop updates with the original request, command results and file changes.
 - Reopened conversations exclude hidden turns from the fallback context estimate. Side questions and automatic reviews retain reported usage when a standalone text response fails validation.
 
 - A stale approval reply can no longer overwrite a completed task report when two clients open the same session.
