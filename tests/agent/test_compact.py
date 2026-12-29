@@ -1,4 +1,5 @@
 import asyncio
+import json
 import math
 import sys
 import threading
@@ -341,6 +342,52 @@ def test_plugin_context_triggers_native_watermark(make_runner, monkeypatch):
     assert len(provider.requests) == 4
     assert provider.requests[-1].system.endswith(extra)
     assert "summary" in runner.messages[0]["content"]
+
+
+def test_compaction_keeps_the_active_solo_request_with_its_updates(make_runner):
+    from penhin_code.agent.session import Steering
+
+    runner, provider = make_runner(
+        text("hidden " * 500), text("earlier " * 1300), text("later " * 1300),
+        text("visible summary"), call("write", {"path": ".gitconfig", "content": "change"}),
+        text("ASK_USER"), mode="auto-review",
+    )
+    for prompt in ("private", "first", "second"):
+        runner.run(prompt)
+    runner.force_snip_turns([1])
+    set_watermark(runner, "Review the export")
+    updates = Steering()
+    updates.submit("Keep the names")
+    updates.submit("Check quotes")
+    with runner.steering(updates):
+        assert runner.run("Review the export").status == "waiting"
+
+    assert len(provider.requests) == 6 and len(runner.report.summary()["compactions"]) == 1
+    assert "private" not in str(provider.requests[-3].messages)
+    assert "private" not in str(runner.messages)
+    review = json.loads(provider.requests[-1].messages[0]["content"])
+    assert review["task"] == "Review the export\nKeep the names\nCheck quotes"
+    restored, _ = make_runner(session_id=runner.core.id)
+    prompts = [m for m in restored.conversation().messages(include_tasks=True) if m["role"] == "user"]
+    assert [m["content"] for m in prompts] == ["Review the export", "Keep the names", "Check quotes"]
+    assert prompts[0]["report_id"] == runner.report.path.stem
+    assert prompts[1]["steering_id"] != prompts[2]["steering_id"]
+
+
+def test_oversized_task_can_still_summarize_earlier_input_before_steering(make_runner):
+    from penhin_code.agent.session import Steering
+
+    runner, provider = make_runner(text("Original instructions"), text("done"))
+    prompt = "Inspect the output. " * 1400
+    set_watermark(runner, prompt, ratio=1.09)
+    updates = Steering()
+    updates.submit("Only inspect")
+    updates.submit("Check quotes")
+    with runner.steering(updates):
+        assert runner.run(prompt).status == "complete"
+    assert len(provider.requests) == 2
+    assert "Original instructions" in runner.messages[0]["content"]
+    assert [m["content"] for m in runner.messages[1:3]] == ["Only inspect", "Check quotes"]
 
 
 def test_auto_compaction_never_summarizes_hidden_turns(make_runner):

@@ -560,6 +560,33 @@ def task_reports(state) -> dict[str, str]:
     return {key: value for key, value in candidates.items() if counts[value] == 1}
 
 
+def task_request_positions(messages, reports: dict[str, str]) -> dict[str, list[int]]:
+    """Keep the original positions of each request and its possible follow-ups."""
+    positions = {}
+    current = None
+    for index, _ in _request_positions(messages, include_snipped=True):
+        if str(index) in reports:
+            current = None if is_snipped(messages[index]) else reports[str(index)]
+            if current:
+                positions[current] = []
+        if current:
+            positions[current].append(index)
+    return positions
+
+
+def current_task_requests(state) -> list[str]:
+    """Use the remapped Solo task start, even after earlier turns have been summarized."""
+    current = state.metadata.get("coding_report")
+    if not CodingReport.valid_task_id(current):
+        return []
+    reports = task_reports(state)
+    if current not in reports.values():
+        return []
+    messages = project_snips(state.messages, state.metadata)
+    indexes = task_request_positions(messages, reports).get(current, ())
+    return [messages[i]["content"] for i in indexes if not is_snipped(messages[i])]
+
+
 def _retain_task_reports(state, candidate):
     links = task_reports(state)
     if not links:
@@ -604,6 +631,7 @@ class CodingCompactor(Compactor):
     """Summarize visible turns and retain host reply correlation across compaction."""
 
     get_state: Callable[[], SessionState] = field(kw_only=True)
+    get_usage: Callable[[], dict] = field(kw_only=True)
     include_latest: bool = field(default=False, kw_only=True)
 
     async def compact(self, visible):
@@ -627,7 +655,18 @@ class CodingCompactor(Compactor):
             # Agent validates the projection, archives tool call identities and
             # commits atomically. No active query is included in this branch.
         else:
-            candidate = await super().compact(visible)
+            # Penhin counts each text input separately. Pin the active request
+            # with its corrections unless fitting the model already requires a summary.
+            keep = self.keep_recent_turns
+            usage = self.get_usage()
+            limit = usage.get("context_window")
+            if original.needs_response and (
+                limit is None or usage["estimated_input_tokens"] + usage["reserve_output_tokens"] <= limit
+            ):
+                keep = max(keep, len(current_task_requests(original)))
+            candidate = await Compactor(
+                self.summarize, keep_recent_turns=keep, keep_recent_exchanges=self.keep_recent_exchanges,
+            ).compact(visible)
         if candidate and candidate != original.messages:
             _retain_task_reports(original, candidate)
             if metadata.get("snipped_turns"):
@@ -644,7 +683,7 @@ class CodingCompactor(Compactor):
         return candidate
 
 
-def create_compactor(get_state, get_model, hint=None, *, manual, include_latest):
+def create_compactor(get_state, get_model, hint=None, *, get_usage, manual, include_latest):
     """Resolve the current model at summary time, including after model switches."""
     async def summarize(messages):
         return await summarize_history(get_model(), messages, hint)
@@ -654,6 +693,7 @@ def create_compactor(get_state, get_model, hint=None, *, manual, include_latest)
         keep_recent_turns=1 if manual else 2,
         keep_recent_exchanges=1 if manual else 2,
         get_state=get_state,
+        get_usage=get_usage,
         include_latest=include_latest,
     )
 
@@ -733,10 +773,11 @@ def project_snips(messages, metadata):
     return messages
 
 
-def _request_positions(messages):
+def _request_positions(messages, *, include_snipped=False):
     for index, message in enumerate(messages):
         if (message["role"] == "user" and isinstance(message["content"], str)
-                and not is_snipped(message) and not message.get("_meta", {}).get("compaction_summary")):
+                and (include_snipped or not is_snipped(message))
+                and not message.get("_meta", {}).get("compaction_summary")):
             yield index, message["content"]
 
 

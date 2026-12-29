@@ -459,6 +459,25 @@ class CodingReport:
                 "changed_files": len(self.state.get("changes", [])),
             }
 
+    def steering_batches(self) -> Iterable[tuple[list[str], str]]:
+        """Only a contiguous sequence of identified inputs can extend this task."""
+        if self.state.get("identity") != [self.path.parent.name, self.path.stem] or self.state.get("save_error"):
+            return
+        batches = self.state.get("steering")
+        if not isinstance(batches, list):
+            return
+        seen = set()
+        for batch in batches:
+            if (not isinstance(batch, dict) or type(batch.get("offset")) is not int
+                    or batch["offset"] != len(seen) or not isinstance(batch.get("fingerprint"), str)):
+                return
+            ids = batch.get("ids")
+            if (not isinstance(ids, list) or not ids or not all(map(self.valid_task_id, ids))
+                    or len(set(ids)) != len(ids) or not seen.isdisjoint(ids)):
+                return
+            seen.update(ids)
+            yield ids, batch["fingerprint"]
+
     def task_result(self) -> dict:
         """Historical facts for one task. Missing evidence is distinct from an empty diff."""
         with self.lock:
@@ -502,5 +521,5 @@ class CodingReport:
                 key: value for key, value in self.state.items()
                 if key not in {"identity", "baseline", "required_check", "checked_files", "submission", "check_since",
                                "edited_targets", "command_versions", "final_digests",
-                               "last_failed_call", "declined_calls", "repeats"}
+                               "last_failed_call", "declined_calls", "repeats", "steering"}
             })

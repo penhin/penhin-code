@@ -70,9 +70,82 @@ def test_steering_a_text_reply_keeps_declined_calls_in_the_same_task(make_runner
     assert updates.take() == []
 
 
+def test_steering_is_identified_only_after_the_checkpoint_and_before_the_next_response(make_runner):
+    updates = Steering()
+    events = []
+
+    def observe(kind, **data):
+        if kind == "tool_finished":
+            updates.submit("Also check names")
+            updates.submit("Also check names")
+        if kind == "steering_applied":
+            assert [m["content"] for m in runner.messages[-2:]] == ["Also check names"] * 2
+            events.append(data["ids"])
+
+    def finish(_):
+        assert events == [(1, 2)]
+        return text("Finished")
+
+    runner, _ = make_runner(call("read", {"path": "."}), finish, on_event=observe)
+    with runner.steering(updates):
+        assert runner.run("Inspect").status == "complete"
+    assert events == [(1, 2)]
+
+
+def test_hidden_updates_cannot_lend_their_id_to_identical_text(make_runner):
+    updates = Steering()
+    identifiers = iter(["a" * 32, "b" * 32])
+
+    def correct(_):
+        updates.submit("Keep the old names", identifier=next(identifiers))
+        return text("Checking")
+
+    runner, _ = make_runner(correct, correct, text("Done"), text("New task"))
+    with runner.steering(updates):
+        assert runner.run("Review").status == "complete"
+    runner.run("Keep the old names")
+
+    def prompts():
+        return [
+            (m["content"], m.get("steering_id"))
+            for m in runner.conversation().messages(include_tasks=True) if m["role"] == "user"
+        ]
+
+    assert prompts() == [
+        ("Review", None), ("Keep the old names", "a" * 32),
+        ("Keep the old names", "b" * 32), ("Keep the old names", None),
+    ]
+    runner.force_snip_turns([2])
+    assert prompts() == [("Review", None), ("Keep the old names", "b" * 32), ("Keep the old names", None)]
+    runner.force_snip_turns([1])
+    assert prompts() == [("Keep the old names", None), ("Keep the old names", None)]
+
+
+def test_missing_or_unverified_steering_evidence_keeps_plain_user_messages(make_runner):
+    updates = Steering()
+    updates.submit("Only inspect")
+    runner, _ = make_runner(text("Reviewed"))
+    with runner.steering(updates):
+        assert runner.run("Check").status == "complete"
+    path = runner.report.path
+    record = json.loads(path.read_text(encoding="utf-8"))
+    batch, = record["steering"]
+    for changes in [
+        {"steering": None}, {"steering": [{**batch, "offset": 1}]},
+        {"steering": [{**batch, "fingerprint": "0" * 64}]},
+        {"steering": [{**batch, "ids": ["bad"]}]},
+        {"identity": None}, {"save_error": "incomplete"},
+    ]:
+        path.write_text(json.dumps({**record, **changes}), encoding="utf-8")
+        messages = list(runner.conversation().messages(include_tasks=True))
+        assert [m["content"] for m in messages if m["role"] == "user"] == ["Check", "Only inspect"]
+        assert not any("steering_id" in m for m in messages), changes
+
+
 @pytest.mark.parametrize("failure", ["disk_full", "cancel_after_save"])
 def test_interrupted_steering_retains_exactly_one_copy(make_runner, monkeypatch, failure):
     updates = Steering()
+    published = []
     runner, provider = make_runner(call("read", {"path": "."}), text("continued"))
     save = runner.core.store.save
 
@@ -88,6 +161,8 @@ def test_interrupted_steering_retains_exactly_one_copy(make_runner, monkeypatch,
     def observe(kind, **data):
         if kind == "tool_finished":
             updates.submit("Only review", urgent=True)
+        elif kind == "steering_applied":
+            published.extend(data["ids"])
 
     runner.on_event = observe
     monkeypatch.setattr(runner.core.store, "save", interrupt_update)
@@ -100,6 +175,7 @@ def test_interrupted_steering_retains_exactly_one_copy(make_runner, monkeypatch,
         else:
             assert runner.run("Review").status == "cancelled"
             assert updates.take() == []
+    assert published == ([1] if failure == "cancel_after_save" else [])
     assert len(provider.requests) == 1 and len(results(runner)) == 1
     assert runner.run().text == "continued"
     corrections = [m for m in provider.requests[-1].messages if m["content"] == "Only review"]

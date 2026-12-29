@@ -120,6 +120,29 @@ def test_same_command_is_reviewed_against_this_task_without_granting_a_session(m
     assert results(runner)[-1]["error"] == "permission_denied"
 
 
+def test_review_after_reopening_keeps_the_users_correction(make_runner):
+    from penhin_code.agent.session import Steering
+
+    updates = Steering()
+
+    def correct(_):
+        updates.submit("Leave .gitconfig alone.")
+        return text("Inspecting.")
+
+    initial, _ = make_runner(
+        correct, call("bash", {"command": "printf ok | tee result"}), text("ASK_USER"),
+        mode="auto-review",
+    )
+    with initial.steering(updates):
+        assert initial.run("Update my config.").status == "waiting"
+    restored, provider = make_runner(
+        call("write", {"path": ".gitconfig", "content": "short"}, "edit"), text("ASK_USER"),
+        mode="auto-review", session_id=initial.core.id,
+    )
+    assert restored.resume(restored.input_request.id, "1").status == "waiting"
+    assert review_input(provider.requests[-1])["task"] == "Update my config.\nLeave .gitconfig alone."
+
+
 def test_review_sees_steering_and_diff_but_never_prior_tool_results(tmp_path, make_runner):
     from penhin_code.agent.session import Steering
 

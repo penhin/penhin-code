@@ -8,7 +8,9 @@ from pathlib import Path
 from penhin import FileSessionStore, Session as CoreSession, SessionView, WaitRequest, redact_text
 from penhin.session import UnsafeSessionPath
 
-from penhin_code.agent.context import is_snipped, project_snips, task_reports, visible_requests
+from penhin_code.agent.context import (
+    is_snipped, project_snips, task_reports, task_request_positions, turn_fingerprint, visible_requests,
+)
 from penhin_code.agent.report import CodingReport
 from penhin_code.atomic_io import UnsafeStatePath, local_state_path
 from penhin_code.coordinator.tasks import MAX_TITLE_CHARS
@@ -89,18 +91,22 @@ class Conversation:
             return None
         return report.file_versions(path)
 
+    def _linked_report(self, report_id: str | None, current: CodingReport | None = None) -> CodingReport | None:
+        if not self.solo or not self.workspace or not CodingReport.valid_task_id(report_id):
+            return None
+        if current and report_id == self.report_id:
+            if current.path.stem != report_id or current.path.parent.name != self.id or current.root != Path(self.workspace):
+                return None
+            return current
+        return CodingReport(Path(self.workspace), self.id, report_id)
+
     def _task_evidence(
         self, report_id: str | None, current: CodingReport | None = None,
     ) -> tuple[CodingReport | None, dict]:
         # Inspect the checkpoint and read both the result and file versions from one report load.
-        if not self.solo or not self.workspace or not CodingReport.valid_task_id(report_id):
+        report = self._linked_report(report_id, current)
+        if report is None:
             return None, {}
-        if current and report_id == self.report_id:
-            if current.path.stem != report_id or current.path.parent.name != self.id or current.root != Path(self.workspace):
-                return None, {}
-            report = current
-        else:
-            report = CodingReport(Path(self.workspace), self.id, report_id)
         result = report.task_result()
         if report_id == self.report_id:
             # The checkpoint governs what can be resumed. A restored approval
@@ -125,6 +131,22 @@ class Conversation:
             "messages": self._state.messages[-event_limit:] if event_limit else [],
         }
 
+    def _steering_inputs(self, reports: dict[str, str]) -> dict[int, str]:
+        """Only group explicitly recorded batches. Do not infer membership from missing links."""
+        markers = {}
+        for report_id, positions in task_request_positions(self._state.messages, reports).items():
+            if len(positions) < 2 or (report := self._linked_report(report_id)) is None:
+                continue
+            offset = 1  # The first input is the task itself.
+            for ids, fingerprint in report.steering_batches():
+                indexes = positions[offset:offset + len(ids)]
+                if (len(indexes) != len(ids)
+                        or turn_fingerprint([self._state.messages[i] for i in indexes]) != fingerprint):
+                    break
+                markers.update(zip(indexes, ids))
+                offset += len(ids)
+        return markers
+
     def messages(self, *, include_summary: bool = False, include_tasks: bool = False) -> Iterator[dict]:
         """Omit hidden turns, private reasoning and provider replay data.
 
@@ -139,6 +161,7 @@ class Conversation:
         state = self._state
         reports = task_reports(state) if include_tasks else {}
         messages = list(project_snips(state.messages, state.metadata))
+        steering = self._steering_inputs(reports) if reports else {}
         if state.pending and state.pending.results:
             messages.append({"role": "user", "content": state.pending.results})
         for index, message in enumerate(messages):
@@ -154,6 +177,8 @@ class Conversation:
                 item = {"role": message["role"], "content": content}
                 if message["role"] == "user" and isinstance(content, str) and str(index) in reports:
                     item["report_id"] = reports[str(index)]
+                elif index in steering:
+                    item["steering_id"] = steering[index]
                 yield item
 
 

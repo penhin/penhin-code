@@ -28,8 +28,9 @@ from penhin import (
 from pydantic import Field, model_validator
 
 from penhin_code.agent.context import (
-    ASIDE_INPUT_TOKENS, WORKER_REPORT_PREFIX, Aside, RequestInputs, create_compactor, instructions_changed,
-    planning_submission_accepted, prepare_aside, prepare_context, task_reports, visible_requests,
+    ASIDE_INPUT_TOKENS, WORKER_REPORT_PREFIX, Aside, RequestInputs, create_compactor, current_task_requests,
+    instructions_changed, planning_submission_accepted, prepare_aside, prepare_context, task_reports,
+    turn_fingerprint, visible_requests,
 )
 from penhin_code.agent.history import (
     Conversation, checked_session_store, clarification_data, conversation_status,
@@ -199,21 +200,32 @@ class SessionStatus:
 CODING_TOOLS = (files.read, shell.bash, files.edit, files.write, ask_user)
 
 
+SteeringId = int | str
+
+
 class Steering:
     """Unsent instructions shared by the editor and one foreground conversation."""
+
+    SUPERSEDED = "Tool did not run. An urgent user correction superseded this call."
 
     def __init__(self, *, identifiers: Iterator[int] | None = None):
         self._lock = Lock()
         self._identifiers = identifiers if identifiers is not None else count(1)
-        self._messages: dict[int, str] = {}
-        self._urgent: set[int] = set()
+        self._messages: dict[SteeringId, str] = {}
+        self._urgent: set[SteeringId] = set()
+        self._reserved: tuple[SteeringId, ...] = ()
+        self._submitted: set[str] = set()
 
-    def submit(self, text: str, *, urgent=False) -> None:
+    def submit(self, text: str, *, urgent=False, identifier: str | None = None) -> None:
         with self._lock:
-            identifier = next(self._identifiers)
-            self._messages[identifier] = text
+            if identifier in self._submitted:
+                return
+            if identifier is not None:
+                self._submitted.add(identifier)
+            key = next(self._identifiers) if identifier is None else identifier
+            self._messages[key] = text
             if urgent:
-                self._urgent.add(identifier)
+                self._urgent.add(key)
 
     def has_urgent(self) -> bool:
         with self._lock:
@@ -225,23 +237,23 @@ class Steering:
             decision = check()
             if decision.kind == "deny" or not self.has_urgent():
                 return decision
-        return Permission("deny", "Tool did not run. An urgent user correction superseded this call.")
+        return Permission("deny", self.SUPERSEDED)
 
     @property
     def pending(self) -> bool:
         with self._lock:
             return bool(self._messages)
 
-    def snapshot(self) -> dict[int, str]:
+    def snapshot(self) -> dict[SteeringId, str]:
         with self._lock:
             return self._messages.copy()
 
-    def remove(self, identifier: int) -> str | None:
+    def remove(self, identifier: SteeringId) -> str | None:
         with self._lock:
             self._urgent.discard(identifier)
             return self._messages.pop(identifier, None)
 
-    def drain(self) -> dict[int, str]:
+    def drain(self) -> dict[SteeringId, str]:
         with self._lock:
             self._urgent.clear()
             messages, self._messages = self._messages, {}
@@ -257,13 +269,21 @@ class Steering:
                 return None
             messages, self._messages = self._messages, {}
             urgent, self._urgent = self._urgent, set()
+            self._reserved = tuple(messages)
 
         def restore():
             with self._lock:
+                self._reserved = ()
                 self._messages = messages | self._messages
                 self._urgent.update(urgent)
 
         return InputBatch(tuple(messages.values()), restore)
+
+    def published(self) -> tuple[SteeringId, ...]:
+        """After Penhin's checkpoint, failed batches have already been restored."""
+        with self._lock:
+            identifiers, self._reserved = self._reserved, ()
+            return identifiers
 
 
 class Session:
@@ -1026,8 +1046,11 @@ class Session:
             state = self.core.state
             initial_remotes = state.metadata.get("review_remotes")
             start = state.metadata.get("review_start")
-            if start is not None:
-                task = "\n".join(list(visible_requests(state))[start:])
+            prompts = current_task_requests(state)
+            if not prompts and start is not None:
+                # Older sessions and non-Solo tasks have no per-request report links.
+                prompts = list(visible_requests(state))[start:]
+            task = "\n".join(prompts)
             dirty = self.report.state.get("preexisting")
             if dirty is not None:
                 preexisting = bool(dirty)
@@ -1104,7 +1127,22 @@ class Session:
             return ToolCall(name or block["name"], block.get("input", {}), call_id)
         return ToolCall(name, {}, call_id)
 
+    def _publish_steering(self, ids: tuple[SteeringId, ...]) -> None:
+        # The checkpoint confirms delivery even when the separate task report is unavailable.
+        self._notify("steering_applied", ids=ids)
+        state = self.core.state
+        requests = current_task_requests(state)
+        if len(requests) > len(ids):
+            self.report.record("steering", {
+                "offset": len(requests) - 1 - len(ids),
+                "ids": [key if isinstance(key, str) else uuid4().hex for key in ids],
+                "fingerprint": turn_fingerprint(state.messages[-len(ids):]),
+            })
+
     async def _observe(self, event):
+        if self._steering and event.kind in {"model_start", "run_end", "run_error"}:
+            if ids := self._steering.published():
+                self._publish_steering(ids)
         # Even an uncommitted streamed fragment counts as an answer.
         if event.kind not in {"run_start", "model_start", "model_error", "run_end"}:
             self._unanswered_start = None
@@ -1374,7 +1412,7 @@ class Session:
 
     def _compactor(self, hint=None, *, manual=False):
         return create_compactor(
-            lambda: self.core.state, lambda: self.model, hint,
+            lambda: self.core.state, lambda: self.model, hint, get_usage=lambda: self.context_usage,
             manual=manual, include_latest=manual and self.core.inspect().can_accept_query,
         )
 
