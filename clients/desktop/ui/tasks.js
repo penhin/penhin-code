@@ -51,9 +51,17 @@ function showTasks() {
   modal(tr('后台任务', 'Background tasks'), '<div id="task-list"></div>')
   taskRows()
 }
+// Opening follows the thread, but stopping belongs to one specific run.
+const taskTargets = new WeakMap()
 function taskRows() {
   const panel = $('#task-list')
   if (!panel) return
+  const focused = taskTargets.get(document.activeElement)
+  let next
+  function track(button, target) {
+    taskTargets.set(button, target)
+    if (target === focused) next = button
+  }
   panel.replaceChildren()
   for (const p of projects)
     for (const t of p.threads) {
@@ -61,22 +69,26 @@ function taskRows() {
       const row = document.createElement('div')
       row.className = 'job-row flex'
       row.innerHTML = `<button class="item"><span class="ellipsis">${escapeText(p.name)} · ${escapeText(threadTitle(t))}</span><span class="spacer"></span>${taskBadge(t)}</button>`
+      track(row.firstChild, t)
       row.firstChild.onclick = () => {
         dialog.close()
         openThread(p, t)
       }
-      if (t.live) {
+      const job = jobs.get(p.path)
+      if (t.live && job?.thread === t) {
         const b = document.createElement('button')
         b.className = 'icon'
         b.title = b.ariaLabel = tr('停止任务', 'Stop task')
         b.innerHTML = '<span class="stop"></span>'
-        b.onclick = () => cancel(jobs.get(p.path))
+        track(b, job)
+        b.onclick = () => cancel(job)
         row.append(b)
       }
       panel.append(row)
     }
   if (!panel.children.length)
     panel.innerHTML = `<p class="note">${tr('没有后台任务', 'No background tasks')}</p>`
+  if (focused) (next || $('#dismiss')).focus()
 }
 
 function taskStatus() {

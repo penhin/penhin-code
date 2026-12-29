@@ -886,6 +886,46 @@ async function testAttachments(page) {
   console.log('Desktop attachment menu, path search and draft checks passed')
 }
 
+async function testTaskFocus(page, stop) {
+  page.setDefaultTimeout(3500)
+  await installBridge(page)
+  await page.goto(pathToFileURL(path.resolve(__dirname, '../ui/index.html')).href)
+  const press = (key) => page.keyboard.press(key)
+  const input = page.locator('#input')
+  await input.fill('first task')
+  await press('Enter')
+  await page.waitForSelector('#send .stop')
+  await input.fill('alpha draft')
+  await page.click('#add-project')
+  await page.waitForSelector('#projectName:text-is("beta")')
+  await input.fill('second task')
+  await press('Enter')
+  await page.waitForSelector('#send .stop')
+  await press('Control+j')
+  const alpha = page.locator('.job-row').filter({ hasText: 'alpha' })
+  const target = alpha.locator(stop ? '.icon' : '.item')
+  for (let i = 0; i < (stop ? 4 : 3); i++) await press('Tab')
+  assert.ok(await target.evaluate((b) => b.matches(':focus-visible')))
+  const id = await page.evaluate(() => {
+    running['/alpha'].stream('background')
+    running['/beta'].stream('foreground')
+    return running['/alpha'].id
+  })
+  await page.waitForSelector('.answer:has-text("foreground")')
+  assert.ok(await target.evaluate((b) => b.matches(':focus-visible')))
+  await page.evaluate(() => running['/beta'].finish())
+  await page.waitForSelector('.job-row:only-child')
+  assert.ok(await target.evaluate((b) => b.matches(':focus-visible')))
+  await press('Enter')
+  if (stop) {
+    await page.waitForSelector('#dismiss:focus-visible')
+    await press('Enter')
+  } else assert.equal(await input.inputValue(), 'alpha draft')
+  assert.ok(await page.isHidden('#dialog'))
+  assert.equal(await page.textContent('#projectName'), stop ? 'beta' : 'alpha')
+  assert.deepEqual(await page.evaluate(() => calls.filter(([op]) => op === 'cancel').map((c) => c[2])), stop ? [id] : [])
+}
+
 async function testQueue(page) {
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
@@ -996,6 +1036,7 @@ async function testQueue(page) {
 ;(async () => {
   const browser = await chromium.launch()
   try {
+    for (const stop of [false, true]) await testTaskFocus(await browser.newPage({ offline: true }), stop)
     await testWorkspacePicker(await browser.newPage({ offline: true }))
     await testAttachments(await browser.newPage({ offline: true, viewport: { width: 500, height: 480 } }))
     const page = await browser.newPage({ offline: true, viewport: { width: 1300, height: 820 } })
