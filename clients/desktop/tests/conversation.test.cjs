@@ -71,14 +71,15 @@ test('only adjacent tools of the same type share an expandable group', () => {
   assert.match(turn, /lib\.rs.*Now editing\..*Failed.*Waiting/s)
   assert.equal(turn.match(/<img\b/g).length, 1)
   assert.doesNotMatch(turn, /<iframe|https:\/\/example\.invalid|image\/svg|NaN/)
-  assert.match(turn, /<button class="file flex" title="dir\/&lt;img&gt;\.rs"/)
+  assert.match(turn, /<button class="file flex" title="Open current file in editor · dir\/&lt;img&gt;\.rs"/)
   assert.equal(turn.match(/class="counts"/g).length, 1)
 })
 
 test('task outcome, edit activity and net changes have independent meanings', () => {
   const files = [['note.txt', 2, 2]]
   const restored = ui.turnHTML({ files, task: { status: 'complete', changes: [] } }, 1)
-  assert.match(restored, /Turn 2.*Completed/s)
+  assert.match(restored, /Conversation turn 2.*data-state="complete"/s)
+  assert.doesNotMatch(restored, /Completed|turn-number|turn-result/)
   assert.match(restored, /No net changes/)
   assert.match(restored, /No recorded command.*verification unknown/)
   assert.match(restored, /Cumulative edits.*\+2.*−2/s)
@@ -110,7 +111,7 @@ test('command comparisons can be known even when the final file list is missing'
   const blocks = [{ type: 'step', tool: 'bash', status: 'done', command: { exit_code: 0, comparison: 'same' } }]
   for (const status of ['complete', 'failed', 'cancelled', 'limit']) {
     const html = ui.turnHTML({ blocks, task: { status, changes: null } })
-    assert.match(html, /Exit 0.*files match.*command-scope.*Net changes unknown/s, status)
+    assert.match(html, /Exit 0.*files match.*File comparison scope.*Net changes unknown/s, status)
     const empty = ui.turnHTML({ blocks, task: { status, changes: [] } })
     assert.match(empty, status === 'complete' ? /No net changes this turn/ : /No net changes when stopped/)
   }
@@ -121,13 +122,13 @@ test('open and unknown turns keep exit codes without claiming a final comparison
   const changes = [{ path: 'stale.txt', operation: 'modified' }]
   for (const status of ['running', 'waiting', 'pending']) {
     const html = ui.turnHTML({ blocks, task: { status, changes } })
-    assert.match(html, /Exit 0.*Turn still open/, status)
-    assert.doesNotMatch(html, /command-scope|turn-files|files match|stale.txt/)
+    assert.match(html, /Exit 0.*Turn still open/s, status)
+    assert.doesNotMatch(html, /File comparison scope|turn-files|files match|stale.txt/)
   }
   for (const task of [undefined, { status: 'interrupted', changes }, { status: 'unknown', changes }]) {
     const html = ui.turnHTML({ blocks, task })
     assert.match(html, /Exit 0.*File version unknown.*Net changes unknown/s)
-    assert.doesNotMatch(html, /command-scope|files match|stale.txt/)
+    assert.doesNotMatch(html, /File comparison scope|files match|stale.txt/)
   }
 })
 
@@ -142,7 +143,7 @@ test('each command shows its own exit and version scope without equating success
     { path: 'out/<iframe>.txt', operation: 'created' },
   ] }
   const html = ui.turnHTML({ blocks, task })
-  assert.match(html, /class="steps" open/)
+  assert.match(html, /class="steps"[^>]* open>/)
   assert.match(html, /#1.*Exit 0.*differ.*#2.*before the last edit.*#3.*Exit 7.*match.*#4.*Exit unknown.*unknown/s)
   assert.match(html, /Previously changed.*Modified.*Deleted.*Created/s)
   assert.doesNotMatch(html, /<iframe|<button[^>]*title="old.txt"|[Vv]erified|[Tt]ests passed|\+0/)
@@ -150,4 +151,43 @@ test('each command shows its own exit and version scope without equating success
   assert.match(html, /Only files edited by file tools.*coverage is unknown/)
   const running = ui.turnHTML({ blocks, task: { ...task, status: 'running' } })
   assert.doesNotMatch(running, /Net changes|files match|files differ/)
+})
+
+test('a completed turn collapses its entire process, keeping every final text block intact', () => {
+  const command = { type: 'step', tool: 'bash', text: 'git', status: 'done', command: { exit_code: 0 } }
+  const final = 'original answer '.repeat(120) + 'END'
+  const blocks = [
+    { type: 'text', text: 'Reading first.' }, command, command,
+    { type: 'steering', text: 'Also check tags' },
+    { type: 'text', text: 'Following up.' }, command,
+    { type: 'text', text: final }, { type: 'text', text: 'Another result.' },
+  ]
+  const turn = { blocks, task: { status: 'complete', elapsed_ms: 12000, changes: [] } }
+  const html = ui.turnHTML(turn)
+  assert.match(html, /<details class="process">.*Worked for 12s.*1 update.*Reading first.*Ran 2 commands.*Also check tags.*Following up.*Ran 1 command/s)
+  assert.doesNotMatch(html, /<details class="steps"[^>]* open/)
+  const visible = html.slice(html.lastIndexOf('</details>'))
+  assert.ok(visible.includes(final) && visible.includes('Another result.'))
+  assert.equal(ui.splitReply(turn).reply.map((part) => part.text).join('\n'), final + '\nAnother result.')
+  for (const status of ['running', 'waiting', 'pending', 'interrupted', 'cancelled', 'failed', 'limit', 'unknown']) {
+    assert.doesNotMatch(ui.turnHTML({ ...turn, task: { status } }), /class="process"/, status)
+  }
+  assert.doesNotMatch(ui.turnHTML({ ...turn, blocks: blocks.slice(0, -2) }), /class="process"/)
+  assert.doesNotMatch(ui.turnHTML({ ...turn, blocks: blocks.slice(-2) }), /class="process"/)
+  assert.match(ui.turnHTML({ ...turn, task: { status: 'coordinated' } }), /Activity · 3 steps/)
+  for (const elapsed_ms of [null, -1, '12000', Infinity])
+    assert.match(ui.turnHTML({ ...turn, task: { status: 'complete', elapsed_ms } }), /Activity · 3 steps/)
+})
+
+test('confirmed failures and denials remain in the collapsed summary even after a final answer', () => {
+  const blocks = [
+    { type: 'step', tool: 'bash', status: 'done', command: { exit_code: 7, comparison: 'changed' } },
+    { type: 'step', tool: 'read', status: 'timed_out' },
+    { type: 'step', tool: 'edit', status: 'denied' },
+    { type: 'text', text: 'The independent check passed.' },
+  ]
+  const html = ui.turnHTML({ blocks, task: { status: 'complete', changes: [] } })
+  const summary = html.slice(0, html.indexOf('</summary>'))
+  assert.match(summary, /2 failed steps.*Action denied.*after command/)
+  assert.match(html, /Exit 7.*Timed out.*Denied.*The independent check passed/s)
 })

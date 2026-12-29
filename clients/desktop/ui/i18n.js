@@ -12,7 +12,6 @@ function applyChatLanguage() {
   $('#new .spacer').previousSibling.textContent = tr('新建会话', 'New chat')
   $('.navTitle').firstChild.textContent = tr('工作区', 'Workspaces')
   $('.branch').title = tr('当前分支', 'Current branch')
-  $('#review-changes span').textContent = tr('审阅', 'Review')
   $('#mode').title = tr('单会话', 'Solo session')
   const labels = {
     'hide-nav': tr('收起侧栏', 'Hide sidebar'),
@@ -26,7 +25,7 @@ function applyChatLanguage() {
     'review-changes': tr('变更审阅 (Ctrl+Shift+G)', 'Review changes (Ctrl+Shift+G)'),
     flow: tr('对话', 'Conversation'),
     input: tr('输入消息', 'Message'),
-    attach: tr('引用工作区文件', 'Reference workspace files'),
+    attach: tr('引用文件或添加图片', 'Add files or images'),
   }
   for (const [id, label] of Object.entries(labels)) {
     const element = document.getElementById(id)

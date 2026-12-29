@@ -2,11 +2,20 @@ const $ = (s) => document.querySelector(s)
 const escapeText = (s) =>
   String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 const lines = {
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5" stroke-width="2.2"/>',
+  paused: '<path d="M8 5v14M16 5v14" stroke-width="3"/>',
+  running: '<path d="M21 12a9 9 0 1 1-9-9"/>',
+  unread: '<circle cx="12" cy="12" r="5" fill="currentColor" stroke="none"/>',
+  attention: '<path d="M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9l-5 4V5a1 1 0 0 1 1-1Z"/><path d="M12 7v4m0 3h.01"/>',
+  warning: '<path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3Z"/><path d="M12 9v4m0 4h.01"/>',
+  queued: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
   diff: '<path d="M13 2H5a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2V9zM13 2v7h7M7 10h5M9.5 7.5v5M7 17h8"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
+  latest: '<path d="M12 3v13m-6-6 6 6 6-6M5 20h14"/>',
   right: '<path d="m9 6 6 6-6 6"/>',
   plus: '<path d="M5 12h14M12 5v14"/>',
+  attach: '<path d="m21 11-9.5 9.5a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8L14.5 6"/>',
   up: '<path d="M12 20V4m-7 7 7-7 7 7"/>',
   update: '<path d="M20 7a9.35 9.35 0 1 0 1 7.6M20 2v5h-5"/><path d="M12 17V9m-3.3 3.3L12 9l3.3 3.3"/>',
   usage: '<path d="M4 20V12m5 8V5m5 15V9m5 11V3"/>',
@@ -20,6 +29,7 @@ const lines = {
     '<path d="M10 2.7h4l.8 2.3 1.9 1.1 2.4-.4 2 3.4-1.6 1.9v2l1.6 1.9-2 3.4-2.4-.4-1.9 1.1-.8 2.3h-4L9.2 19l-1.9-1.1-2.4.4-2-3.4L4.5 13v-2L2.9 9.1l2-3.4 2.4.4L9.2 5z"/><circle cx="12" cy="12" r="3.5"/>',
   box: '<path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/>',
   mode: '<circle cx="12" cy="7.5" r="4"/><path d="M4.5 21v-1a6 5 0 0 1 6-5h3a6 5 0 0 1 6 5v1"/>',
+  team: '<circle cx="8.5" cy="8" r="3.5"/><path d="M2 20v-1a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v1M15 5a3.5 3.5 0 0 1 0 7m2 2a5 5 0 0 1 5 5v1"/>',
   shield:
     '<path d="M12 2c2.2 2 5.3 3.2 8 3.5V12c0 4.4-3.4 7.5-8 10-4.6-2.5-8-5.6-8-10V5.5C6.7 5.2 9.8 4 12 2Z"/><path d="m8.5 12 2.4 2.4 4.6-4.7"/>',
   moon: '<path d="M20.9 14A9.3 9.3 0 0 1 10 3.1 9.1 9.1 0 1 0 20.9 14Z"/>',
@@ -37,6 +47,20 @@ const lines = {
 lines.folderPlus = lines.folder + '<path d="M12 10v7m-3.5-3.5h7"/>'
 function icon(name, style = '') {
   return '<svg class="i ' + style + '" viewBox="0 0 24 24" aria-hidden="true">' + lines[name] + '</svg>'
+}
+function infoTip(label, description) {
+  return `<button type="button" class="icon info-tip" aria-label="${escapeText(label)}"
+    aria-description="${escapeText(description)}">${icon('info')}</button>`
+}
+// Status is conveyed by shape as well as color. Keep the localized name
+// available to screen readers and the shared mouse/keyboard tooltip.
+function stateIcon(state, label) {
+  const glyph = {
+    running: 'running', ready: 'unread', paused: 'paused', waiting: 'attention',
+    error: 'warning', queued: 'queued', blocked: 'queued', failed: 'warning',
+    interrupted: 'warning', complete: 'check',
+  }[state] || 'warning'
+  return `<span class="state-icon" role="img" aria-label="${escapeText(label)}">${icon(glyph)}</span>`
 }
 // The brand, empty state and every assistant turn share one pixel penguin.
 const mark = `<svg class="mark" aria-hidden="true" viewBox="0 0 29 29" shape-rendering="crispEdges">
@@ -56,7 +80,6 @@ document.querySelectorAll('[data-icon]').forEach((el) => {
     el.outerHTML = el.classList.contains('crumb') ? '<span class="crumb">' + svg + '</span>' : svg
   else el.innerHTML = svg
 })
-$('[data-mark]').outerHTML = mark
 document.querySelectorAll('button[aria-label]').forEach((b) => (b.title = b.ariaLabel))
 
 // One pixel per grid cell. The two ends share their colors with the list and footer.

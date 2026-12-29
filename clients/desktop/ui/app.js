@@ -3,6 +3,7 @@ const app = $('#app'),
   nav = $('#projects'),
   flow = $('#flow'),
   timeline = $('#timeline'),
+  workspaceSwitch = $('#switch-workspace'),
   input = $('#input'),
   menu = $('#menu'),
   dialog = $('#dialog')
@@ -12,7 +13,8 @@ let project = null,
   navigation = 0,
   sequence = 0
 // Webview storage contains presentation preferences and recent paths, never the chat log.
-const projects = JSON.parse(localStorage.getItem('recent') || '[]').map((path) => ({
+let recentPaths = JSON.parse(localStorage.getItem('recent') || '[]')
+const projects = recentPaths.map((path) => ({
   path,
   name: path.split(/[\\/]/).pop() || path,
   threads: [],
@@ -31,9 +33,22 @@ function controls() {
   const running = operation?.running
   $('#composer').hidden = !active
   $('#more').hidden = !active
-  $('#attach').disabled = !!operation || !!active?.request
+  const mode = $('#mode')
+  const lead = active?.mode === 'coordinator'
+  if (lead !== mode.classList.contains('coordinator')) mode.querySelector('.i').outerHTML = icon(lead ? 'team' : 'mode')
+  mode.classList.toggle('coordinator', lead)
+  const modeName = active?.planning ? tr('规划', 'Plan') : lead ? tr('协作', 'Coordinator') : 'Solo'
+  mode.querySelector('span').textContent = modeName
+  renderTeam()
+  mode.classList.toggle('planning', !!active?.planning)
+  const modeMenuLabel = tr('会话模式与权限', 'Mode and permissions')
+  mode.title = active?.planning
+    ? tr('规划中，确认计划后执行', 'Planning · approval required')
+    : modeMenuLabel
+  mode.ariaLabel = modeName + ' · ' + modeMenuLabel
+  mode.disabled = !!operation
+  $('#attach').disabled = !!operation || !!active?.request || pickingFiles
   $('#model').disabled = !!operation
-  $('#thinking').disabled = !!operation
   const send = $('#send')
   send.innerHTML = running ? '<span class="stop"></span>' : icon('up')
   const shortcut = useModifiedEnter() ? 'Ctrl/Cmd+Enter' : 'Enter'
@@ -49,15 +64,17 @@ function controls() {
   send.setAttribute('aria-label', send.title)
   const waiting = pendingThread(active)
   send.disabled = !running && (!!operation || !!waiting)
-  input.placeholder = steering
-    ? tr('补充当前任务的要求…', 'Add instructions to this task…')
-    : !running && waiting
-      ? tr('输入下一条消息…', 'Draft your next message…')
-      : tr('输入需求，或输入 / 选择命令…', 'Describe a task or type / for commands…')
+  input.ariaLabel = steering
+    ? tr('补充当前任务的要求', 'Add instructions to this task')
+    : running || waiting
+      ? tr('下一条消息草稿', 'Draft your next message')
+      : tr('输入消息', 'Message')
+  input.placeholder = steering || running || waiting
+    ? input.ariaLabel + '…'
+    : tr('输入消息，或用 / 查找操作…', 'Message Penhin or type / for actions…')
   $('#new').disabled = !!operation
   $('#more').disabled = !!operation && !running
   $('#jump-end').title = $('#jump-end').ariaLabel = tr('回到底部', 'Scroll to latest')
-  $('#attach').title = $('#attach').ariaLabel = tr('引用文件或添加图片', 'Add files or images')
 }
 
 function renderPermission(mode) {
@@ -82,47 +99,117 @@ function renderPermission(mode) {
     ],
   }
   const [label, description] = descriptions[mode]
+  $('#permission').hidden = mode === 'default'
   $('#permission').dataset.mode = mode
   $('#permission span').textContent = label
   $('#permission').title = description
 }
 
-function age(updated) {
-  if (!updated) return ''
-  const minutes = Math.floor((Date.now() / 1000 - updated) / 60)
-  if (minutes < 1) return tr('刚刚', 'Now')
-  if (minutes < 60) return minutes + tr(' 分钟', 'm')
-  if (minutes < 1440) return Math.floor(minutes / 60) + tr(' 小时', 'h')
-  return new Date(updated * 1000).toLocaleDateString(document.documentElement.lang, {
-    month: 'numeric',
-    day: 'numeric',
-  })
-}
 function threadTitle(thread) {
-  return thread.title || tr('新会话', 'New chat')
+  if (thread.title && !(thread.naming && thread.title_source === 'fallback')) return thread.title
+  return thread.mode === 'coordinator' ? tr('项目协作', 'Project team') : tr('新会话', 'New chat')
+}
+function renderWorkspaceSwitch() {
+  // Keep the same switcher available when the first message replaces the welcome screen.
+  const home = $('#open')
+  const location = $('#workspace-location') || home?.parentElement || $('#chat-heading')
+  if (workspaceSwitch.parentElement !== location) {
+    if (location.id === 'chat-heading') $('#jump-end').before(workspaceSwitch)
+    else location.append(workspaceSwitch)
+  }
+  workspaceSwitch.hidden = !project && !projects.length
+  workspaceSwitch.querySelector('.ellipsis').textContent = project?.name || tr('最近工作区', 'Recent workspaces')
+  const switchLabel = tr('切换工作区', 'Switch workspace')
+  workspaceSwitch.ariaLabel = project ? switchLabel + ' · ' + project.name : tr('最近工作区', 'Recent workspaces')
+  const shortcut = /Mac/.test(navigator.platform) ? '⌘+O' : 'Ctrl+O'
+  workspaceSwitch.title = `${switchLabel} (${shortcut})` + (project ? ' · ' + project.path : '')
+}
+function setChatTitle(title) {
+  $('#chat-title').textContent = title
+  workspaceSwitch.classList.toggle('icon-only', title === project?.name && workspaceSwitch.parentElement.id === 'chat-heading')
+}
+// Older conversations and disconnected providers may still use the first request.
+const promptVisibility = new IntersectionObserver((entries) => {
+  const entry = entries.at(-1)
+  if (entry.target.isConnected && active && !['manual', 'generated'].includes(active.title_source))
+    setChatTitle(entry.isIntersecting ? project.name : threadTitle(active))
+}, { root: flow })
+function renderChatTitle() {
+  promptVisibility.disconnect()
+  renderWorkspaceSwitch()
+  const title = active ? threadTitle(active) : tr('工作区', 'Workspace')
+  const prompt = timeline.querySelector('.turn:first-child .user')
+  const question = visibleTurns(active)[0]?.question?.trim().replace(/\s+/g, ' ')
+  const repeated = prompt && question && !['manual', 'generated'].includes(active.title_source) && title === question
+  setChatTitle(repeated ? project.name : title)
+  if (repeated) promptVisibility.observe(prompt)
+}
+// A background task can reorder both lists while a row or its menu has focus.
+const navIds = new WeakMap()
+let nextNavId = 0
+function navRow(item, attributes, content, options) {
+  if (!navIds.has(item)) navIds.set(item, 'nav-' + ++nextNavId)
+  const id = navIds.get(item)
+  const more = options ? `<button id="${id}-more" class="nav-more icon" aria-label="${options}"
+    aria-labelledby="${id}-more ${id}" aria-haspopup="menu" aria-controls="menu" aria-expanded="false">${icon('more')}</button>` : ''
+  return `<div class="nav-row"><button id="${id}" ${attributes}>${content}</button>${more}</div>`
+}
+function navProject(p, i) {
+  const folder = navRow(p,
+    `class="folder" data-folder="${i}" title="${escapeText(p.path)}" aria-expanded="${p.open}"`,
+    `${icon('folder')}<span class="ellipsis" ${p === project ? 'id="projectName"' : ''}>${escapeText(p.name)}</span>
+      <span class="spacer"></span>${p.open ? '' : folderBadge(p)}${icon(p.open ? 'down' : 'right', 'small')}`,
+    p.models && tr('工作区选项', 'Workspace options'))
+  const job = jobs.get(p.path)
+  const group = `<section class="project ${p.open ? 'open' : ''}" data-job="${job?.running ? job.id : ''}">${folder}`
+  if (!p.open) return group + '</section>'
+  const threads = p.threads.map((t, j) => navRow(t,
+    `data-thread="${i}-${j}" class="thread ${t === active ? 'active' : ''}" aria-current="${t === active}"`,
+    `<span class="ellipsis">${t.mode === 'coordinator' ? icon('team', 'small') : ''}<span class="thread-title">${escapeText(threadTitle(t))}</span></span>${taskBadge(t)}`,
+    (!job?.thread || job.thread === t) && tr('会话选项', 'Chat options'))).join('')
+  const archive = p.archived?.length ? `<button class="thread archived" data-archive="${i}">${icon('archive', 'small')}${tr('已归档', 'Archived')} · ${p.archived.length}</button>` : ''
+  return `${group}<div class="group">${threads}</div>${archive}</section>`
 }
 function renderNav() {
   renderJobs()
-  nav.innerHTML = projects
-    .map(
-      (p, i) => `<section class="project ${p.open ? 'open' : ''}">
-    <button class="folder" data-folder="${i}" title="${escapeText(p.path)}" aria-expanded="${p.open}">${icon('folder')}<span class="ellipsis">${escapeText(p.name)}</span><span class="spacer"></span>${p.open ? '' : folderBadge(p)}${icon(p.open ? 'down' : 'right', 'small')}</button>
-    ${p.open ? '<div class="group">' + p.threads.map((t, j) => `<button data-thread="${i}-${j}" class="thread ${t === active ? 'active' : ''}" aria-current="${t === active}"><span class="ellipsis">${escapeText(threadTitle(t))}</span>${taskBadge(t)}</button>`).join('') + '</div>' : ''}
-    ${p.open && p.archived?.length ? `<button class="thread archived" data-archive="${i}">${icon('archive', 'small')}${tr('已归档', 'Archived')} · ${p.archived.length}</button>` : ''}
-  </section>`,
-    )
-    .join('')
+  const tools = $('#project-tools')
+  const panelButton = nav.contains(panelAnchor) && panelAnchor.id
+  const anchor = nav.contains(menuAnchor) ? menuAnchor : null
+  const focus = anchor || (nav.contains(document.activeElement) ? document.activeElement : null)
+  const previous = focus?.closest('.project')
+  nav.innerHTML = projects.map(navProject).join('')
+  const folder = $('#projectName')?.closest('.nav-row')
+  tools.hidden = !folder || !project.open
+  if (folder) folder.after(tools)
+  else nav.append(tools)
+  if (panelButton) panelAnchor = document.getElementById(panelButton)
+  if (!focus) return
+  const next = focus.isConnected ? focus : document.getElementById(focus.id)
+  if (anchor && next && previous.dataset.job === next.closest('.project').dataset.job) {
+    menuAnchor = next
+    next.setAttribute('aria-expanded', 'true')
+    positionMenu(next)
+  } else {
+    if (anchor) closeMenu()
+    const fallback = previous?.querySelector('.folder').id
+    ;(next || document.getElementById(fallback))?.focus({ preventScroll: true })
+  }
+}
+function welcome() {
+  if (!project) return `<button id="open" class="primary">${icon('folder')}${tr('打开项目文件夹', 'Open project folder')}</button>`
+  if (active?.planning) return `<h2>${tr('制定计划', 'Plan task')}</h2>
+    <small>${tr('确认计划前只读取文件和提问。', 'Only reading and asking questions until you approve the plan.')}</small>`
+  if (active?.compacted) return `<h2>${tr('已压缩上下文', 'Context compacted')}</h2>
+    <small>${tr('已保留摘要，可在检查点查看原对话。', 'Summary saved. Earlier messages are in Checkpoints.')}</small>`
+  return `<h2 id="workspace-location"></h2><small>${escapeText(project.path)}</small>`
 }
 function renderThread() {
-  $('#projectName').textContent = project?.name || ''
-  $('#projectName').title = project?.path || ''
-  $('.crumb').hidden = !project
   renderGit()
-  $('h1').textContent = active ? threadTitle(active) : 'Penhin Code'
   const turns = visibleTurns(active)
   timeline.innerHTML = turns.length
     ? turns.map(turnHTML).join('')
-    : `<div id="empty">${mark}<h2>${project ? tr('今天想做点什么？', 'What would you like to do today?') : tr('打开一个项目', 'Open a project')}</h2>${project ? '<small>' + escapeText(project.path) + '</small>' : '<button id="open" class="primary">' + icon('folder') + tr('选择工作区', 'Choose workspace') + '</button>'}</div>`
+    : `<div id="empty">${mark}${welcome()}</div>`
+  renderChatTitle()
   if (!project) $('#open').onclick = pickProject
   $('#pending').replaceChildren()
   if (active && !active.live) showRequest(active)
@@ -137,39 +224,59 @@ function renderModel() {
   const b = $('#model')
   const profile = currentModel(project)
   const label = project.model ? modelLabel(profile || project) : tr('选择模型', 'Choose model')
-  b.title = label
-  b.innerHTML =
-    icon('box') + '<span class="ellipsis">' + escapeText(label) + '</span>' + icon('down', 'small')
-  const effort = $('#thinking')
-  effort.hidden = !profile?.levels?.length
-  if (!effort.hidden) {
-    const value = thinkingLabel(project.thinking)
-    effort.title = effort.ariaLabel = tr('推理强度', 'Reasoning effort') + ' · ' + value
-    effort.innerHTML = '<span class="ellipsis">' + escapeText(value) + '</span>' + icon('down', 'small')
-  }
+  const effort = profile?.levels?.length ? thinkingLabel(project.thinking) : ''
+  const model = project.model ? tr('模型', 'Model') + ' · ' + label : label
+  b.title = b.ariaLabel = effort ? model + ' · ' + tr('推理强度', 'Reasoning effort') + ' ' + effort : model
+  b.innerHTML = '<span class="ellipsis">' + escapeText(label) + '</span>' +
+    (effort ? '<span id="thinking">' + escapeText(effort) + '</span>' : '') + icon('down', 'small')
   refreshUsage()
 }
 function sizeInput() {
   input.style.height = 'auto'
   input.style.height = input.scrollHeight + 'px'
 }
-function showThread(p, t) {
+function leaveThread() {
+  closeComposerPanel(false)
   ++navigation
   closeMenu()
+  sidebarDismiss()
   if (active) {
     active.scroll = flow.scrollTop
     active.follow = nearBottom()
     active.draft = input.value
-    active.answer = $('#pending textarea')?.value
+    const field = $('#pending textarea')
+    active.answer = field?.value ? { request: field.dataset.request, value: field.value } : null
   }
+}
+function showHome() {
+  leaveThread()
+  active = project = null
+  for (const p of projects) p.open = false
+  input.value = ''
+  $('#files').replaceChildren()
+  renderThread()
+  refreshUsage()
+  $('#open').focus({ preventScroll: true })
+}
+function showThread(p, t) {
+  leaveThread()
   active = t
   project = p
   t.unread = false
   p.last = t
+  if (t.id && t.id === p.team?.owner && p.team.pending) scheduleTeam(p)
   p.open = true
   localStorage.setItem('lastWorkspace', p.path)
+  // Keep the sidebar stationary. The picker follows actual visits, including cached workspaces.
+  if (recentPaths[0] !== p.path) {
+    recentPaths = [p.path, ...recentPaths.filter((path) => path !== p.path)]
+    localStorage.setItem('recent', JSON.stringify(recentPaths.slice(0, 12)))
+  }
   renderThread()
-  if (t.answer && $('#pending textarea')) $('#pending textarea').value = t.answer
+  // A different client may have answered this question while we were away.
+  const field = $('#pending textarea')
+  if (t.answer?.request && field?.dataset.request === t.answer.request) field.value = t.answer.value
+  t.answer = null
   renderFiles()
   renderModel()
   if (p.permission) renderPermission(p.permission)
@@ -180,7 +287,6 @@ function showThread(p, t) {
   input.setSelectionRange(cursor, cursor)
   flow.scrollTop = t.follow === false ? t.scroll : flow.scrollHeight
   feedBottom()
-  app.classList.remove('show')
   $('.thread.active')?.scrollIntoView({ block: 'nearest' })
 }
 
@@ -190,14 +296,26 @@ function updateThread(t, data) {
     restoreUpdates(t, t.updates.splice(0))
   }
   t.id = data.session
-  t.title = data.title
+  t.mode = data.mode || t.mode
+  t.revision = data.revision
+  // A later turn may already have been in flight when the title was published.
+  const sameFirst = t.turns?.[0] && t.turns[0].question === data.turns[0]?.question &&
+    t.turns[0].task?.id === data.turns[0]?.task?.id
+  if (!sameFirst || data.title_source !== 'fallback' || t.title_source !== 'generated') {
+    t.title = data.title
+    t.title_source = data.title_source
+  }
+  if (!sameFirst || data.title_source !== 'fallback') t.naming = null
   t.turns = data.turns
   t.request = data.request
   t.status = data.status
+  t.planning = data.planning
+  t.compacted = data.compacted
+  t.recovery = data.recovery
   t.outcome = data.turns.at(-1)?.task?.status
   t.needsRefresh = false
 }
-const openThread = guard(async (p, t) => {
+async function visitThread(p, t, current = () => true) {
   const ticket = ++navigation
   const job = jobs.get(p.path)
   if (job) {
@@ -207,12 +325,14 @@ const openThread = guard(async (p, t) => {
   }
   if (t.id) {
     const result = await exchange(p.path, { op: 'read', session: t.id })
+    if (!current()) return
     updateThread(t, result)
     p.permission = result.permission
     if (!t.retry) t.error = null
   }
   if (ticket === navigation) showThread(p, t)
-})
+}
+const openThread = guard(visitThread)
 function newThread(p = project) {
   if (!p) return pickProject()
   if (jobs.has(p.path)) return
@@ -225,7 +345,7 @@ function newThread(p = project) {
 }
 function mergeCatalog(p, result) {
   const previous = p.threads || []
-  const sessions = result.sessions.map((row) => {
+  const sessions = result.sessions.filter((row) => row.mode !== 'coordinator' || runtimeBridge).map((row) => {
     const thread = previous.find((t) => t.id === row.id) || {}
     // A catalog row cannot confirm that an earlier approval is still current.
     if (row.status) thread.request = null
@@ -234,12 +354,22 @@ function mergeCatalog(p, result) {
   p.threads = previous.filter((t) => !t.id).concat(sessions)
   p.archived = result.archived || []
   p.permission = result.permission
+  p.capabilities = new Set(result.capabilities || [])
 }
-const loadProject = guard(async (path) => {
-  const current = projects.find((p) => p.path === path)
-  if (current && jobs.get(path)?.thread) return showThread(current, jobs.get(path).thread)
+async function visitProject(path, { refresh = false, current = () => true } = {}) {
+  const cached = projects.find((p) => p.path === path)
+  const job = jobs.get(path)
+  if (cached && job?.thread) return showThread(cached, job.thread)
+  if (job) throw new Error(tr('此工作区仍有任务在运行。', 'This workspace is busy.'))
+  if (cached?.models && !refresh) {
+    if (cached === project) return
+    const last = cached.threads.find((t) => t.unread || t.request) || cached.last
+    if (last && cached.threads.includes(last)) return visitThread(cached, last, current)
+    return newThread(cached)
+  }
   const ticket = ++navigation
   const result = await exchange(path, { op: 'list' })
+  if (!current()) return
   let p = projects.find((x) => x.path === result.path)
   if (p) projects.splice(projects.indexOf(p), 1)
   else p = {}
@@ -257,35 +387,35 @@ const loadProject = guard(async (path) => {
     p.thinking = result.thinking ?? currentModel(p)?.thinking
   }
   projects.unshift(p)
-  localStorage.setItem('recent', JSON.stringify(projects.slice(0, 12).map((item) => item.path)))
   refreshGit(p)
   if (ticket !== navigation) return renderNav()
   if (p !== project || !p.threads.includes(active)) return newThread(p)
   showThread(p, active)
   if (active.status === 'waiting' && !active.request) return openThread(p, active)
-})
-const pickProject = guard(async () => {
+}
+const loadProject = guard((path) => visitProject(path, { refresh: true }))
+const resumeProject = guard(visitProject)
+async function selectFolder(current = () => true) {
   const path = await invoke('select_workspace')
-  if (path) {
-    if (localStorage.getItem('restore') === 'on') trustWorkspace(path)
-    await loadProject(path)
-  }
+  if (!current()) return
+  if (path && localStorage.getItem('restore') === 'on') trustWorkspace(path)
+  return path
+}
+const pickProject = guard(async () => {
+  const path = await selectFolder()
+  if (path) await loadProject(path)
 })
 nav.onclick = (e) => {
   const b = e.target.closest('button')
   if (!b) return
+  if (b.matches('.nav-more')) return navMenu(b.parentElement)
   if (b.dataset.archive != null) return showArchived(projects[b.dataset.archive])
   if (b.dataset.folder != null) {
     const p = projects[b.dataset.folder]
-    if (!p.models) return loadProject(p.path)
-    if (p !== project) {
-      const last = jobs.get(p.path)?.thread || p.threads.find((t) => t.unread || t.request) || p.last
-      if (last && p.threads.includes(last)) return openThread(p, last)
-      return newThread(p)
-    }
+    if (p !== project) return resumeProject(p.path)
     p.open = !p.open
     renderNav()
-  } else {
+  } else if (b.dataset.thread) {
     const [i, j] = b.dataset.thread.split('-')
     openThread(projects[i], projects[i].threads[j])
   }
@@ -293,11 +423,13 @@ nav.onclick = (e) => {
 
 function send() {
   if (!active || currentJob()) return
+  closeComposerPanel(false)
   const text = input.value.trim()
   if (text === '/') {
     slashMenu()
     return
   }
+  if (dispatchAction(text)) return
   const local = commands().find(([key]) => key === text)
   if (local) {
     resetSlash()
@@ -327,8 +459,10 @@ $('#steer').onclick = () => steer()
 $('#steer-options').onclick = () => {
   const job = currentJob()
   popup($('#steer-options'), [
+    ...(job?.retractable && !active.updates?.length ? [[tr('尝试撤回并停止', 'Withdraw if unanswered and stop'), () => withdrawTask(job), 'back']] : []),
     [tr('补充当前任务', 'Guide this task'), () => steer(false, job), 'up'],
     [tr('优先纠偏 (Ctrl+Shift+Enter)', 'Prioritize correction (Ctrl+Shift+Enter)'), () => steer(true, job), 'activity'],
+    ...(supports('queue') ? [[tr('排入下一任务 (Alt+Enter)', 'Queue next task (Alt+Enter)'), () => steer(false, job, true), 'plus']] : []),
   ])
 }
 const systemTheme = matchMedia('(prefers-color-scheme: dark)')
@@ -351,23 +485,43 @@ function notify(text) {
   $('#notice').hidden = false
   toastTimer = setTimeout(() => ($('#notice').hidden = true), 2400)
 }
+let menuAnchor
 function closeMenu() {
+  if (menuAnchor) {
+    menuAnchor.setAttribute('aria-expanded', 'false')
+    if (menu.contains(document.activeElement)) menuAnchor.focus({ preventScroll: true })
+    menuAnchor = null
+  }
+  menu.removeAttribute('role')
   $('#usage').setAttribute('aria-expanded', 'false')
   clearTimeout(referenceTimer)
   ++referenceToken
   menu.hidden = true
 }
 function popup(anchor, items) {
+  closeMenu()
+  menuAnchor = anchor
+  anchor.setAttribute('aria-expanded', 'true')
+  anchor.setAttribute('aria-controls', 'menu')
+  menu.setAttribute('role', 'menu')
   menu.innerHTML = ''
-  for (const [label, action, svg, chosen] of items) {
+  for (const item of items) {
+    if (!item) {
+      const divider = document.createElement('div')
+      divider.setAttribute('role', 'separator')
+      menu.append(divider)
+      continue
+    }
+    const [label, action, svg, chosen, shortcut] = item
     const b = document.createElement('button')
-    b.title = label
+    b.setAttribute('role', 'menuitem')
     b.innerHTML =
       (svg ? icon(svg, 'small') : '') +
       '<span class="ellipsis">' +
       escapeText(label) +
       '</span>' +
-      (chosen ? icon('check', 'small') : '')
+      (chosen ? icon('check', 'small') : '') +
+      (shortcut ? '<kbd>' + escapeText(shortcut) + '</kbd>' : '')
     b.classList.toggle('chosen', !!chosen)
     b.onclick = () => {
       closeMenu()
@@ -379,16 +533,111 @@ function popup(anchor, items) {
   menu.hidden = false
   menu.scrollTop = 0
   positionMenu(anchor)
+  if (anchor !== input) (menu.querySelector('.chosen') || menu.firstElementChild)?.focus({ preventScroll: true })
+}
+function menuKeys(e) {
+  if (!menuAnchor || menu.hidden || e.isComposing || menu.dataset.anchor === 'references') return false
+  if (e.key === 'Tab' && menu.contains(e.target)) {
+    closeMenu()
+    return false
+  }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Escape'].includes(e.key)) return false
+  if (e.target === input && !['ArrowDown', 'ArrowUp', 'Escape'].includes(e.key)) return false
+  e.preventDefault()
+  e.stopPropagation()
+  if (e.key === 'Escape') closeMenu()
+  else {
+    const items = [...menu.querySelectorAll('[role=menuitem]')]
+    const index = items.indexOf(e.target)
+    const first = items[0], last = items.at(-1)
+    const destination = { Home: first, End: last,
+      ArrowDown: items[index + 1] || first,
+      ArrowUp: items[index - 1] || last }
+    destination[e.key]?.focus()
+  }
+  return true
+}
+menu.addEventListener('keydown', menuKeys)
+// Float editor actions in the space above the input. Nothing in the
+// transcript or the draft is resized or scrolled to make room for them.
+function editorSpace() {
+  const box = $('#composer').getBoundingClientRect()
+  const ceiling = $('#window-bar').getBoundingClientRect().bottom + 8
+  const bottom = box.top - 10
+  return { box, bottom, height: Math.max(0, bottom - ceiling) }
 }
 function positionMenu(anchor) {
+  const fromDraft = !!anchor.closest('.draft')
+  const { box, bottom, height } = editorSpace()
   const rect = anchor.getBoundingClientRect()
-  const left =
-    anchor === input ? rect.left : nav.contains(anchor) ? rect.left + 30 : rect.right - menu.offsetWidth
+  menu.classList.toggle('from-draft', fromDraft)
+  menu.style.width = anchor === input ? Math.min(360, box.width) + 'px' : ''
+  menu.style.maxHeight = fromDraft ? Math.min(340, height) + 'px' : ''
+  const alignRight = anchor.id === 'model' || anchor.id === 'steer-options'
+  const left = fromDraft ? (alignRight ? box.right - menu.offsetWidth : box.left)
+    : anchor.id === 'more' ? rect.left : nav.contains(anchor) ? rect.left + 30 : rect.right - menu.offsetWidth
   menu.style.left = Math.max(12, Math.min(left, innerWidth - menu.offsetWidth - 12)) + 'px'
-  const top = rect.top > menu.offsetHeight + 12 ? rect.top - menu.offsetHeight - 7 : rect.bottom + 7
-  menu.style.top = Math.max(12, Math.min(top, innerHeight - menu.offsetHeight - 12)) + 'px'
+  const top = fromDraft ? bottom - menu.offsetHeight
+    : rect.top > menu.offsetHeight + 12 ? rect.top - menu.offsetHeight - 7 : rect.bottom + 7
+  const bar = $('#window-bar').getBoundingClientRect().bottom
+  menu.style.top = Math.max(bar + 4, Math.min(top, innerHeight - menu.offsetHeight - 12)) + 'px'
 }
+
+let panelAnchor = null
+function positionComposerPanel() {
+  const panel = $('#composer-panel')
+  if (!panel) return
+  const { bottom, height } = editorSpace()
+  const dock = $('#dock').getBoundingClientRect()
+  panel.style.bottom = dock.bottom - bottom + 'px'
+  panel.style.maxHeight = Math.min(340, height) + 'px'
+}
+const editorResize = new ResizeObserver(() => {
+  positionComposerPanel()
+  if (!menu.hidden && menuAnchor?.closest('.draft')) positionMenu(menuAnchor)
+})
+for (const element of [$('#dock'), $('#composer'), flow]) editorResize.observe(element)
+
+function closeComposerPanel(restore = true) {
+  const panel = $('#composer-panel')
+  if (!panel) return
+  const target = panelAnchor
+  panel.remove()
+  panelAnchor = null
+  if (target?.getAttribute('aria-controls') === 'composer-panel') target.setAttribute('aria-expanded', 'false')
+  if (restore) (target?.isConnected && !target.disabled ? target : input).focus({ preventScroll: true })
+}
+function composerPanel(title, body) {
+  closeMenu()
+  // Drawer actions must release the inert workspace before focusing the card.
+  if (app.classList.contains('show')) sidebar(false)
+  const target = panelAnchor || document.activeElement
+  closeComposerPanel(false)
+  panelAnchor = target?.closest('button') || input
+  if (panelAnchor.getAttribute('aria-controls') === 'composer-panel') panelAnchor.setAttribute('aria-expanded', 'true')
+  const panel = document.createElement('section')
+  panel.id = 'composer-panel'
+  panel.tabIndex = -1
+  panel.setAttribute('aria-labelledby', 'panel-title')
+  panel.innerHTML = `<div class="panel-heading flex"><h2 id="panel-title" class="ellipsis">${title}</h2>
+    <span class="spacer"></span><button id="panel-dismiss" type="button" class="icon"
+    aria-label="${tr('收起 (Esc)', 'Collapse (Esc)')}">${icon('close')}</button></div>
+    <div class="panel-body">${body}</div>`
+  $('#dock').append(panel)
+  positionComposerPanel()
+  $('#panel-dismiss').onclick = () => closeComposerPanel()
+  const field = panel.querySelector('input:not([type=hidden]),textarea:not([readonly])')
+  const initial = field || panel
+  initial.focus({ preventScroll: true })
+  return panel
+}
+document.addEventListener('click', (event) => {
+  if (event.target === input && $('#spelling-panel')) return
+  if (!event.target.closest('#composer-panel, #menu, dialog')) closeComposerPanel(false)
+}, true)
+
 function modal(title, body) {
+  closeComposerPanel(false)
   closeMenu()
   dialog.innerHTML =
     '<h2 id="dialog-title" class="flex">' +
@@ -399,27 +648,59 @@ function modal(title, body) {
     body
   $('#dismiss').onclick = () => dialog.close()
   if (!dialog.open) dialog.showModal()
-  dialog.querySelector('input')?.focus()
+  const field = dialog.querySelector('input:not([type=hidden]),textarea')
+  if (field) field.focus()
+  else $('#dismiss').focus({ preventScroll: true })
 }
+// Keep form validation inside the application, including dynamically replaced login forms.
+document.addEventListener('invalid', (event) => {
+  event.preventDefault()
+  const field = event.target
+  field.setAttribute('aria-invalid', 'true')
+  field.focus()
+  let error = $('#validation-error')
+  if (!error) {
+    error = document.createElement('p')
+    error.id = 'validation-error'
+    error.setAttribute('role', 'alert')
+    field.form?.append(error)
+  }
+  error.textContent = field.validity.valueMissing
+    ? tr('请填写必填项。', 'Fill in the required field.')
+    : tr('请检查输入的格式。', 'Check the field format.')
+}, true)
+document.addEventListener('input', (event) => {
+  event.target.removeAttribute('aria-invalid')
+  $('#validation-error')?.remove()
+})
 function entry(title, initial, placeholder, action) {
-  modal(
+  const panel = composerPanel(
     title,
     `<form><input required maxlength="60" placeholder="${placeholder}" aria-label="${placeholder}" value="${escapeText(initial)}"><div class="flex"><span class="spacer"></span><button class="confirm">${tr('确定', 'Confirm')}</button></div></form>`,
   )
-  $('dialog input').select()
-  $('dialog form').onsubmit = (e) => {
+  panel.querySelector('input').select()
+  panel.querySelector('form').onsubmit = (e) => {
     e.preventDefault()
-    const value = $('dialog input').value.trim()
+    const value = panel.querySelector('input').value.trim()
     if (value) {
-      dialog.close()
+      closeComposerPanel()
       action(value)
     }
   }
 }
-function sidebar(show) {
-  if (compact.matches) app.classList.toggle('show', show)
-  else app.classList.toggle('folded', !show)
+function sidebarDismiss() {
+  app.classList.remove('show')
+  $('main').inert = false
 }
+function sidebar(show) {
+  closeMenu()
+  if (compact.matches) {
+    app.classList.toggle('show', show)
+    $('main').inert = show
+  } else app.classList.toggle('folded', !show)
+  $(show ? '#hide-nav' : '#show-nav').focus({ preventScroll: true })
+}
+compact.addEventListener('change', sidebarDismiss)
 function copy(text) {
   if (!navigator.clipboard) {
     notify(tr('请选中内容后手动复制', 'Select the text and copy it manually.'))
@@ -429,6 +710,30 @@ function copy(text) {
     .writeText(text)
     .then(() => notify(tr('已复制', 'Copied')))
     .catch(() => notify(tr('无法写入剪贴板，请手动复制', 'Clipboard unavailable. Please copy manually.')))
+}
+
+function bindSearchKeys(field, results) {
+  function navigate(event) {
+    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const { target, key } = event
+    if (target === field && key === 'Enter') {
+      event.preventDefault()
+      results.querySelector('button.item:enabled:not([hidden])')?.click()
+      return
+    }
+    if (target === field && (key === 'Home' || key === 'End')) return
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return
+    event.preventDefault()
+    const rows = [...results.querySelectorAll('button:enabled:not([hidden])')]
+    const index = rows.indexOf(target)
+    const destination = {
+      Home: rows[0], End: rows.at(-1),
+      ArrowDown: rows[index + 1], ArrowUp: target === field ? rows.at(-1) : rows[index - 1],
+    }
+    ;(destination[key] || field).focus()
+  }
+  field.addEventListener('keydown', navigate)
+  results.addEventListener('keydown', navigate)
 }
 
 function search() {
@@ -463,13 +768,9 @@ function search() {
       panel.innerHTML = `<p class="note">${tr('没有匹配的会话', 'No matching chats')}</p>`
   }
   field.oninput = results
+  bindSearchKeys(field, $('#results'))
   field.onkeydown = (e) => {
-    if (e.isComposing) return
-    if (e.key === 'Enter') {
-      e.preventDefault()
-      $('#results button')?.click()
-    }
-    if (e.key === 'Escape') {
+    if (!e.isComposing && e.key === 'Escape') {
       e.preventDefault()
       e.stopPropagation()
       dialog.close()
@@ -505,6 +806,7 @@ function chooseModel() {
       null,
       accounts.includes(selected),
     ]),
+    ...(selected?.levels?.length ? [[tr('推理强度', 'Reasoning effort') + ' · ' + thinkingLabel(project.thinking), chooseThinking, 'box']] : []),
     [tr('管理模型与账号', 'Manage models and accounts'), () => settings('models'), 'settings'],
   ])
 }
@@ -513,7 +815,7 @@ function chooseThinking() {
   const m = currentModel(project)
   if (!m?.levels?.length) return
   popup(
-    $('#thinking'),
+    $('#model'),
     m.levels.map((level) => [
       thinkingLabel(level),
       () => {
@@ -535,15 +837,19 @@ $('#permission').onclick = () => settings('permissions')
 $('#hide-nav').onclick = $('#veil').onclick = () => sidebar(false)
 $('#show-nav').onclick = () => sidebar(true)
 $('#search').onclick = search
+workspaceSwitch.onclick = chooseWorkspace
 $('#new').onclick = () => newThread()
+$('#mode').onclick = modeMenu
 $('#model').onclick = chooseModel
-$('#thinking').onclick = chooseThinking
 $('#add-project').onclick = pickProject
 $('#more').onclick = (e) => threadMenu(e.currentTarget, project, active)
 bindWorkspace()
+// Accepted local input includes compatibility spellings. Discovery is narrower
+// and contextual. Hiding a shortcut must never forward its text to a model.
 function commands() {
   return [
     ['/new', tr('新建会话', 'New chat'), () => newThread(), 'plus'],
+    ...actionCommands(),
     ['/search', tr('搜索会话', 'Search chats'), search, 'search'],
     ['/model', tr('选择模型', 'Choose model'), chooseModel, 'box'],
     ['/tasks', tr('后台任务', 'Background tasks'), showTasks, 'activity'],
@@ -559,33 +865,44 @@ function resetSlash() {
   closeMenu()
 }
 function slashMenu() {
+  const matches = input.value === '/' ? quickActions() :
+    discoverableActions().filter(([key]) => key.startsWith(input.value))
+  if (!matches.length) return closeMenu()
   popup(
     input,
-    commands().map(([key, label, action, svg]) => [
-      key + '  ' + label,
+    matches.map(([key, label, action, svg]) => [
+      label,
       () => {
         resetSlash()
         action()
       },
       svg,
+      false,
+      key,
     ]),
   )
 }
 input.oninput = () => {
+  // The spelling card works on the live draft. Allow editing while it is open.
+  if (!$('#spelling-panel') || /^[/@]/.test(input.value)) closeComposerPanel(false)
   active.draft = input.value
   if (active.steeringNotice) {
     active.steeringNotice = null
     taskStatus()
   }
   sizeInput()
-  if (input.value === '/' && !currentJob()) slashMenu()
+  if (/^\/[a-z:]*$/.test(input.value) && !currentJob()) slashMenu()
   else suggestReferences()
 }
 input.onblur = () => {
   if (active) active.cursor = input.selectionStart
 }
 input.onkeydown = (e) => {
-  if (acceptReference(e)) return
+  if (acceptReference(e) || menuKeys(e)) return
+  if (e.key === 'Enter' && e.altKey && !e.isComposing && currentJob()) {
+    e.preventDefault()
+    return steer(false, currentJob(), true)
+  }
   if (e.key === 'Enter' && e.shiftKey && (e.ctrlKey || e.metaKey) && !e.isComposing && currentJob()?.canSteer) {
     e.preventDefault()
     return steer(true)
@@ -593,6 +910,7 @@ input.onkeydown = (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     if (useModifiedEnter() && !e.ctrlKey && !e.metaKey) return
     e.preventDefault()
+    if (currentJob() && dispatchLiveAction(input.value.trim())) return
     if (currentJob()) steer()
     else send()
   }
@@ -620,14 +938,24 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape') {
     if (!menu.hidden) closeMenu()
-    else if (currentJob()?.running) cancel()
-    else if (compact.matches) sidebar(false)
+    else if ($('#composer-panel')) { e.preventDefault(); closeComposerPanel() }
+    else if (app.classList.contains('show')) sidebar(false)
+    else stopOrWithdraw()
     return
   }
   if (!(e.metaKey || e.ctrlKey)) return
+  if (e.key.toLowerCase() === 'o' && !e.shiftKey && !e.altKey) {
+    e.preventDefault()
+    if (!e.repeat) chooseWorkspace()
+    return
+  }
   if (e.shiftKey && e.key.toLowerCase() === 'g' && project) {
     e.preventDefault()
     openReview(project)
+  }
+  if (e.key.toLowerCase() === 't' && active && !currentJob() && liveEnabled(project)) {
+    e.preventDefault()
+    switchMode(active.mode === 'coordinator' ? 'solo' : 'coordinator')
   }
   if (e.key.toLowerCase() === 'j') {
     e.preventDefault()
@@ -654,8 +982,9 @@ document.addEventListener('keydown', (e) => {
 tone()
 applyAppearance()
 applyChatLanguage()
-guard(async () => {
-  const { user, workspace, version, updater, gtkPaste } = await invoke('startup')
+startDesktop(async () => {
+  const { user, workspace, version, updater, gtkPaste, runtime } = await invoke('startup')
+  runtimeBridge = runtime === true
   if (gtkPaste) enableGtkPaste()
   initUpdates(updater)
   desktopVersion = version
@@ -664,4 +993,4 @@ guard(async () => {
   const initial = workspace || startupWorkspace()
   if (initial) await loadProject(initial)
   if (!project) refreshUsage()
-})()
+})

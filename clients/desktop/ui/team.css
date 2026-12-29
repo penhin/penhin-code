@@ -1,0 +1,86 @@
+/* Keep member requests in one row, independent of the message scroller. */
+#team,
+.team-header,
+.team-members {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+#team {
+  flex: none;
+  font-size: var(--text-control);
+  color: var(--dim);
+  min-height: 48px;
+  border-bottom: 1px solid var(--edge);
+}
+.team-header {
+  flex: none;
+}
+.team-header > span {
+  font: var(--text-meta) var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+#team-refresh {
+  color: var(--dim);
+}
+#team-refresh .i {
+  width: 15px;
+  height: 15px;
+}
+.team-members {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 6px var(--space-1);
+  scroll-padding-inline: var(--space-1);
+}
+.team-members button {
+  flex: none;
+  gap: 6px;
+  padding: var(--space-1) 10px;
+  min-height: 32px;
+  background: var(--muted-bg);
+}
+.team-members .ellipsis {
+  max-width: clamp(88px, 18cqw, 176px);
+}
+.team-member[data-status='running'] {
+  color: var(--accent-ink);
+}
+.team-member:is([data-status='waiting'], [data-status='blocked']) {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 6%, var(--float));
+}
+.team-member:is([data-status='failed'], [data-status='interrupted']) {
+  color: var(--minus);
+}
+.team-members button:enabled:hover {
+  color: var(--accent-ink);
+  background: var(--tint);
+}
+.thread .ellipsis .i {
+  margin-right: var(--space-1);
+}
+
+#member-request {
+  padding: 0;
+}
+#member-request.approval {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+#member-request .choices {
+  grid-column: 1 / -1;
+  margin-top: var(--space-3);
+}
+#member-request textarea {
+  margin-bottom: 0;
+}
+@media (max-height: 660px) {
+  #team {
+    min-height: 40px;
+  }
+  .team-members {
+    padding-block: var(--space-1);
+  }
+}

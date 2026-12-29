@@ -101,6 +101,8 @@ function approvalCard(section, request) {
     title.title = project.path
     info.classList.add('command')
     info.textContent = command || message
+    info.tabIndex = 0
+    info.setAttribute('aria-label', tr('待确认的命令', 'Command awaiting approval'))
     preview = ''
   } else {
     title.textContent = tr(`允许调用工具 ${tool} 吗？`, `Allow Penhin to use ${tool}?`)
@@ -108,7 +110,7 @@ function approvalCard(section, request) {
   if (!preview) return
   const toggle = document.createElement('button')
   const body = document.createElement('pre')
-  body.id = 'request-preview'
+  body.id = section.id === 'member-request' ? 'member-preview' : 'request-preview'
   body.hidden = true
   if (fileCount) showFileContents(body, preview, fileCount)
   else body.textContent = preview
@@ -129,6 +131,30 @@ function approvalCard(section, request) {
   section.append(body)
 }
 
+// The feedback field belongs to this denial, never to the chat draft or a clarification.
+function denialFeedback(onSubmit) {
+  composerPanel(
+    tr('拒绝并附言', 'Deny with feedback'),
+    `<label for="denial-feedback">${tr('说明原因或提出其他做法', 'Explain why or suggest an alternative')}</label>
+     <p class="note" id="denial-hint">${tr('附言最多保留 4,000 字节（UTF-8）和 80 行。', 'Feedback is limited to 4,000 UTF-8 bytes and 80 lines.')}</p>
+     <textarea id="denial-feedback" rows="4" aria-describedby="denial-hint" required></textarea>
+     <div class="confirm-actions flex">
+       <button class="pref-button" id="cancel-denial">${tr('取消', 'Cancel')}</button>
+       <button class="danger" id="submit-denial" disabled>${tr('拒绝并发送', 'Deny and send')}</button>
+     </div>`,
+  )
+  const field = $('#denial-feedback')
+  const submit = $('#submit-denial')
+  field.oninput = () => { submit.disabled = !field.value.trim() }
+  $('#cancel-denial').onclick = () => closeComposerPanel()
+  submit.onclick = () => {
+    const feedback = field.value.trim()
+    if (!feedback || !field.isConnected) return
+    closeComposerPanel()
+    onSubmit(feedback)
+  }
+}
+
 function showRequest(thread) {
   const { request, status, id } = thread
   if (!pendingThread(thread)) return
@@ -137,12 +163,14 @@ function showRequest(thread) {
   section.setAttribute('aria-labelledby', 'request-title')
   $('#pending').append(section)
 
+  const isCurrent = () =>
+    !currentJob() && active === thread && section.isConnected && thread.request === request
   function choice(label, command, primary = false) {
     const button = document.createElement('button')
     button.textContent = label
     if (primary) button.className = 'primary'
     button.onclick = () => {
-      if (!currentJob() && active === thread && section.isConnected) run(command)
+      if (isCurrent()) run(command)
     }
     section.querySelector('.choices').append(button)
   }
@@ -150,6 +178,19 @@ function showRequest(thread) {
     approvalCard(section, request)
     const reply = { op: 'reply', request: request.id }
     choice(tr('拒绝', 'Deny'), { ...reply, decision: 'deny' })
+    if (supports('feedback')) {
+      const explain = document.createElement('button')
+      explain.textContent = tr('拒绝并附言', 'Deny with feedback')
+      explain.setAttribute('aria-controls', 'composer-panel')
+      explain.onclick = () => {
+        if (isCurrent()) denialFeedback((feedback) => {
+          if (isCurrent()) run({ ...reply, decision: 'deny', feedback })
+        })
+      }
+      section.querySelector('.choices').append(explain)
+    }
+    if (request.allow_session && liveEnabled(project))
+      choice(tr('本会话允许相同调用', 'Allow matching calls in this chat'), { ...reply, decision: 'approve', for_session: true })
     choice(tr('允许一次', 'Allow once'), { ...reply, decision: 'approve' }, true)
     return
   }
@@ -158,11 +199,11 @@ function showRequest(thread) {
   const title = section.querySelector('strong')
   const detail = section.querySelector('.request-message')
   if (thread.needsRefresh || (!request && ['waiting', 'running'].includes(status))) {
-    title.textContent = tr('请刷新会话以确认当前状态', 'Refresh the chat to check its status')
+    title.textContent = tr('会话状态待确认', 'Chat status unconfirmed')
     const refresh = document.createElement('button')
     refresh.textContent = tr('刷新会话', 'Refresh chat')
     refresh.onclick = () => {
-      if (!currentJob() && active === thread && section.isConnected) openThread(project, thread)
+      if (isCurrent()) openThread(project, thread)
     }
     section.querySelector('.choices').append(refresh)
   } else if (request) {
@@ -175,18 +216,35 @@ function showRequest(thread) {
     for (const [key, label] of request.options || []) choice(label, { ...reply, text: key })
     if (!request.options?.length) {
       const field = document.createElement('textarea')
+      field.dataset.request = request.id || ''
       field.placeholder = tr('输入回答…', 'Type your answer…')
+      field.setAttribute('aria-labelledby', 'request-title')
       field.rows = 2
       const submit = document.createElement('button')
       submit.className = 'primary'
       submit.textContent = tr('提交回答', 'Submit answer')
       submit.onclick = () => {
-        if (field.value.trim() && !currentJob()) run({ ...reply, text: field.value })
+        if (field.value.trim() && isCurrent())
+          run({ ...reply, text: field.value })
       }
       section.querySelector('.choices').append(field, submit)
     }
   } else if (status === 'interrupted') {
     title.textContent = tr('上次工具执行结果未知', 'The previous tool result is unknown')
+    if (thread.recovery && supports('resolve')) {
+      detail.textContent = tr(
+        '请先检查实际结果。记录结果后，仍需手动继续任务。',
+        'Check the outcome first. Recording it will leave the task paused until you resume.',
+      )
+      const review = document.createElement('button')
+      review.textContent = tr('核实执行结果', 'Review outcome')
+      review.setAttribute('aria-controls', 'composer-panel')
+      review.onclick = () => {
+        if (isCurrent()) reviewOutcome(thread)
+      }
+      section.querySelector('.choices').append(review)
+      return
+    }
     detail.textContent =
       tr('请先在这个工作区用终端核对结果。', 'Check the result in a terminal in this workspace first.') +
       '\npenhin --resume ' +
@@ -194,7 +252,7 @@ function showRequest(thread) {
   } else {
     const outcome = thread.turns?.at(-1)?.task?.status
     title.textContent = outcome === 'failed'
-      ? tr('执行失败，可继续此任务', 'Run failed. You can resume this task.')
+      ? tr('执行失败', 'Run failed')
       : outcome === 'cancelled'
         ? tr('已取消本次执行', 'Run cancelled')
         : tr('任务已暂停', 'Task paused')

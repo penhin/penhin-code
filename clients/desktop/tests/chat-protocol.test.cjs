@@ -10,8 +10,8 @@ function desktop(invoke) {
   const ui = vm.createContext({
     invoke, Channel: class {}, sequence: 0, projects: [], project: { path: '/project', model: 'offline' },
     tr: (_, en) => en, icon: noop, controls: noop, closeMenu: noop, renderNav: noop,
-    renderPermission: noop, status: noop,
-    $: (id) => id === '#task-list' ? null : { classList: { toggle: noop }, replaceChildren: noop, remove: noop },
+    renderPermission: noop, status: noop, replaceTurn: noop, renderChatTitle: noop, workspaceRequest: (_, request) => request,
+    $: (id) => id === '#task-list' ? null : { contains: () => false, classList: { toggle: noop }, replaceChildren: noop, remove: noop },
   })
   vm.runInContext(readFileSync(join(__dirname, '../ui/tasks.js'), 'utf8'), ui)
   return ui
@@ -84,4 +84,31 @@ test('stopping before the pipe is ready retries only cancel, then awaits the fin
   assert.equal(await result, frames.at(-1))
   await retry()
   assert.deepEqual(calls, [['exchange', 1], ['cancel', 1], ['cancel', 1]])
+})
+
+test('a conflicting terminal turn cannot eat a queued draft or trigger a replay', async () => {
+  const first = { question: 'Start' }
+  const calls = []
+  const ui = desktop(async (_, { request }) => {
+    calls.push(request)
+    if (request.op === 'run') throw new Error('checkpoint changed')
+    return { session: 'solo', status: 'complete', turns: [first, { question: 'From terminal' }] }
+  })
+  const noop = () => {}
+  const thread = {
+    id: 'solo', turns: [first], status: 'complete', draft: 'keep',
+    followUps: [{ text: 'later' }],
+  }
+  const background = { path: '/other', model: 'offline', capabilities: new Set(['queue']), threads: [thread] }
+  Object.assign(ui, {
+    active: {}, input: { value: 'foreground' }, trackUsage: () => noop, cancelAnimationFrame: noop,
+    document: { hasFocus: () => true }, refreshGit: noop, updateThread: Object.assign,
+  })
+  await ui.run({ op: 'run', text: 'next', expected_revision: 7 }, true, background, thread)
+  assert.deepEqual(calls.map(({ op }) => op), ['run', 'read'])
+  assert.equal(calls[0].expected_revision, 7)
+  assert.equal(thread.turns.length, 2)
+  assert.equal(thread.draft, 'next\n\nlater\n\nkeep')
+  assert.equal(ui.input.value, 'foreground')
+  assert.equal(thread.retry, null)
 })

@@ -293,6 +293,14 @@ fn main() {
     );
     builder
         .manage(Arc::new(Host::default()))
+        // Expose the in-app loading view, without flashing a blank WebView first.
+        .on_page_load(|webview, page| {
+            if matches!(page.event(), tauri::webview::PageLoadEvent::Finished) {
+                if let Err(error) = webview.window().show() {
+                    eprintln!("无法显示窗口：{error}");
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             startup,
             #[cfg(target_os = "linux")]

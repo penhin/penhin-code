@@ -4,17 +4,13 @@ const { pathToFileURL } = require('node:url')
 const assert = require('node:assert/strict')
 const path = require('node:path')
 
-async function test(page) {
-  const errors = []
-  page.on('pageerror', (e) => {
-    console.error(e)
-    errors.push(e.message)
-  })
-  await page.addInitScript(() => {
+async function installBridge(page, capabilities) {
+  await page.addInitScript((capabilities) => {
     const listeners = {}
     const sessions = {}
     const store = (path) => (sessions[path] ??= { sessions: [], archived: [] })
     const config = { permission: 'auto-review', version: '1.2.3' }
+    if (capabilities) config.capabilities = capabilities
     window.running = {}
     window.calls = []
     window.updateActions = []
@@ -27,8 +23,23 @@ async function test(page) {
           calls.push([method, path, id, r, args.message])
           if (method === 'startup')
             return { workspace: '/alpha', version: '1.0.0', user: 'Tester', updater: !!location.hash }
-          if (method === 'select_workspace') return '/beta'
-          if (method === 'suggest_files') return ['src/', 'src/app.js']
+          if (method === 'select_workspace') {
+            if (window.holdFolder) return new Promise((resolve) => { window.resolveFolder = resolve })
+            return '/beta'
+          }
+          if (method === 'suggest_files') {
+            if (args.query === 'slow') return new Promise((resolve) => { window.resolveSearch = resolve })
+            if (args.query === 'missing') return []
+            if (window.searchError) {
+              window.searchError = false
+              throw Error('offline <em>path</em>')
+            }
+            return ['src/', 'src/app.js']
+          }
+          if (method === 'select_files') {
+            if (window.holdPicker) return new Promise((resolve) => { window.resolvePicker = resolve })
+            return { files: ['selected.txt'] }
+          }
           if (method === 'consume_drop') return { files: ['one.md'] }
           if (method === 'desktop_update') {
             updateActions.push([args.action, args.version])
@@ -65,7 +76,8 @@ async function test(page) {
             return r.op === 'release' ? { latest: window.releaseVersion || '1.0.0' } : config
           if (method === 'cancel') {
             const job = Object.values(running).find((j) => j.id === id)
-            job?.finish({ cancelled: true, status: 'pending' })
+            const queue = capabilities?.includes('queue') ? { queue: { action: 'restore', revision: 31 } } : {}
+            job?.finish({ cancelled: true, status: 'pending', ...queue })
             return !!job
           }
           if (method === 'steer') {
@@ -95,13 +107,17 @@ async function test(page) {
               models: [],
             })
           if (r.op === 'list') {
+            if (path === '/dev/docs') await new Promise((resolve) => { window.resumeWorkspace = resolve })
+            if (path === '/old/example') throw Error('目录不可用 <em>example</em>')
             const data = catalog()
             if (window.externalStatus) data.sessions.at(-1).status = window.externalStatus
             return data
           }
+          if (r.op === 'skills') return { skills: { review: 'Read changes' } }
           const target = state.sessions.find((t) => t.id === r.session)
           if (r.op === 'read') {
             if (window.disconnect === 'unreadable') throw Error('read failed')
+            if (window.nextQuestion) return { ...structuredClone(target.result), status: 'waiting', request: window.nextQuestion }
             return structuredClone(target.result)
           }
           if (r.op === 'rename') {
@@ -153,7 +169,8 @@ async function test(page) {
                   status: extra.cancelled ? 'cancelled' : extra.request ? 'waiting' : 'complete',
                   changes: [],
                 }
-                thread.result = { session: thread.id, title: thread.title, status: 'idle', turns, ...extra }
+                const status = capabilities?.includes('queue') ? 'complete' : 'idle'
+                thread.result = { session: thread.id, title: thread.title, status, turns, ...extra }
                 delete running[path]
                 resolve(structuredClone(thread.result))
               },
@@ -163,7 +180,16 @@ async function test(page) {
       },
     }
     window.nativeEvent = (type, payload) => listeners[type]({ payload })
+  }, capabilities)
+}
+
+async function test(page) {
+  const errors = []
+  page.on('pageerror', (e) => {
+    console.error(e)
+    errors.push(e.message)
   })
+  await installBridge(page)
   await page.goto(pathToFileURL(path.resolve(__dirname, '../ui/index.html')).href)
   page.setDefaultTimeout(3500)
   const click = (selector) => page.locator(selector).click()
@@ -183,6 +209,14 @@ async function test(page) {
     await page.waitForSelector('.thumbnail')
   }
   const menuItem = (label) => page.locator('#menu button').filter({ hasText: label }).click()
+  for (const text of ['/work:append private-draft', '/review recent', '/skill:missing sensitive']) {
+    await send(text)
+    assert.equal(await input.inputValue(), text)
+  }
+  assert.equal(await page.evaluate(() => calls.some(([, , , r]) => r?.op === 'run')), false)
+  await click('#attach')
+  assert.deepEqual(await page.locator('#menu kbd').allTextContents(), [process.platform === 'darwin' ? '⌘+U' : 'Ctrl+U', '@', '/help'])
+  await page.keyboard.press('Escape')
   await input.fill('请检查 @sr')
   await page.waitForSelector('#menu[data-anchor=references] .chosen')
   await input.press('ArrowDown')
@@ -194,7 +228,10 @@ async function test(page) {
     await page.evaluate(() => calls.filter((c) => c[3]?.op === 'run')[0][3].text),
     /src\/app\.js.*one.md/,
   )
-  await page.waitForSelector('.turn-status[data-state=running]')
+  await page.waitForSelector('.speaker[data-state=running]')
+  assert.ok(await page.isDisabled('#attach'))
+  await input.press('Control+u')
+  assert.equal(await page.evaluate(() => calls.some(([method]) => method === 'select_files')), false)
   await page.evaluate(() => {
     running['/alpha'].step('alpha.txt', 'running')
     running['/alpha'].stream('**alpha**\n\n')
@@ -263,7 +300,7 @@ async function test(page) {
   await click('#jump-end')
   await page.keyboard.press('Escape')
   await page.waitForSelector('#pending .primary')
-  await page.waitForSelector('.turn-status[data-state=cancelled]')
+  await page.waitForSelector('.speaker[data-state=cancelled]')
   await click('.turn-review')
   await page.locator('#review').getByText('本轮没有净变化').waitFor()
   await click('[data-source=git]')
@@ -287,13 +324,13 @@ async function test(page) {
   )
   assert.doesNotMatch(await page.innerText('#pending'), /echo beta/)
   await click('#pending .primary')
-  await page.waitForSelector('.turn-status[data-state=running]')
+  await page.waitForSelector('.speaker[data-state=running]')
   // A resumable session can have a stopped turn. A file list alone cannot identify its patch.
   await page.evaluate(() => running['/alpha'].finish({
     status: 'pending',
     task: { status: 'failed', changes: [{ path: 'partial.txt', operation: 'modified' }] },
   }))
-  await page.waitForSelector('.turn-status[data-state=failed]')
+  await page.waitForSelector('.speaker[data-state=failed]')
   assert.match(await page.innerText('#pending'), /执行失败/)
   assert.match(await page.innerText('.net'), /停止时净变化.*partial\.txt/s)
   await click('.net-file [data-editor]')
@@ -306,15 +343,16 @@ async function test(page) {
   await page.keyboard.press('Escape')
   assert.equal(await input.inputValue(), 'alpha draft')
   await click('#pending .primary')
-  await page.waitForSelector('.turn-status[data-state=running]')
+  await page.waitForSelector('.speaker[data-state=running]')
   assert.equal(await page.locator('.turn-files').count(), 0)
   await page.evaluate(() => running['/alpha'].command())
+  await page.getByText('已运行 1 条命令', { exact: true }).click()
   await page.locator('.comparison').filter({ hasText: '本轮尚未结束' }).waitFor()
-  assert.equal(await page.locator('.command-scope').count(), 0)
+  assert.equal(await page.locator('.command-evidence .info-tip').count(), 0)
   await page.evaluate(() => running['/alpha'].finish())
-  await page.waitForSelector('.turn-status[data-state=complete]')
+  await page.waitForSelector('.speaker[data-state=complete]')
   await click('.folder:has-text("beta")')
-  await page.waitForSelector('.turn-status[data-state=waiting]')
+  await page.waitForSelector('.speaker[data-state=waiting]')
   assert.match(await page.innerText('#pending'), /echo beta/)
   assert.match(await page.innerText('#steering'), /keep the totals/)
   await page.locator('#steering button').last().click()
@@ -357,8 +395,8 @@ async function test(page) {
   assert.equal(await page.innerText('#branch'), 'folder/topic')
   await page.locator('.thread.active').click({ button: 'right' })
   await menuItem('重命名')
-  await page.locator('dialog input').fill('renamed')
-  await click('dialog .confirm')
+  await page.locator('#composer-panel input').fill('renamed')
+  await click('#composer-panel .confirm')
   await click('#more')
   await menuItem('归档会话')
   await click('.archived')
@@ -450,7 +488,7 @@ async function test(page) {
     await input.fill('keep draft')
     if (failure === 'external') {
       await page.evaluate(() => { window.externalStatus = 'interrupted' })
-      await click('#more')
+      await page.locator('.folder:has-text("alpha")').click({ button: 'right' })
       await menuItem('刷新工作区')
       assert.match(await page.innerText('#pending'), /penhin --resume/)
       assert.equal(await page.locator('#pending button').count(), 0)
@@ -604,11 +642,365 @@ async function test(page) {
   assert.deepEqual(errors, [])
   console.log('Desktop interaction checks passed')
 }
+
+async function testWorkspacePicker(page) {
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  page.setDefaultTimeout(4000)
+  await installBridge(page)
+  await page.addInitScript(() => {
+    localStorage.setItem('recent', JSON.stringify([
+      '/dev/penhin-code', 'D:\\Archive\\penhin-code', '/old/example', '/dev/docs',
+      '/dev/penhin', '/dev/' + 'very-long-project-name-'.repeat(5) + 'ui',
+    ]))
+  })
+  await page.goto(pathToFileURL(path.resolve(__dirname, '../ui/index.html')).href)
+  const input = page.locator('#input'), trigger = page.locator('#switch-workspace')
+  const field = page.locator('#workspace-picker input'), rows = page.locator('#workspace-results button')
+  const press = (key) => page.keyboard.press(key)
+  const shot = async (name) => {
+    if (process.env.WORKSPACE_SHOTS) await page.screenshot({
+      path: path.join(process.env.WORKSPACE_SHOTS, name + '.png'), animations: 'disabled',
+    })
+  }
+  await input.fill('保留草稿')
+  await page.evaluate(() => nativeEvent('penhin-drop'))
+  await page.waitForSelector('#files button')
+  const composer = await page.locator('#composer').boundingBox()
+  await trigger.press('Enter')
+  await page.waitForSelector('#workspace-picker input:focus')
+  assert.equal(await rows.count(), 7)
+  assert.equal(await rows.first().getAttribute('aria-current'), 'true')
+  assert.ok(await page.isVisible('#workspace-results [aria-current=true] svg:last-child'))
+  await shot('workspace-picker')
+  await field.fill('PENHIN-code')
+  assert.equal(await rows.count(), 2)
+  await field.fill('d:/archive')
+  assert.equal(await rows.count(), 1)
+  await field.fill('no result')
+  assert.ok(await page.isVisible('#workspace-results .note'))
+  await press('Enter')
+  assert.equal(await page.evaluate(() => calls.filter(([op]) => op === 'exchange').length), 1)
+  await press('Escape')
+  await page.waitForSelector('#switch-workspace:focus')
+  assert.deepEqual(await page.locator('#composer').boundingBox(), composer)
+  await page.setViewportSize({ width: 460, height: 430 })
+  await press('Control+o')
+  await field.press('ArrowDown')
+  await press('End')
+  await page.waitForSelector('#workspace-results button:last-child:focus')
+  assert.ok(await page.locator('#dialog').evaluate((dialog) =>
+    dialog.scrollWidth <= dialog.clientWidth && dialog.scrollHeight <= dialog.clientHeight &&
+    dialog.getBoundingClientRect().top > document.getElementById('window-bar').getBoundingClientRect().bottom))
+  await press('Home')
+  await page.waitForSelector('#workspace-results button:first-child:focus')
+  await shot('workspace-picker-narrow')
+  await page.setViewportSize({ width: 390, height: 376 })
+  await field.fill('example')
+  await press('Enter')
+  await page.waitForSelector('#workspace-error:visible')
+  assert.equal(await page.locator('#workspace-error em').count(), 0)
+  assert.ok(await page.isVisible('#workspace-results button:focus'))
+  assert.ok(await page.evaluate(() => {
+    const home = document.getElementById('workspace-home')
+    const { x, y, height } = home.getBoundingClientRect()
+    return home.contains(document.elementFromPoint(x + 10, y + height / 2))
+  }))
+  await shot('workspace-picker-error')
+  await field.fill('docs')
+  await press('Enter')
+  await page.waitForSelector('#workspace-picker[aria-busy=true]')
+  assert.ok(await page.isVisible('#workspace-loading'))
+  await press('Escape')
+  await page.waitForSelector('#dialog:not([open])', { state: 'attached' })
+  await page.evaluate(() => window.resumeWorkspace())
+  await page.waitForFunction(() => !jobs.size)
+  assert.equal(await input.inputValue(), '保留草稿')
+  assert.equal(await trigger.innerText(), 'alpha')
+  assert.equal(await page.evaluate(() => localStorage.lastWorkspace), '/alpha')
+  await page.evaluate(() => {
+    localStorage.setItem('restore', 'on')
+    window.holdFolder = true
+  })
+  await trigger.click()
+  await page.click('#browse-workspace')
+  await page.waitForFunction(() => window.resolveFolder)
+  await press('Escape')
+  await page.waitForSelector('#switch-workspace:focus')
+  await page.evaluate(() => {
+    window.holdFolder = false
+    window.resolveFolder('/late')
+  })
+  assert.equal(await page.evaluate(() => localStorage.trustedWorkspaces), undefined)
+  await page.setViewportSize({ width: 460, height: 430 })
+  await trigger.click()
+  await page.click('#browse-workspace')
+  await page.waitForSelector('#input:focus')
+  assert.equal(await trigger.innerText(), 'beta')
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.trustedWorkspaces)), ['/beta'])
+  assert.equal(await input.inputValue(), '')
+  assert.ok(await page.isHidden('#files button'))
+  await input.fill('检查工作区恢复')
+  await press('Enter')
+  await page.waitForSelector('#chat-heading #switch-workspace')
+  await input.fill('beta 后续')
+  await press('Control+o')
+  await field.fill('alpha')
+  await press('Escape')
+  assert.equal(await page.evaluate(() => calls.some(([op]) => op === 'cancel')), false)
+  await trigger.click()
+  await page.click('#workspace-home')
+  await page.waitForSelector('#open:focus')
+  assert.ok(await page.isHidden('#composer'))
+  assert.equal(await page.locator('.thread.active, #projectName').count(), 0)
+  assert.ok(await page.evaluate(() => !!running['/beta']))
+  await shot('workspace-home')
+  await trigger.click()
+  assert.equal(await page.locator('#workspace-results [aria-current=true]').count(), 0)
+  await field.fill('alpha')
+  await press('Enter')
+  await page.waitForSelector('#input:focus')
+  assert.equal(await input.inputValue(), '保留草稿')
+  assert.match(await page.innerText('#files'), /one.md/)
+  await trigger.click()
+  await rows.nth(1).click()
+  await page.waitForSelector('#send .stop')
+  assert.equal(await input.inputValue(), 'beta 后续')
+  await page.evaluate(() => running['/beta'].finish())
+  await page.waitForSelector('#send:not(:has(.stop))')
+  await trigger.click()
+  await field.fill('alpha')
+  await press('Enter')
+  await trigger.click()
+  await field.fill('beta')
+  await press('Enter')
+  await page.waitForSelector('#input:focus')
+  assert.equal(await input.inputValue(), 'beta 后续')
+  assert.equal(await page.evaluate(() => calls.filter(([, path, , r]) => path === '/beta' && r?.op === 'read').length), 1)
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.recent).slice(0, 2)), ['/beta', '/alpha'])
+  await shot('workspace-return')
+  const revisit = async (id) => {
+    await page.evaluate((id) => {
+      window.nextQuestion = { kind: 'question', id, message: '问题 ' + id }
+    }, id)
+    await trigger.click()
+    await page.click('#workspace-home')
+    await trigger.click()
+    await rows.first().click()
+    await page.waitForSelector('#pending textarea')
+  }
+  await revisit('q1')
+  await page.fill('#pending textarea', '仅供问题一')
+  await revisit('q1')
+  assert.equal(await page.inputValue('#pending textarea'), '仅供问题一')
+  await revisit('q2')
+  assert.equal(await page.inputValue('#pending textarea'), '')
+  assert.equal(await input.inputValue(), 'beta 后续')
+  assert.equal(await page.evaluate(() => calls.filter(([, , , r]) => r?.op === 'reply').length), 0)
+  assert.deepEqual(errors, [])
+  console.log('Desktop workspace search, cancellation and resuming drafts passed')
+}
+
+async function testAttachments(page) {
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  page.setDefaultTimeout(3500)
+  await installBridge(page, ['skills', 'plan'])
+  await page.goto(pathToFileURL(path.resolve(__dirname, '../ui/index.html')).href)
+  const input = page.locator('#input'), attach = page.locator('#attach')
+  const press = (key) => page.keyboard.press(key)
+  const shot = async (name) => {
+    if (process.env.WORKSPACE_SHOTS) await page.screenshot({
+      path: path.join(process.env.WORKSPACE_SHOTS, name + '.png'), animations: 'disabled',
+    })
+  }
+  const draft = '检查项目中的读取流程'
+  await input.fill(draft)
+  await input.evaluate((field) => field.setSelectionRange(2, 5))
+  const original = await page.locator('#composer').boundingBox()
+  await attach.press('Enter')
+  await page.waitForSelector('#menu[data-anchor=attach] button:first-child:focus-visible')
+  assert.equal(await page.locator('#menu [role=separator]').count(), 1)
+  assert.deepEqual((await page.locator('#menu kbd').allTextContents()).slice(1), ['@', '/skill:', '/plan', '/help'])
+  await shot('attachment-menu')
+  await press('ArrowDown')
+  await press('ArrowDown')
+  assert.equal(await page.textContent('#menu :focus kbd'), '/skill:')
+  await press('End')
+  assert.equal(await page.textContent('#menu :focus kbd'), '/help')
+  await press('Home')
+  await press('ArrowDown')
+  await press('Enter')
+  const field = page.locator('#composer-panel input[type=search]')
+  await page.waitForSelector('#composer-panel input:focus')
+  await field.fill('slow')
+  await page.waitForFunction(() => window.resolveSearch)
+  assert.ok(await page.isVisible('#reference-results[aria-busy=true]'))
+  await field.fill('missing')
+  await page.waitForSelector('#reference-results:has-text("没有匹配")')
+  await field.press('Enter')
+  assert.ok(await field.isVisible())
+  await page.evaluate(() => { window.resolveSearch(['stale.txt']); window.searchError = true })
+  assert.equal(await page.locator('#reference-results button').count(), 0)
+  await field.fill('src')
+  await page.waitForSelector('#reference-results [role=alert]')
+  assert.equal(await page.locator('#reference-results em').count(), 0)
+  await page.getByRole('button', { name: '重试' }).click()
+  await page.waitForSelector('#reference-results .item')
+  await field.press('Home')
+  assert.equal(await field.evaluate((el) => el.selectionStart), 0)
+  await field.press('ArrowUp')
+  await press('Home')
+  assert.equal(await page.textContent('#reference-results :focus'), 'src/')
+  await press('End')
+  assert.equal(await page.textContent('#reference-results :focus'), 'src/app.js')
+  assert.deepEqual(await page.locator('#composer').boundingBox(), original)
+  await shot('attachment-search')
+  await press('Enter')
+  await page.waitForSelector('#input:focus')
+  assert.equal(await page.textContent('#files [data-remove]'), 'src/app.js')
+  assert.equal(await input.inputValue(), draft)
+  assert.deepEqual(await input.evaluate((el) => [el.selectionStart, el.selectionEnd]), [2, 5])
+  await input.press('Control+u')
+  await page.waitForSelector('#files [data-remove]:has-text("selected.txt")')
+  await attach.click()
+  await page.getByRole('menuitem', { name: /工作区技能/ }).click()
+  await page.locator('#action-panel button').click()
+  assert.equal(await input.inputValue(), '/skill:review ' + draft)
+  await attach.click()
+  assert.equal(await page.getByRole('menuitem', { name: /工作区技能/ }).count(), 0)
+  await press('Escape')
+  await page.waitForSelector('#attach:focus')
+  await page.evaluate(() => { window.holdPicker = true })
+  await attach.press('Enter')
+  await press('Enter')
+  await page.waitForFunction(() => window.resolvePicker)
+  assert.ok(await attach.isDisabled())
+  await press('Control+n')
+  await input.fill('another chat')
+  await page.evaluate(() => window.resolvePicker({ files: ['stale.txt'] }))
+  await page.waitForSelector('#attach:enabled')
+  assert.equal(await input.inputValue(), 'another chat')
+  assert.equal(await page.locator('#files button').count(), 0)
+  assert.deepEqual(errors, [])
+  console.log('Desktop attachment menu, path search and draft checks passed')
+}
+
+async function testQueue(page) {
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  page.setDefaultTimeout(3500)
+  await installBridge(page, ['queue'])
+  await page.goto(pathToFileURL(path.resolve(__dirname, '../ui/index.html')).href)
+  const input = page.locator('#input')
+  const dequeue = page.locator('[data-dequeue]')
+  const queue = async (text) => {
+    await input.fill(text)
+    await input.press('Alt+Enter')
+    await dequeue.waitFor()
+    assert.equal(await input.inputValue(), '')
+  }
+  const requests = () => page.evaluate(() => calls.filter(([m]) => m === 'exchange').map((c) => c[3]))
+  await input.fill('first task')
+  await input.press('Enter')
+  await page.waitForSelector('#steer')
+  const session = await page.evaluate(() => running['/alpha'].session)
+  await queue('take this back')
+  await input.fill('/queue')
+  await input.press('Enter')
+  assert.ok(await dequeue.evaluate((button) => button === document.activeElement))
+  await input.fill('newer draft')
+  await dequeue.click()
+  assert.equal(await input.inputValue(), 'take this back\n\nnewer draft')
+  assert.equal(await dequeue.count(), 0)
+
+  // Queueing never sends a steering message or starts a competing task.
+  await queue('second task')
+  const initial = await requests()
+  assert.deepEqual(initial.map((r) => r.op), ['list', 'run'])
+  assert.equal(initial[1].queue, true)
+  assert.deepEqual(await page.evaluate(() => running['/alpha'].updates), [])
+  await page.evaluate(() => running['/alpha'].finish({ queue: { action: 'follow_up', revision: 23 } }))
+  await page.waitForFunction(() => calls.filter((c) => c[3]?.op === 'run').length === 2)
+  const next = (await requests()).at(-1)
+  assert.equal(next.text, 'second task')
+  assert.equal(next.session, session)
+  assert.equal(next.queue, true)
+  assert.equal(next.expected_revision, 23)
+  assert.equal(await dequeue.count(), 0)
+
+  // A question permits an explicit answer only. The next task is not that answer.
+  await queue('after clarification')
+  await input.fill('still editing')
+  await page.evaluate(() => running['/alpha'].finish({
+    status: 'waiting',
+    request: { kind: 'question', id: 'which-file', message: 'Which file?' },
+    queue: { action: 'reply', revision: 29 },
+  }))
+  await page.waitForSelector('#pending textarea')
+  assert.equal(await input.inputValue(), 'after clarification\n\nstill editing')
+  assert.equal(await page.inputValue('#pending textarea'), '')
+  assert.equal(await dequeue.count(), 0)
+  assert.deepEqual((await requests()).map((r) => r.op), ['list', 'run', 'run'])
+
+  await page.click('#new')
+  await input.fill('stop this task')
+  await input.press('Enter')
+  await page.waitForSelector('#steer')
+  await queue('keep after stop')
+  await input.fill('other draft')
+  await page.click('#send')
+  await page.waitForSelector('.speaker[data-state=cancelled]')
+  assert.equal(await input.inputValue(), 'keep after stop\n\nother draft')
+  assert.equal(await dequeue.count(), 0)
+  assert.deepEqual((await requests()).map((r) => r.op), ['list', 'run', 'run', 'run'])
+
+  // A background completion advances only its own queue, even during another live chat.
+  await page.click('#new')
+  await input.fill('alpha background')
+  await input.press('Enter')
+  await page.waitForSelector('#steer')
+  const background = await page.evaluate(() => running['/alpha'].session)
+  await queue('follow alpha only')
+  await input.fill('alpha draft')
+  await page.click('#add-project')
+  await page.waitForSelector('#projectName:text-is("beta")')
+  assert.equal(await dequeue.count(), 0)
+  assert.equal(await input.inputValue(), '')
+  await input.fill('beta foreground')
+  await input.press('Enter')
+  await page.waitForSelector('#steer')
+  await input.fill('beta draft')
+  await page.evaluate(() => running['/alpha'].finish({ queue: { action: 'follow_up', revision: 41 } }))
+  await page.waitForFunction(() => calls.some((c) => c[3]?.text === 'follow alpha only'))
+  const followUps = await page.evaluate(() => calls
+    .filter(([method, , , r]) => method === 'exchange' && r.text === 'follow alpha only')
+    .map(([, path, , r]) => [path, r.op, r.session, r.expected_revision]))
+  assert.deepEqual(followUps, [['/alpha', 'run', background, 41]])
+  assert.equal(await input.inputValue(), 'beta draft')
+  assert.deepEqual(await page.locator('.turn .user').allTextContents(), ['beta foreground'])
+  await page.click('.folder:has-text("alpha")')
+  await page.waitForSelector('#projectName:text-is("alpha")')
+  assert.equal(await input.inputValue(), 'alpha draft')
+  assert.deepEqual(await page.locator('.turn .user').allTextContents(), ['alpha background', 'follow alpha only'])
+  await page.evaluate(() => {
+    running['/alpha'].finish({ queue: { action: 'follow_up', revision: 45 } })
+    running['/beta'].finish({ queue: { action: 'follow_up', revision: 43 } })
+  })
+  await page.waitForSelector('#steer', { state: 'hidden' })
+  assert.equal(await page.evaluate(() => calls.some(([method]) => method === 'steer')), false)
+  assert.deepEqual(errors, [])
+  console.log('Desktop follow-up queue checks passed')
+}
+
 ;(async () => {
   const browser = await chromium.launch()
   try {
+    await testWorkspacePicker(await browser.newPage({ offline: true }))
+    await testAttachments(await browser.newPage({ offline: true, viewport: { width: 500, height: 480 } }))
     const page = await browser.newPage({ offline: true, viewport: { width: 1300, height: 820 } })
     await test(page)
+    await testQueue(await browser.newPage({ offline: true }))
   } finally {
     await browser.close()
   }

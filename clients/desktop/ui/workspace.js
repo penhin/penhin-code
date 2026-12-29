@@ -9,6 +9,101 @@ function folderBadge(p) {
   const t = jobs.get(p.path)?.thread || p.threads.find(taskState)
   return t ? taskBadge(t) : ''
 }
+
+function chooseWorkspace() {
+  const searchLabel = tr('搜索工作区名称或路径', 'Search by name or path')
+  const home = tr('不选择工作区，返回首页', 'No workspace · Return home')
+  modal(tr('切换工作区', 'Switch workspace'), `
+    <section id="workspace-picker">
+      <label class="workspace-query">${icon('search')}
+        <input type="search" placeholder="${searchLabel}" aria-label="${searchLabel}" aria-controls="workspace-results">
+      </label>
+      <h3 id="recent-label">${tr('最近工作区', 'Recent workspaces')}</h3>
+      <div id="workspace-results" role="group" aria-labelledby="recent-label"></div>
+      <div class="workspace-actions">
+        <button class="item" id="browse-workspace">${icon('folderPlus')}${tr('打开项目文件夹', 'Open project folder')}</button>
+        ${project ? `<button class="item" id="workspace-home">${icon('back')}${home}</button>` : ''}
+      </div>
+    </section>
+    <div id="workspace-loading" role="status" hidden></div>
+    <div id="workspace-error" class="flex" hidden>
+      <span role="alert"></span><button>${tr('重试', 'Retry')}</button>
+    </div>`)
+  const picker = $('#workspace-picker'), field = picker.querySelector('input')
+  const list = $('#workspace-results'), error = $('#workspace-error'), loading = $('#workspace-loading')
+  const current = () => dialog.open && picker.isConnected
+  // Searching the recent list is local. Only an explicit choice may read a workspace.
+  const byPath = new Map(projects.map((p) => [p.path, p]))
+  const recent = recentPaths.map((path) => byPath.get(path)).filter(Boolean)
+  list.style.setProperty('--recent-count', Math.max(1, recent.length))
+  const normalize = (value) => value.toLowerCase().replaceAll('\\', '/')
+  function filter() {
+    const query = normalize(field.value.trim())
+    error.hidden = true
+    list.replaceChildren()
+    for (const p of recent) {
+      if (!normalize(p.name).includes(query) && !normalize(p.path).includes(query)) continue
+      const row = document.createElement('button')
+      row.className = 'item'
+      row.title = p.path
+      row.setAttribute('aria-current', String(p === project))
+      row.innerHTML = `${icon('folder')}<span class="workspace-path">
+        <span class="ellipsis">${escapeText(p.name)}</span><small class="ellipsis">${escapeText(p.path)}</small>
+        </span>${p === project ? icon('check') : folderBadge(p)}`
+      row.onclick = () => choose(row, p)
+      list.append(row)
+    }
+    if (!list.childElementCount) {
+      const message = recent.length ? tr('没有匹配的工作区', 'No matching workspaces') : tr('暂无最近工作区', 'No recent workspaces')
+      list.innerHTML = `<p class="note" role="status">${message}</p>`
+    }
+  }
+  async function choose(button, p) {
+    if (picker.inert) return
+    if (p === project) return dialog.close()
+    error.hidden = true
+    loading.textContent = p ? tr(`正在打开 ${p.name}…`, `Opening ${p.name}…`) : tr('正在选择文件夹…', 'Choosing folder…')
+    loading.hidden = false
+    picker.inert = true
+    picker.setAttribute('aria-busy', 'true')
+    $('#dismiss').focus({ preventScroll: true })
+    try {
+      const path = p?.path || await selectFolder(current)
+      if (!path || !current()) return
+      if (!p) loading.textContent = tr(`正在打开 ${path}…`, `Opening ${path}…`)
+      await visitProject(path, { current })
+      if (!current()) return
+      dialog.close()
+      sidebarDismiss()
+      input.focus({ preventScroll: true })
+    } catch (reason) {
+      error.querySelector('span').textContent = String(reason)
+      error.querySelector('button').onclick = () => choose(button, p)
+      error.hidden = false
+    } finally {
+      picker.inert = false
+      picker.removeAttribute('aria-busy')
+      loading.hidden = true
+      if (current()) button.focus()
+    }
+  }
+  field.oninput = filter
+  field.onkeydown = (e) => {
+    if (e.key === 'Escape' && !e.isComposing) {
+      e.preventDefault()
+      e.stopPropagation()
+      dialog.close()
+    }
+  }
+  bindSearchKeys(field, list)
+  $('#browse-workspace').onclick = (event) => choose(event.currentTarget)
+  if (project) $('#workspace-home').onclick = () => {
+    dialog.close()
+    showHome()
+  }
+  filter()
+}
+
 function renderFiles() {
   const remove = tr('移除引用', 'Remove reference')
   const files = (active.files || []).map(
@@ -116,11 +211,96 @@ function acceptReference(e) {
   return true
 }
 
+let pickingFiles = false
+async function selectAttachments() {
+  if (!active || $('#attach').disabled || dialog.open || settingsPage) return
+  closeMenu()
+  closeComposerPanel(false)
+  const t = active, ticket = navigation
+  const current = () => active === t && navigation === ticket && !currentJob() && !t.request
+  input.focus({ preventScroll: true })
+  pickingFiles = true
+  controls()
+  try {
+    const files = await invoke('select_files', { path: project.path })
+    if (current() && (files?.files?.length || files?.images?.length)) addFiles(t, files)
+  } catch (error) {
+    if (current()) notify(String(error))
+  } finally {
+    pickingFiles = false
+    controls()
+  }
+}
+
+// Search the same workspace paths as @ without inserting a temporary token into the draft.
+function referencePanel() {
+  const t = active, path = project.path
+  const title = tr('引用文件或目录', 'Reference a file or folder')
+  const panel = composerPanel(title, `
+    <input type="search" aria-label="${title}" placeholder="${tr('搜索工作区路径', 'Search workspace paths')}">
+    <div id="reference-results" aria-live="polite"></div>`)
+  const field = panel.querySelector('input'), results = panel.querySelector('#reference-results')
+  let timer, version = 0
+  function search(delay = 0) {
+    clearTimeout(timer)
+    const ticket = ++version
+    const current = () => panel.isConnected && t === active && !$('#attach').disabled && ticket === version
+    results.setAttribute('aria-busy', 'true')
+    results.innerHTML = `<p class="note" role="status">${tr('正在搜索…', 'Searching…')}</p>`
+    timer = setTimeout(async () => {
+      if (!current()) return
+      try {
+        const names = await invoke('suggest_files', { path, query: field.value })
+        if (!current()) return
+        results.replaceChildren()
+        for (const name of names) {
+          const row = document.createElement('button')
+          row.className = 'item'
+          row.title = name
+          row.innerHTML = icon(name.endsWith('/') ? 'folder' : 'note', 'small') +
+            '<span class="ellipsis">' + escapeText(name) + '</span>'
+          row.onclick = () => {
+            if (!current()) return
+            addFiles(t, { files: [name] })
+            closeComposerPanel(false)
+            input.focus({ preventScroll: true })
+          }
+          results.append(row)
+        }
+        if (!names.length) results.innerHTML = `<p class="note">${tr('没有匹配的路径', 'No matching paths')}</p>`
+      } catch (error) {
+        if (!current()) return
+        results.innerHTML = `<p role="alert">${escapeText(error)}</p><button class="pref-button">${tr('重试', 'Retry')}</button>`
+        results.querySelector('button').onclick = () => { field.focus(); search() }
+      } finally {
+        if (current()) results.removeAttribute('aria-busy')
+      }
+    }, delay)
+  }
+  field.oninput = () => search(120)
+  bindSearchKeys(field, results)
+  search()
+}
+
+function attachmentMenu() {
+  const mac = /Mac/.test(navigator.platform)
+  const actions = new Map(discoverableActions().map(([key, label, action, glyph]) =>
+    [key, [label, action, glyph, false, key]]))
+  const draft = input.value.trim()
+  if (terminalInput(draft) || isActionText(draft)) actions.delete('/skill:')
+  popup($('#attach'), [
+    [tr('选择文件或图片', 'Choose files or images'), selectAttachments, 'attach', false, mac ? '⌘+U' : 'Ctrl+U'],
+    [tr('引用文件或目录', 'Reference a file or folder'), referencePanel, 'folder', false, '@'],
+    null,
+    ...['/skill:', '/plan', '/settings editor', '/help'].map((key) => actions.get(key)).filter(Boolean),
+  ])
+}
+
 function renderGit() {
   const branch = project?.branch
   const count = project?.dirty || 0
   $('.branch').hidden = !branch
-  $('#review-changes').hidden = $('header .divider').hidden = !project
+  $('#review-changes').hidden = !project
   $('#branch').textContent = branch || ''
   $('#dirty').hidden = !count
   $('#dirty').textContent = count
@@ -190,15 +370,18 @@ const showBranches = guard(async (p) => {
   }
 })
 
-function renameThread(p, t) {
+function renameThread(p, t, initial = threadTitle(t)) {
   entry(
     tr('重命名会话', 'Rename chat'),
-    threadTitle(t),
+    initial,
     tr('会话名称', 'Chat name'),
     guard(async (name) => {
       if (t.id) updateThread(t, await exchange(p.path, { op: 'rename', session: t.id, text: name }))
-      else t.title = name
-      if (t === active) $('h1').textContent = threadTitle(t)
+      else {
+        t.title = name
+        t.title_source = 'manual'
+      }
+      if (t === active) renderChatTitle()
       renderNav()
     }),
   )
@@ -243,10 +426,22 @@ function showArchived(p) {
     .querySelectorAll('button')
     .forEach((button) => (button.disabled = jobs.has(p.path)))
 }
+function navMenu(row) {
+  const main = row.firstElementChild
+  const [i, j] = (main.dataset.thread || main.dataset.folder).split('-')
+  const p = projects[i]
+  if (!p.models) return loadProject(p.path)
+  // Keep the folder's expansion state separate from the menu's.
+  const more = row.querySelector('.nav-more')
+  if (more) threadMenu(more, p, p.threads[j])
+}
 function threadMenu(anchor, p, t) {
   const job = jobs.get(p.path)
   const items = []
-  if (job?.running) items.push([tr('停止任务', 'Stop task'), () => cancel(job), 'activity'])
+  if (job?.running && (!t || t === job.thread || (!job.thread && t === active)))
+    items.push([tr('停止任务', 'Stop task'), () => cancel(job), 'activity'])
+  if (t && t === active && p === project && job?.running)
+    items.push(...chatActions())
   if (t && !job) {
     items.push([tr('重命名会话', 'Rename chat'), () => renameThread(p, t), 'edit'])
     if (t.id) {
@@ -258,16 +453,29 @@ function threadMenu(anchor, p, t) {
         }),
         'copy',
       ])
+      if (p === project && t === active) items.push(...chatActions())
       items.push([tr('刷新会话', 'Refresh chat'), () => openThread(p, t), 'play'])
-      if (!pendingThread(t))
+      if (!pendingThread(t) && t.mode !== 'coordinator')
         items.push([tr('归档会话', 'Archive chat'), () => changeArchive(p, t, 'archive'), 'archive'])
     }
+  }
+  if (t) {
+    if (items.length) popup(anchor, items)
+    else if (job) notify(tr('此工作区仍有任务在运行。', 'This workspace is busy.'))
+    return
   }
   if (!job)
     items.push(
       [tr('新建会话', 'New chat'), () => newThread(p), 'plus'],
       [tr('刷新工作区', 'Refresh workspace'), () => loadProject(p.path), 'folder'],
     )
+  if (p === project && !job) {
+    if (supports('workers')) items.push([tr('协作记录与子任务模型', 'Workers and model'), workersPanel, 'team'])
+    if (supports('project')) items.push(
+      [tr('项目记忆', 'Project memory'), () => projectPanel('memory'), 'note'],
+      [tr('专属输入', 'Private inputs'), () => projectPanel('access'), 'shield'],
+    )
+  }
   if (p.archived?.length) items.push([tr('已归档会话', 'Archived chats'), () => showArchived(p), 'archive'])
   items.push([tr('后台任务', 'Background tasks'), showTasks, 'activity'])
   popup(anchor, items)
@@ -289,27 +497,39 @@ function enableGtkPaste() {
   })
 }
 function bindWorkspace() {
-  $('#jump-end').onclick = scrollEnd
+  $('#jump-end').onclick = () => {
+    scrollEnd()
+    const next = $('#pending textarea, #pending button') || input
+    next.focus({ preventScroll: true })
+  }
   flow.addEventListener('scroll', feedBottom)
+  const layout = new ResizeObserver(feedBottom)
+  layout.observe(flow)
+  layout.observe(timeline)
   $('#jobs').onclick = showTasks
-  $('.branch').onclick = () => showBranches(project)
-  $('#review-changes').onclick = () => openReview(project)
+  $('.branch').onclick = () => {
+    sidebarDismiss()
+    showBranches(project)
+  }
+  $('#review-changes').onclick = () => {
+    sidebarDismiss()
+    openReview(project)
+  }
   window.addEventListener('focus', () => {
     if (project && !settingsPage) refreshGit(project)
   })
   nav.oncontextmenu = (e) => {
-    const button = e.target.closest('[data-thread],[data-folder]')
-    if (!button) return
+    const row = e.target.closest('.nav-row')
+    if (!row) return
     e.preventDefault()
-    const [i, j] = (button.dataset.thread || button.dataset.folder).split('-')
-    const p = projects[i]
-    if (!p.models) return loadProject(p.path)
-    threadMenu(button, p, p.threads[j])
+    navMenu(row)
   }
-  $('#attach').onclick = guard(async () => {
-    const t = active
-    addFiles(t, await invoke('select_files', { path: project.path }))
-    if (t === active) input.focus()
+  $('#attach').onclick = attachmentMenu
+  input.addEventListener('keydown', (event) => {
+    if (event.isComposing || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey) ||
+        event.key.toLowerCase() !== 'u') return
+    event.preventDefault()
+    if (!event.repeat) selectAttachments()
   })
   $('#files').onclick = (e) => {
     const b = e.target.closest('button')

@@ -105,6 +105,7 @@ async function test(page, fixture) {
   const first = '[data-turn="0"] [data-review="0"]'
   const second = '[data-turn="1"] [data-review="0"]'
   await click('[data-thread="0-1"]')
+  await click('[data-turn="0"] .net summary')
   await page.waitForSelector(first)
   const questions = await page.locator('.turn .user').allTextContents()
   assert.equal(questions.length, 2)
@@ -130,6 +131,7 @@ async function test(page, fixture) {
 
   await page.reload()
   await click('[data-thread="0-1"]')
+  await click('[data-turn="1"] .net summary')
   await page.waitForSelector(second)
   await page.fill('#input', '切换工作区后保留')
   await click(second)
@@ -205,6 +207,7 @@ async function test(page, fixture) {
   assert.ok(!JSON.stringify(await page.evaluate(() => localStorage)).includes('onerror'))
   await press('Escape')
   await click('[data-folder="1"]')
+  await click('[data-turn="0"] .net summary')
   await page.waitForSelector(first)
   assert.equal(await page.inputValue('#input'), '切换工作区后保留')
   await click(first)
@@ -219,6 +222,7 @@ async function test(page, fixture) {
   fs.writeFileSync(report, JSON.stringify(legacy))
   await page.reload()
   await click('[data-thread="0-1"]')
+  await click('[data-turn="0"] .net summary')
   await click(first)
   await message('记录中缺少')
   assert.equal(await page.locator('#review-files button').count(), 2)

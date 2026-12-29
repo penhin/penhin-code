@@ -1,0 +1,164 @@
+#mode.planning,
+#mode.coordinator {
+  background: var(--tint);
+  color: var(--accent-ink);
+}
+#validation-error, :is(#dialog, #composer-panel) [role=alert] {
+  color: var(--minus);
+}
+#action-panel dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px var(--space-3);
+  font-size: var(--text-control);
+}
+#action-panel dt {
+  color: var(--dim);
+}
+#action-panel details {
+  color: var(--dim);
+  font-size: var(--text-meta);
+}
+#action-panel summary {
+  cursor: pointer;
+}
+#action-panel details dl {
+  margin-block-start: var(--space-2);
+}
+#action-panel dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+#aside-form [role=status], #action-panel .item {
+  white-space: pre-wrap;
+  text-align: start;
+}
+#composer-panel [data-command] code, #menu.from-draft kbd {
+  margin-inline-start: auto;
+  font: var(--text-meta) var(--mono);
+  color: var(--soft);
+  background: none;
+  border: 0;
+  white-space: nowrap;
+}
+
+.checkpoint, .project-note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  border-block-start: 1px solid var(--edge);
+  padding-block: var(--space-3);
+}
+.checkpoint span, .project-note span {
+  flex: 1;
+  min-width: 0;
+}
+#project-entry, #worker-model {
+  margin-bottom: var(--space-4);
+}
+#worker-model {
+  color: var(--ink);
+  background: var(--muted-bg);
+  padding: var(--space-2);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-sm);
+  max-width: 58%;
+  margin-inline: var(--space-2);
+}
+#local-root,
+#composer-panel #local-preview {
+  font: var(--text-control)/1.65 var(--mono);
+  tab-size: 4;
+  overflow-wrap: anywhere;
+}
+#local-root {
+  color: var(--dim);
+}
+
+/* Light actions share one floating card above the stationary draft. */
+#composer-panel {
+  position: absolute;
+  z-index: 7;
+  inset-inline-start: 0;
+  width: min(100%, 380px);
+  display: flex;
+  flex-direction: column;
+  font-size: var(--text-control);
+  background: var(--float);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-popup);
+  overflow-wrap: anywhere;
+}
+#composer-panel:focus {
+  outline: none;
+}
+#composer-panel:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.panel-heading {
+  padding: var(--space-2) var(--space-3) 0 var(--space-4);
+  flex: none;
+  gap: var(--space-2);
+}
+#panel-title {
+  margin: 0;
+  font-size: var(--text-base);
+  line-height: 1.45;
+  font-weight: 640;
+}
+.panel-body {
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.panel-body :where(p, dl):first-child {
+  margin-top: 0;
+}
+.panel-body :where(p, dl):last-child {
+  margin-bottom: 0;
+}
+#composer-panel textarea {
+  max-height: 16vh;
+}
+#composer-panel .item {
+  text-align: start;
+}
+#composer-panel [data-command] {
+  gap: var(--space-3);
+}
+#menu.from-draft {
+  max-width: calc(100vw - 24px);
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+}
+#menu.from-draft button {
+  min-height: 38px;
+  gap: var(--space-3);
+}
+@media (max-height: 660px) {
+  .panel-heading {
+    padding-block-start: var(--space-1);
+  }
+  .panel-body {
+    padding: var(--space-1) var(--space-3) var(--space-2);
+  }
+  #composer-panel .choices {
+    gap: var(--space-1);
+    margin-block-start: var(--space-2);
+  }
+  #composer-panel textarea {
+    max-height: 12vh;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #composer-panel, #menu.from-draft {
+    animation: reveal-panel var(--motion-base) ease-out;
+  }
+}
+@keyframes reveal-panel {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}

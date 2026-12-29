@@ -7,6 +7,10 @@
     "windows": [
       {
         "title": "Penhin Code",
+        "decorations": false,
+        "shadow": false,
+        "visible": false,
+        "resizable": true,
         "width": 1280,
         "height": 800,
         "minWidth": 720,
@@ -16,7 +20,19 @@
     "security": {
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'",
       "capabilities": [
-        { "identifier": "main-window", "windows": ["main"], "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"] }
+        {
+          "identifier": "main-window",
+          "windows": ["main"],
+          "permissions": [
+            "core:event:allow-listen",
+            "core:event:allow-unlisten",
+            "core:window:allow-start-dragging",
+            "core:window:allow-start-resize-dragging",
+            "core:window:allow-is-maximized",
+            "core:window:allow-toggle-maximize",
+            "core:window:allow-close"
+          ]
+        }
       ]
     }
   },

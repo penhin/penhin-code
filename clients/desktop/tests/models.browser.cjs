@@ -107,7 +107,18 @@ async function test(page) {
   await page.goto(pathToFileURL(path.resolve(__dirname, '../ui/index.html')).href)
   const pick = (label) => page.locator('#menu button').getByText(label, { exact: true }).click()
   await page.waitForSelector('#thinking')
-  assert.equal(await page.innerText('#model'), 'GPT-6.3 Astra')
+  assert.equal(await page.innerText('#model .ellipsis'), 'GPT-6.3 Astra')
+  // Account aliases still open local settings even though they are absent
+  // from the chat action picker. Neither sends text nor changes credentials.
+  for (const alias of ['/login', '/logout']) {
+    await page.fill('#input', alias)
+    assert.ok(await page.isHidden('#menu'))
+    await page.press('#input', 'Enter')
+    await page.waitForSelector('#default-method')
+    assert.ok(await page.evaluate(() => !window.sent))
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('#input')
+  }
   await page.waitForSelector('#usage.measured')
   assert.equal(await page.getAttribute('.quota-used', 'stroke-dasharray'), '10 100')
   await page.click('#usage')
@@ -147,6 +158,7 @@ async function test(page) {
   assert.deepEqual(await page.locator('#menu button').allInnerTexts(), [
     'GPT-6.3 Astra',
     'Deepseek-flash',
+    '推理强度 · 中',
     '管理模型与账号',
   ])
   await pick('Deepseek-flash')
@@ -173,7 +185,8 @@ async function test(page) {
   await page.click('#refresh-usage')
   await page.waitForSelector('.usage-empty')
   await page.keyboard.press('Escape')
-  await page.click('#thinking')
+  await page.click('#model')
+  await pick('推理强度 · 高')
   await pick('超高')
   await page.click('#add-project')
   await page.waitForSelector('#projectName:text("beta")')

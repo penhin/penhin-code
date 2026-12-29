@@ -11,22 +11,19 @@
     <link rel="stylesheet" href="workspace.css" />
     <link rel="stylesheet" href="review.css" />
     <link rel="stylesheet" href="usage.css" />
+    <link rel="stylesheet" href="actions.css" />
+    <link rel="stylesheet" href="team.css" />
+    <link rel="stylesheet" href="frame.css" />
   </head>
-  <body>
-    <div id="app">
+  <body class="starting">
+    <div id="app" inert>
       <aside>
-        <div class="brand flex">
-          <span data-mark></span>
-          <div class="brand-name" lang="en">Penhin Code</div>
-          <span class="spacer"></span>
-          <button class="icon" id="hide-nav" data-icon="panel" aria-label="收起侧栏"></button>
-        </div>
         <div class="launch flex">
-          <button id="new">
+          <button class="icon" id="hide-nav" data-icon="panel" aria-label="收起侧栏"></button>
+          <button id="new" aria-keyshortcuts="Control+n Meta+n">
             <span data-icon="plus"></span>
             新建会话
             <span class="spacer"></span>
-            <kbd>Ctrl N</kbd>
           </button>
           <button id="search" data-icon="search" aria-label="搜索会话 (Ctrl K)"></button>
         </div>
@@ -38,6 +35,14 @@
         </div>
         <nav id="prefs-nav" hidden></nav>
         <nav id="projects" aria-label="工作区和会话"></nav>
+        <div id="project-tools" class="flex" hidden>
+          <button class="branch flex" title="当前分支">
+            <span data-icon="branch"></span>
+            <span id="branch"></span><span id="dirty" hidden></span>
+          </button>
+          <span class="spacer"></span>
+          <button class="icon" id="review-changes" data-icon="diff" hidden aria-haspopup="dialog"></button>
+        </div>
         <canvas class="winter" width="174" height="128" aria-hidden="true"></canvas>
         <div class="foot flex">
           <span class="avatar"></span>
@@ -51,67 +56,65 @@
               <path d="M9.5 18v-4m4.5 4V9m4.5 9v-6" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />
             </svg>
           </button>
+          <button class="icon" id="tone" aria-label="切换深色"></button>
           <button id="settings" class="icon" aria-label="设置" data-icon="settings"></button>
         </div>
       </aside>
       <button id="veil" aria-label="关闭侧栏"></button>
       <main>
-        <header>
-          <button id="show-nav" class="icon" data-icon="panel" aria-label="显示侧栏"></button>
-          <div id="projectName" class="ellipsis"></div>
-          <span class="crumb" data-icon="right"></span>
-          <h1 class="ellipsis">Penhin Code</h1>
-          <span class="spacer"></span>
-          <button class="branch flex" title="当前分支">
-            <span data-icon="branch"></span>
-            <span id="branch"></span><span id="dirty" hidden></span>
-          </button>
-          <button id="review-changes" hidden aria-haspopup="dialog">
-            <span data-icon="diff"></span><span></span>
-          </button>
-          <span class="divider"></span>
-          <button class="icon" id="tone" aria-label="切换深色"></button>
-          <button class="icon" id="more" aria-label="会话选项" data-icon="more"></button>
-        </header>
-        <section id="flow" aria-label="对话"><div class="column" id="timeline"></div></section>
-        <div class="column" id="dock">
-          <button id="jump-end" class="icon" hidden aria-label="回到底部" data-icon="down"></button>
-          <div id="status" role="status" hidden></div>
-          <div id="composer" hidden>
-            <div id="pending" aria-live="polite"></div>
-            <div id="steering" aria-live="polite" hidden></div>
-            <div class="draft">
-              <div class="flex" id="files"></div>
-              <textarea
-                id="input"
-                rows="1"
-                aria-label="输入消息"
-                placeholder="输入需求，或输入 / 选择命令…"
-                spellcheck="false"
-              ></textarea>
-              <div class="tools flex">
-                <button id="attach" class="icon" data-icon="plus" aria-label="引用工作区文件"></button>
-                <span class="divider"></span>
-                <span class="setting flex" id="mode" title="单会话">
-                  <span data-icon="mode"></span>
-                  Solo
-                </span>
-                <button class="setting flex" id="permission">
-                  <span data-icon="shield"></span>
-                  <span></span>
-                </button>
-                <span class="spacer"></span>
-                <button id="model"></button>
-                <button id="thinking" hidden></button>
-                <span id="steer-actions" class="flex" hidden>
-                  <button id="steer"></button>
-                  <button id="steer-options" aria-haspopup="menu" data-icon="down"></button>
-                </span>
-                <button id="send" data-icon="up" aria-label="发送消息 (Enter)"></button>
+        <section id="chat" aria-labelledby="chat-title">
+          <header id="chat-heading" class="column flex">
+            <button id="show-nav" class="icon" data-icon="panel" aria-label="显示侧栏"></button>
+            <h1 class="ellipsis" id="chat-title">Penhin Code</h1>
+            <button class="icon" id="more" aria-label="会话选项" data-icon="more"
+              aria-haspopup="menu" aria-controls="menu" aria-expanded="false"></button>
+            <button id="switch-workspace" aria-haspopup="dialog" aria-controls="dialog" aria-keyshortcuts="Control+o Meta+o" hidden>
+              <span data-icon="folder"></span><span class="ellipsis"></span><span data-icon="down"></span>
+            </button>
+            <button class="icon" id="jump-end" hidden aria-label="回到底部" data-icon="latest"></button>
+          </header>
+          <div id="team" class="column" hidden></div>
+          <section id="flow" aria-label="对话"><div class="column" id="timeline"></div></section>
+          <div class="column" id="dock">
+            <div id="status" role="status" hidden></div>
+            <div id="composer" hidden>
+              <div id="pending" aria-live="polite"></div>
+              <div id="steering" aria-live="polite" hidden></div>
+              <div class="draft">
+                <div class="flex" id="files"></div>
+                <textarea
+                  id="input"
+                  rows="1"
+                  aria-label="输入消息"
+                  placeholder="输入消息，或用 / 查找操作…"
+                  spellcheck="false"
+                ></textarea>
+                <div class="tools flex">
+                  <button id="attach" class="icon" data-icon="attach" aria-label="引用文件或添加图片"
+                    aria-haspopup="menu" aria-expanded="false" aria-controls="menu"></button>
+                  <button class="setting flex" id="mode" aria-haspopup="menu" aria-controls="menu" aria-expanded="false" title="单会话">
+                    <span data-icon="mode"></span>
+                    <span>Solo</span>
+                    <span data-icon="down"></span>
+                  </button>
+                  <button class="setting flex" id="permission" hidden>
+                    <span data-icon="shield"></span>
+                    <span></span>
+                  </button>
+                  <span class="spacer"></span>
+                  <button id="model" aria-haspopup="menu" aria-controls="menu" aria-expanded="false"></button>
+                  <span class="submission flex">
+                    <span id="steer-actions" class="flex" hidden>
+                      <button id="steer"></button>
+                      <button id="steer-options" aria-haspopup="menu" aria-controls="menu" aria-expanded="false" data-icon="down"></button>
+                    </span>
+                    <button id="send" data-icon="up" aria-label="发送消息 (Enter)"></button>
+                  </span>
+                </div>
               </div>
             </div>
           </div>
-        </div>
+        </section>
       </main>
       <section id="prefs" hidden aria-labelledby="prefs-title">
         <div class="prefs-sheet">
@@ -130,6 +133,7 @@
     <div id="notice" role="status" hidden></div>
     <script src="art.js"></script>
     <script src="i18n.js"></script>
+    <script src="frame.js"></script>
     <script src="requests.js"></script>
     <script src="providers.js"></script>
     <script src="settings.js"></script>
@@ -143,6 +147,8 @@
     <script src="updates.js"></script>
     <script src="usage.js"></script>
     <script src="usage-page.js"></script>
+    <script src="actions.js"></script>
+    <script src="team.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

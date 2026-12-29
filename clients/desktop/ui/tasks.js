@@ -16,6 +16,8 @@ function pendingThread(t) {
 }
 function taskState(t) {
   if (t.live) return ['running', tr('运行中', 'Running')]
+  if (t.memberInput) return ['waiting', tr('成员待回应', 'Member needs input')]
+  if (t.memberRunning) return ['running', tr('协作中', 'Workers active')]
   if (t.needsRefresh) return ['error', tr('需刷新会话', 'Refresh chat')]
   if (t.status === 'interrupted') return ['error', tr('结果未知', 'Outcome unknown')]
   const outcome = t.outcome ?? t.turns?.at(-1)?.task?.status
@@ -24,20 +26,20 @@ function taskState(t) {
   if (t.request || t.status === 'waiting') return ['waiting', tr('等待确认', 'Needs input')]
   if (outcome === 'cancelled' && t.status === 'pending') return ['paused', tr('已取消', 'Cancelled')]
   if (t.status === 'pending') return ['paused', tr('已暂停', 'Paused')]
-  if (t.unread) return ['ready', tr('已完成', 'Finished')]
+  if (t.unread) return ['ready', tr('有新回复', 'Unread reply')]
   return null
 }
 function taskBadge(t) {
   const state = taskState(t)
-  return state
-    ? `<span class="task-badge ${state[0]}" title="${state[1]}">${state[1]}</span>`
-    : `<time>${age(t.updated)}</time>`
+  if (!state) return ''
+  const [kind, label] = state
+  return `<span class="task-badge ${kind}">${stateIcon(kind, label)}</span>`
 }
 function renderJobs() {
   const button = $('#jobs')
   const count = [...jobs.values()].filter((j) => j.running).length
   const pending = projects.some((p) =>
-    p.threads.some((t) => t.request || t.error || ['waiting', 'interrupted'].includes(t.status)),
+    p.threads.some((t) => t.request || t.error || t.memberInput || ['waiting', 'interrupted'].includes(t.status)),
   )
   button.title = button.ariaLabel = tr('后台任务', 'Background tasks') + ' (Ctrl+J)'
   button.classList.toggle('attention', pending)
@@ -101,9 +103,10 @@ function taskStatus() {
 function renderSteering() {
   const panel = $('#steering')
   const pending = active?.updates || []
+  const queued = active?.followUps || []
   const job = currentJob()
   const canRecall = job ? job.canSteer && !job.cancelRequested && job.thread === active : active?.pendingFor
-  panel.hidden = !pending.length
+  panel.hidden = !pending.length && !queued.length
   panel.innerHTML = pending.map((update, index) => {
     const label = active.pendingFor
       ? tr('答复后补充', 'After your reply')
@@ -112,10 +115,19 @@ function renderSteering() {
       ? `<button data-recall="${index}">${tr('取回', 'Recall')}</button>` : ''
     const text = escapeText(update.text)
     return `<div class="flex"><span class="label">${label}</span><span class="ellipsis" title="${text}">${text}</span>${recall}</div>`
-  }).join('')
+  }).join('') + queued.map((item, index) =>
+    `<div class="flex"><span class="label">${tr('下一任务', 'Next task')}</span><span class="ellipsis" title="${escapeText(item.text)}">${escapeText(item.text)}</span><button data-dequeue="${index}">${tr('取回', 'Recall')}</button></div>`
+  ).join('')
   panel.onclick = (event) => {
+    if (currentJob() !== job) return
+    const next = event.target.closest('[data-dequeue]')
+    if (next) {
+      restoreUpdates(active, queued.splice(Number(next.dataset.dequeue), 1), true)
+      input.focus()
+      return
+    }
     const button = event.target.closest('[data-recall]')
-    if (!button || currentJob() !== job) return
+    if (!button) return
     const index = Number(button.dataset.recall)
     if (job) {
       button.disabled = true
@@ -139,27 +151,38 @@ function restoreUpdates(t, updates, recalled = false) {
   }
 }
 
-function steer(urgent = false, job = currentJob()) {
+function showQueue() {
+  const first = $('#steering button')
+  if (first) first.focus()
+  else notify(tr('没有待发送的任务或补充。', 'No queued tasks or updates.'))
+}
+
+function steer(urgent = false, job = currentJob(), followUp = false) {
   if (!job?.canSteer || job.cancelRequested || currentJob() !== job || job.thread !== active) {
     notify(tr('当前无法补充，草稿会保留。', 'Cannot send an update now. Your draft will be kept.'))
     return
   }
   const t = job.thread
   const text = input.value.trim()
-  if (t.images?.length || t.files?.length || commands().some(([key]) => key === text)) {
+  if (text.startsWith('/') || terminalInput(text) || t.images?.length || t.files?.length || (followUp && !supports('queue'))) {
     notify(tr('运行中只能补充文字，草稿和附件会保留。', 'Only text updates are supported during a task. Your draft and attachments will be kept.'))
     return
   }
   input.focus()
   if (!text) return
   closeMenu()
-  const update = { id: crypto.randomUUID().replaceAll('-', ''), text, urgent }
-  t.updates ??= []
-  t.updates.push(update)
+  if (followUp) {
+    t.followUps ??= []
+    t.followUps.push({ text })
+  } else {
+    const update = { id: crypto.randomUUID().replaceAll('-', ''), text, urgent }
+    t.updates ??= []
+    t.updates.push(update)
+    sendControl(job, update)
+  }
   input.value = t.draft = ''
   sizeInput()
   renderSteering()
-  sendControl(job, update)
 }
 
 function sendControl(job, item, recall = false) {
@@ -185,14 +208,16 @@ function sendControl(job, item, recall = false) {
 
 async function exchange(path, request, observe, t) {
   if (jobs.has(path)) throw new Error(tr('此工作区仍有任务在运行。', 'This workspace is busy.'))
-  closeMenu()
+  if (path === project?.path) closeMenu()
   const id = ++sequence
+  const auxiliary = request.op === 'live' && (['editor', 'plugin'].includes(request.command.op) ||
+    (request.command.op === 'local' && !!request.command.token))
   const job = {
     id,
     path,
     thread: t,
-    running: !!observe,
-    message: observe ? tr('正在连接模型…', 'Connecting…') : tr('正在读取工作区…', 'Loading workspace…'),
+    running: !!observe || auxiliary,
+    message: auxiliary ? tr('正在处理，可停止…', 'Working… Stop to cancel.') : observe ? tr('正在连接模型…', 'Connecting…') : tr('正在读取工作区…', 'Loading workspace…'),
   }
   jobs.set(path, job)
   controls()
@@ -211,7 +236,8 @@ async function exchange(path, request, observe, t) {
       announced = event.session
       job.canSteer = job.running && event.can_steer === true
       if (event.permission && job === currentJob()) renderPermission(event.permission)
-      if (!job.cancelRequested) job.message = tr('正在处理…', 'Working…')
+      // Chat progress is visible in the turn. Other jobs have no speaker row.
+      if (!job.cancelRequested) job.message = t?.live ? '' : tr('正在处理…', 'Working…')
       if (job === currentJob()) {
         controls()
         taskStatus()
@@ -221,14 +247,31 @@ async function exchange(path, request, observe, t) {
     if (job.cancelRequested && !job.stopping) cancel(job)
   }
   try {
-    const result = await invoke('exchange', { id, path, request, events })
-    if (observe || request.op === 'read' || request.op === 'rename') {
-      const expected = request.session || announced
+    const owner = projects.find((p) => p.path === path)
+    if (!request.session && ['run', 'plan'].includes(request.op) && owner?.capabilities?.has('generate_title')) {
+      const draft = t || (project === owner && active)
+      if (draft?.title_source === 'manual') request = { ...request, initial_name: draft.title }
+    }
+    const wire = workspaceRequest(owner, request, t)
+    job.retractable = wire.op === 'live' && request.op === 'run' && !request.images &&
+      !request.expected_revision && !request.text.startsWith('/') && t?.mode !== 'coordinator'
+    if (job.retractable) job.query = request.text
+    const result = await invoke('exchange', { id, path, request: wire, events })
+    if (observe || ['read', 'rename', 'plan', 'rewind', 'compact', 'resolve', 'fork'].includes(request.op)) {
+      const fork = request.op === 'fork'
+      const expected = fork ? null : request.session || announced
       if (invalidSession || !result?.session || (expected && result.session !== expected) ||
+          (fork && (result.session === request.session || result.forked_from !== request.session)) ||
           !Array.isArray(result.turns) || typeof result.status !== 'string')
         throw new Error(tr('会话不匹配或响应不完整，请刷新确认。', 'Unexpected chat response. Refresh to check its state.'))
     }
+    if (wire.op === 'live') {
+      syncTeam(owner, result)
+      if (job.retractable && result.cancelled && !result.retracted && result.status === 'pending')
+        job.stoppedAt = result.revision
+    }
     if (result.permission && (currentJob() === job || !project)) renderPermission(result.permission)
+    if (job.cancelRequested && result?.queue) return { ...result, queue: undefined }
     return result
   } finally {
     jobs.delete(path)
@@ -236,6 +279,7 @@ async function exchange(path, request, observe, t) {
     controls()
     renderJobs()
     if (closing) finishClose()
+    job.onSettled?.()
   }
 }
 
@@ -247,20 +291,52 @@ function scrollEnd() {
   $('#jump-end').hidden = true
 }
 function feedBottom() {
-  $('#jump-end').hidden = nearBottom()
+  // A short screen can hide the last line even inside the live follow threshold.
+  $('#jump-end').hidden = flow.scrollHeight - flow.scrollTop - flow.clientHeight <= 8
 }
 function visibleTurns(t) {
   if (!t?.live) return t?.turns || []
   return [...t.turns.slice(0, t.liveIndex), t.live]
 }
 
-async function run(command, preserveDraft = false) {
-  if (!active || currentJob()) return
-  if (!project.model) return settings('models')
-  const p = project,
-    t = active
+// The host reads the saved first request itself. A disposable transport keeps
+// naming independent of foreground work, side questions and the close dialog.
+async function nameThread(p, t, { provider, model, thinking }) {
+  const request = { op: 'generate_title', session: t.id, provider, model, ...(thinking ? { thinking } : {}) }
+  t.naming = request
+  const events = new Channel()
+  const usage = trackUsage(p)
+  events.onmessage = (event) => {
+    if (event.type === 'subscription') usage(event.usage)
+  }
+  let result
+  try {
+    result = await invoke('exchange', { id: ++sequence, path: p.path, request, events })
+  } catch {
+    // A missing provider, bad answer or busy background slot leaves the saved fallback intact.
+  } finally {
+    usage()
+  }
+  if (t.naming !== request) return
+  t.naming = null
+  if (t.id !== request.session || !p.threads.includes(t) || t.title_source !== 'fallback') return
+  if (result?.session === t.id && Number.isSafeInteger(result.revision) && typeof result.title === 'string' && result.title.trim()) {
+    t.title = result.title
+    t.title_source = 'generated'
+  }
+  // Do not replace the timeline or the focused navigation button.
+  if (t === active) renderChatTitle()
+  const label = nav.querySelector(`[data-thread="${projects.indexOf(p)}-${p.threads.indexOf(t)}"] .thread-title`)
+  if (label) label.textContent = threadTitle(t)
+}
+
+async function run(command, preserveDraft = false, p = project, t = active) {
+  if (!t || jobs.has(p.path)) return
+  if (!p.model) return settings('models')
   const sending = command.op === 'run'
+  const queued = command.expected_revision !== undefined
   const request = { ...command, session: t.id, provider: p.provider, model: p.model }
+  if (p.capabilities?.has('queue')) request.queue = true
   if (t.pendingFor) {
     // A host process exits when it asks for input. Carry unsent messages only
     // on a deliberate reply to this exact request, never on a read or retry.
@@ -270,7 +346,8 @@ async function run(command, preserveDraft = false) {
   }
   const recordUsage = trackUsage(p)
   if (p.thinking) request.thinking = p.thinking
-  const saved = preserveDraft ? t.retry : { draft: input.value, files: t.files, images: t.images, command }
+  const saved = queued ? { draft: command.text } : preserveDraft ? t.retry
+    : { draft: input.value, files: t.files, images: t.images, command }
   const previous = t.turns.length
   const last = sending ? null : t.turns.at(-1)
   t.error = t.retry = null
@@ -288,16 +365,22 @@ async function run(command, preserveDraft = false) {
     sizeInput()
     renderFiles()
   }
-  if (!t.title && sending) t.title = (saved.draft || command.text || tr('图片', 'Image')).trim().slice(0, 56)
-  $('#pending').replaceChildren()
-  $('#empty')?.remove()
-  if (last) timeline.lastElementChild.outerHTML = turnHTML(live, t.liveIndex)
-  else timeline.insertAdjacentHTML('beforeend', turnHTML(live, t.liveIndex))
-  scrollEnd()
-  let frame = 0
+  const firstRequest = sending && !previous && !queued && !t.compacted && command.text?.trim() &&
+    p.capabilities?.has('generate_title')
+  if (t === active) {
+    if ($('#pending').contains(document.activeElement)) input.focus({ preventScroll: true })
+    $('#pending').replaceChildren()
+    $('#empty')?.remove()
+    if (last) replaceTurn(timeline.lastElementChild, live, t.liveIndex)
+    else timeline.insertAdjacentHTML('beforeend', turnHTML(live, t.liveIndex))
+    renderChatTitle()
+    scrollEnd()
+  }
+  let frame = 0, announced = false
   function observe(event) {
     if (event.type === 'subscription') return recordUsage(event.usage)
     if (event.type === 'session') {
+      announced = true
       t.id = event.session
       return
     }
@@ -336,10 +419,19 @@ async function run(command, preserveDraft = false) {
   }
   let cancelled = false
   let pending = []
+  let queue
   try {
     const result = await exchange(p.path, request, observe, t)
     updateThread(t, result)
     cancelled = result.cancelled
+    if (firstRequest && !closing && !cancelled && !result.retracted && t.turns.length === 1 &&
+        t.title_source === 'fallback' && t.turns[0].question?.trim())
+      void nameThread(p, t, request)
+    if (result.retracted && sending && saved?.draft) {
+      restoreUpdates(t, [{ text: saved.draft }], true)
+      t.steeringNotice = tr('已撤回，原消息已放回草稿。', 'Withdrawn. The message is back in your draft.')
+    }
+    queue = result.queue
     if (!cancelled && t.request && Array.isArray(result.pending_steering)) pending = result.pending_steering
     t.updated = Date.now() / 1000
     p.threads.splice(p.threads.indexOf(t), 1)
@@ -357,7 +449,7 @@ async function run(command, preserveDraft = false) {
       }
     }
     t.error = String(error)
-    if (sending && !pendingThread(t) && t.turns.length === previous) t.retry = saved
+    if (sending && !queued && !pendingThread(t) && t.turns.length === previous) t.retry = saved
   } finally {
     cancelAnimationFrame(frame)
     recordUsage()
@@ -371,9 +463,18 @@ async function run(command, preserveDraft = false) {
     if (t.updates.length) t.pendingFor = t.request.id
     restoreUpdates(t, remaining.filter((u) => !pending.includes(u.id)))
   }
+  // The running host must confirm the checkpoint. Unsent future tasks must
+  // never be forwarded as steering, a permission decision or a reply.
+  const advance = t.followUps?.length && !closing && !cancelled && !t.error && !t.request &&
+    t.status === 'complete' && p.model && p.capabilities?.has('queue') &&
+    queue?.action === 'follow_up' && Number.isSafeInteger(queue.revision) && queue.revision >= 0
+  if (!advance && t.followUps?.length) restoreUpdates(t, t.followUps.splice(0), true)
+  if (queued && (t.error || cancelled) &&
+      (!announced || t.needsRefresh || !t.turns.slice(previous).some((turn) => turn.question === command.text)))
+    restoreUpdates(t, [{ text: command.text }])
   // Keep the local draft during a failed refresh. Only a confirmed idle chat can offer a retry.
   if (
-    sending &&
+    sending && !queued &&
     (t.error || cancelled) &&
     (t.needsRefresh || !pendingThread(t)) &&
     t.turns.length === previous &&
@@ -395,13 +496,9 @@ async function run(command, preserveDraft = false) {
     const bottom = nearBottom()
     const old = flow.scrollTop
     const lastElement = timeline.querySelector('.turn:last-child')
-    const expanded = [...(lastElement?.querySelectorAll('.steps') || [])].map((el) => el.open)
     if (t.turns.length === t.liveIndex + 1 && lastElement) {
-      lastElement.outerHTML = turnHTML(t.turns.at(-1), t.liveIndex)
-      timeline.querySelectorAll('.turn:last-child .steps').forEach((el, i) => {
-        if (expanded[i] !== undefined) el.open = expanded[i]
-      })
-      $('h1').textContent = threadTitle(t)
+      replaceTurn(lastElement, t.turns.at(-1), t.liveIndex)
+      renderChatTitle()
       $('#pending').replaceChildren()
       showRequest(t)
       renderNav()
@@ -417,6 +514,10 @@ async function run(command, preserveDraft = false) {
     }
   } else renderNav()
   refreshGit(p)
+  if (advance) {
+    const { text } = t.followUps.shift()
+    return run({ op: 'run', text, expected_revision: queue.revision }, true, p, t)
+  }
   if (!cancelled && !document.hasFocus() && localStorage.getItem('notifications') === 'on') {
     const label = taskState(t)?.[1] || tr('任务已完成', 'Task finished')
     invoke('notify_task', { message: p.name + ' · ' + label }).catch(() => {})
@@ -441,7 +542,7 @@ const cancel = guard(async (job = currentJob()) => {
 
 let closing = false
 async function finishClose() {
-  if (jobs.size || prefsOperation) return
+  if (!closing || jobs.size || queries.size || prefsOperation) return
   try {
     await invoke('close_idle')
   } catch {
@@ -455,9 +556,13 @@ function closeWhileBusy() {
     dialog.close()
     return
   }
+  const waitForHost = queries.size || prefsOperation || [...jobs.values()].some((job) => !job.running)
+  const waitNote = waitForHost
+    ? tr('需要等待旁问、压缩或其他工作区操作结束后才能退出。', 'Side questions, compaction and other workspace operations must finish before exit.')
+    : ''
   modal(
     tr('任务仍在运行', 'Tasks are running'),
-    `<p>${tr('最小化后任务会继续运行。停止任务会保留已写入的文件。', 'Minimizing keeps tasks running. Stopping preserves files already written.')}</p>
+    `<p>${tr('最小化后任务会继续运行。停止任务会保留已写入的文件。', 'Minimizing keeps tasks running. Stopping preserves files already written.')}${waitNote}</p>
     <div class="flex confirm-actions"><button class="pref-button" id="stop-exit">${tr('停止并退出', 'Stop and exit')}</button>
     <button class="primary" id="keep-going">${tr('最小化', 'Minimize')}</button></div>`,
   )
@@ -467,8 +572,38 @@ function closeWhileBusy() {
   }
   $('#stop-exit').onclick = () => {
     closing = true
-    dialog.innerHTML = `<p>${tr('正在等待任务停止…', 'Waiting for tasks to stop…')}</p>`
+    const stay = () => {
+      closing = false
+      dialog.close()
+    }
+    dialog.innerHTML = `<p role="status">${tr('正在等待任务停止…', 'Waiting for tasks to stop…')} ${waitNote}</p>
+      <button class="pref-button" id="stay-open">${tr('取消退出', 'Cancel exit')}</button>`
+    dialog.oncancel = stay
+    dialog.addEventListener('close', () => { dialog.oncancel = null }, { once: true })
+    $('#stay-open').onclick = stay
+    $('#stay-open').focus()
     for (const job of jobs.values()) if (job.running) cancel(job)
     finishClose()
   }
+}
+
+// Side questions use their own model connection and pipe. They can read the
+// latest checkpoint while a task runs, but cannot approve or steer that task.
+const queries = new Set()
+async function actionRequest(p, request) {
+  let result
+  if (['aside', 'status', 'hints', 'spelling'].includes(request.op)) {
+    const id = ++sequence
+    const events = new Channel()
+    queries.add(id)
+    try {
+      result = await invoke('exchange', { id, path: p.path, request, events })
+    } finally {
+      queries.delete(id)
+      if (closing) finishClose()
+    }
+  } else result = await exchange(p.path, request)
+  if (request.session && (result?.session !== request.session || !Number.isSafeInteger(result.revision)))
+    throw new Error(tr('会话已变化，请刷新。', 'Chat changed. Please refresh.'))
+  return result
 }
