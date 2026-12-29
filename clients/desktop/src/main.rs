@@ -5,7 +5,7 @@ mod update_cache;
 #[cfg(any(windows, target_os = "linux"))]
 mod updates;
 
-use penhin_desktop::{workspace, Host, Preferences, Request, Review};
+use penhin_desktop::{workspace, Host, Preferences, Request, Review, SteeringControl};
 use serde_json::{json, Value};
 use std::{
     env,
@@ -261,6 +261,19 @@ async fn exchange(
 }
 
 #[tauri::command]
+async fn steer(
+    state: State<'_, Arc<Host>>,
+    id: u32,
+    session: String,
+    update: SteeringControl,
+) -> Result<(), String> {
+    let host = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || host.steer(id, &session, &update))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn cancel(state: State<'_, Arc<Host>>, id: u32) -> Result<bool, String> {
     let host = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || host.cancel(Some(id)))
@@ -305,6 +318,7 @@ fn main() {
             select_workspace,
             select_files,
             exchange,
+            steer,
             cancel
         ])
         .on_window_event(|window, event| {

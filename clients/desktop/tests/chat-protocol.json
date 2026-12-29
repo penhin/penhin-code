@@ -2,7 +2,7 @@
   "complete": {
     "request": {"op": "run", "text": "hello"},
     "frames": [
-      {"type": "session", "session": "solo", "permission": "default"},
+      {"type": "session", "session": "solo", "permission": "default", "can_steer": true},
       {"type": "delta", "text": "完成"},
       {"type": "result", "session": "solo", "status": "complete", "turns": [{"question": "hello", "text": ["完成"]}], "request": null, "cancelled": false}
     ]
@@ -11,17 +11,46 @@
     "request": {"op": "run", "text": "pause"},
     "control": {"op": "cancel"},
     "frames": [
-      {"type": "session", "session": "solo", "permission": "default"},
+      {"type": "session", "session": "solo", "permission": "default", "can_steer": true},
       {"type": "delta", "text": "started"},
       {"type": "result", "session": "solo", "status": "pending", "turns": [{"question": "pause", "text": []}], "request": null, "cancelled": true}
     ]
   },
+  "steering": {
+    "request": {"op": "run", "text": "Inspect"},
+    "control": {"op": "steer", "id": "1459abd2cb214c42a9d138a747d35daa", "text": "保留旧列名\n只改导出", "urgent": false},
+    "frames": [
+      {"type": "session", "session": "solo", "permission": "default", "can_steer": true},
+      {"type": "delta", "text": "reading"},
+      {"type": "steering", "ids": ["1459abd2cb214c42a9d138a747d35daa"]},
+      {"type": "delta", "text": "done"},
+      {"type": "result", "session": "solo", "status": "complete", "turns": [
+        {"question": "Inspect", "text": ["reading", "done"], "blocks": [
+          {"type": "text", "text": "reading"},
+          {"type": "steering", "id": "1459abd2cb214c42a9d138a747d35daa", "text": "保留旧列名\n只改导出"},
+          {"type": "text", "text": "done"}
+        ]}
+      ], "request": null, "cancelled": false}
+    ]
+  },
   "invalidRequests": [
     {"op": "reply", "request": "approval", "decision": "approve", "text": "answer"},
+    {"op": "reply", "request": "approval", "decision": "approve", "steering": [{"id": "missing-text"}]},
+    {"op": "run", "text": "hello", "steering": []},
     {"op": "continue", "text": "new task"},
     {"op": "run", "text": "hello", "decision": "approve"}
   ],
   "invalidStreams": [
+    {"name": "update without capability", "frames": [
+      {"type": "session", "session": "solo"},
+      {"type": "steering", "ids": ["1459abd2cb214c42a9d138a747d35daa"]},
+      {"type": "result", "session": "solo", "status": "complete", "turns": []}
+    ]},
+    {"name": "invalid recall id", "frames": [
+      {"type": "session", "session": "solo", "can_steer": true},
+      {"type": "recalled", "id": "wrong"},
+      {"type": "result", "session": "solo", "status": "complete", "turns": []}
+    ]},
     {"name": "malformed result", "frames": [
       {"type": "session", "session": "solo"},
       {"type": "result", "session": "solo", "status": "complete"}

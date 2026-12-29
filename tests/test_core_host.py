@@ -118,6 +118,46 @@ def test_same_approval_can_be_inspected_across_entry_points_without_executing(tm
     assert note.read_text() == "after"
 
 
+def test_steering_followups_stay_on_the_original_task_timeline(tmp_path, make_runner):
+    from clients.desktop.tests.test_host import invoke as desktop
+    from penhin_code.agent.session import Steering
+    from tests.helpers import call, text
+
+    updates = Steering()
+
+    def on_event(kind, **data):
+        if kind == "tool_finished" and data["call"].tool_use_id == "write-1":
+            updates.submit("Leave the database alone")
+            updates.submit("Only review the CLI")
+
+    runner, _ = make_runner(
+        call("write", {"path": "note.txt", "content": "initial"}, "write-1"),
+        call("bash", {"command": "echo checked"}, "check-1"),
+        text("Done"), text("Separate"), mode="full-access", on_event=on_event,
+    )
+    with runner.steering(updates):
+        assert runner.run("Review the project").status == "complete"
+    assert "Leave the database alone" not in runner.report.path.read_text(encoding="utf-8")
+    assert "steering" not in runner.report.summary()
+    # A separate task can have exactly the same text as the last update.
+    assert runner.run("Only review the CLI").text == "Separate"
+
+    saved = desktop(tmp_path, "read", session=runner.core.id)[-1]
+    first, second = saved["turns"]
+    assert first["question"] == "Review the project"
+    assert [block["type"] for block in first["blocks"]] == ["step", "steering", "steering", "step", "text"]
+    write, one, two, check, _ = first["blocks"]
+    assert write["text"] == "note.txt"
+    assert [one["text"], two["text"]] == ["Leave the database alone", "Only review the CLI"]
+    assert one["id"] != two["id"]
+    assert check["command"] == {"number": 1, "exit_code": 0, "comparison": "same"}
+    assert first["task"]["status"] == "complete"
+    assert first["task"]["changes"][0]["path"] == "note.txt"
+    assert first["task"]["changes"][0]["operation"] == "created"
+    assert second["question"] == "Only review the CLI"
+    assert second["task"]["status"] == "complete" and second["task"]["changes"] == []
+
+
 def test_one_saved_report_keeps_command_order_across_entry_points(tmp_path, make_runner):
     from clients.desktop.tests.test_host import invoke as desktop
     from penhin_code.cli.outputs import report_text

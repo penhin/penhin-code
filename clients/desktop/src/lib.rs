@@ -1,4 +1,4 @@
-//! Independent workspaces may run concurrently. Each owns its child and cancellation pipe.
+//! Independent workspaces may run concurrently. Each owns its child and control pipe.
 pub mod workspace;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -7,7 +7,7 @@ use std::env;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -28,6 +28,21 @@ pub enum Operation {
 pub enum Decision {
     Approve,
     Deny,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SteeringInput {
+    id: String,
+    text: String,
+    urgent: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
+pub enum SteeringControl {
+    Steer(SteeringInput),
+    Recall { id: String },
 }
 
 // A preview request cannot supply a revision, a diff command or a file digest.
@@ -110,6 +125,8 @@ pub struct Request {
     thinking: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     images: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    steering: Option<Vec<SteeringInput>>,
 }
 
 fn executable(name: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -180,7 +197,8 @@ exec(compile(source, "host.py", "exec"))"#;
 #[derive(Default)]
 struct Job {
     workspace: Option<PathBuf>,
-    input: Option<ChildStdin>,
+    input: Option<Arc<Mutex<ChildStdin>>>,
+    session: Option<String>,
 }
 
 #[derive(Default)]
@@ -232,7 +250,7 @@ impl Host {
             id,
             Job {
                 workspace: path.map(PathBuf::from),
-                input: None,
+                ..Job::default()
             },
         );
         Ok(Reservation(self, id))
@@ -243,29 +261,64 @@ impl Host {
     }
 
     pub fn cancel(&self, id: Option<u32>) -> bool {
+        let pipes: Vec<_> = self
+            .active
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(number, _)| id.is_none() || id == Some(**number))
+            .filter_map(|(_, job)| job.input.clone())
+            .collect();
         let mut sent = false;
-        for (number, job) in self.active.lock().unwrap().iter_mut() {
-            if id.is_none() || id == Some(*number) {
-                if let Some(pipe) = &mut job.input {
-                    sent |= pipe.write_all(b"{\"op\":\"cancel\"}\n").is_ok();
-                }
-            }
+        for pipe in pipes {
+            sent |= pipe
+                .lock()
+                .unwrap()
+                .write_all(b"{\"op\":\"cancel\"}\n")
+                .is_ok();
         }
         sent
+    }
+
+    pub fn steer(&self, id: u32, session: &str, update: &SteeringControl) -> Result<(), String> {
+        let valid = match update {
+            SteeringControl::Steer(item) => {
+                valid_input_id(&item.id) && !item.text.trim().is_empty()
+            }
+            SteeringControl::Recall { id } => valid_input_id(id),
+        };
+        if !valid {
+            return Err("无效的任务补充。".into());
+        }
+        // Do not hold the job registry across a potentially blocking pipe write.
+        let pipe = self
+            .active
+            .lock()
+            .unwrap()
+            .get(&id)
+            .filter(|job| job.workspace.is_some() && job.session.as_deref() == Some(session))
+            .and_then(|job| job.input.clone())
+            .ok_or("此任务已结束或无法接收补充。")?;
+        let message = serde_json::to_string(update).map_err(|e| e.to_string())?;
+        let mut input = pipe.lock().unwrap();
+        writeln!(input, "{message}").map_err(|_| "无法发送任务补充。".into())
     }
 
     pub fn auth_code(&self, id: u32, text: String) -> Result<(), String> {
         if text.trim().is_empty() || text.len() > 8192 {
             return Err("请输入有效的授权码或回调地址。".into());
         }
-        let mut jobs = self.active.lock().unwrap();
-        let pipe = jobs
-            .get_mut(&id)
+        let pipe = self
+            .active
+            .lock()
+            .unwrap()
+            .get(&id)
             .filter(|job| job.workspace.is_none())
-            .and_then(|job| job.input.as_mut())
+            .and_then(|job| job.input.clone())
             .ok_or("登录已结束。")?;
+        let mut input = pipe.lock().unwrap();
         writeln!(
-            pipe,
+            input,
             "{}",
             serde_json::json!({"op":"auth_code", "text":text})
         )
@@ -350,9 +403,15 @@ impl Host {
             let _ = child.wait();
             return Err("无法向宿主发送请求。".into());
         }
-        self.active.lock().unwrap().get_mut(&id).unwrap().input = Some(pipe);
+        self.active.lock().unwrap().get_mut(&id).unwrap().input = Some(Arc::new(Mutex::new(pipe)));
         let mut output = BufReader::new(child.stdout.take().unwrap());
-        let response = read_response(&mut output, &mut emit);
+        let response = read_response(&mut output, &mut |frame| {
+            if frame["type"] == "session" && frame["can_steer"] == true {
+                self.active.lock().unwrap().get_mut(&id).unwrap().session =
+                    frame["session"].as_str().map(str::to_owned);
+            }
+            emit(frame)
+        });
         // EOF asks the host to cancel if the webview closed or the stream broke.
         self.active
             .lock()
@@ -380,11 +439,19 @@ impl Host {
     }
 }
 
+fn valid_input_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn read_response(
     reader: impl BufRead,
     emit: &mut impl FnMut(Value) -> Result<(), String>,
 ) -> Result<Value, String> {
     let mut session = None;
+    let mut can_steer = false;
     for line in reader.lines() {
         let event: Value = serde_json::from_str(&line.map_err(|e| e.to_string())?)
             .map_err(|_| "无法解析宿主响应，请检查宿主版本。")?;
@@ -409,7 +476,20 @@ fn read_response(
                     return Err("宿主返回了重复或无效的会话编号。".into());
                 }
                 session = id.map(str::to_owned);
+                can_steer = event["can_steer"] == true;
                 emit(event)?;
+            }
+            Some("recalled") if can_steer && event["id"].as_str().is_some_and(valid_input_id) => {
+                emit(event)?
+            }
+            Some("steering")
+                if can_steer
+                    && event["ids"].as_array().is_some_and(|ids| {
+                        !ids.is_empty()
+                            && ids.iter().all(|id| id.as_str().is_some_and(valid_input_id))
+                    }) =>
+            {
+                emit(event)?
             }
             Some("delta" | "step" | "auth_url" | "subscription") => emit(event)?,
             _ => return Err("未知的宿主事件。".into()),
@@ -619,6 +699,48 @@ print(json.dumps({"type":"result", "name":name}))
             .unwrap();
         assert_eq!(result["name"], "first");
         assert!(!host.busy());
+    }
+
+    #[test]
+    fn steering_requires_a_ready_chat_and_its_exact_job_and_session() {
+        let cases: Value =
+            serde_json::from_str(include_str!("../tests/chat-protocol.json")).unwrap();
+        let case = &cases["steering"];
+        let mut control = case["control"].clone();
+        let update: SteeringControl = serde_json::from_value(control.clone()).unwrap();
+        control["decision"] = json!("approve");
+        assert!(serde_json::from_value::<SteeringControl>(control).is_err());
+        let recall: SteeringControl = serde_json::from_value(json!({
+            "op":"recall", "id":case["control"]["id"]
+        }))
+        .unwrap();
+        let host = Host::default();
+        let workspace = env::current_dir().unwrap();
+        let script = r#"
+import json, sys
+case = json.loads(sys.stdin.readline())
+for frame in case["frames"]:
+    print(json.dumps(frame))
+    if frame.get("text") == "reading":
+        assert json.loads(sys.stdin.readline()) == case["control"]
+        assert json.loads(sys.stdin.readline()) == {"op":"recall","id":case["control"]["id"]}
+"#;
+        let mut progress = Vec::new();
+        let result = host
+            .exchange(2, Some(&workspace), script, case, |frame| {
+                if frame["text"] == "reading" {
+                    assert!(host.steer(1, "solo", &update).is_err());
+                    assert!(host.steer(2, "other", &update).is_err());
+                    host.steer(2, "solo", &update)?;
+                    host.steer(2, "solo", &recall)?;
+                }
+                progress.push(frame);
+                Ok(())
+            })
+            .unwrap();
+        assert!(host.steer(2, "solo", &update).is_err());
+        progress.push(result);
+        assert_eq!(json!(progress), case["frames"]);
     }
 
     #[test]

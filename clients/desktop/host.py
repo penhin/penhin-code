@@ -1,15 +1,15 @@
-"""One desktop command per Python process. stdin stays open for cancellation."""
+"""One desktop command per Python process. stdin stays open for task controls."""
 
 import asyncio
 import base64
 import json
 import os
 import re
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, RLock, Thread
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -79,8 +79,15 @@ except ImportError:
         return rows
 
 
+# Older external hosts cannot acknowledge committed input. Keep stop available.
+Steering = getattr(coding_sessions, "Steering", None)
+output_lock = RLock()
+
+
 def emit(event_type, **fields):
-    print(json.dumps({"type": event_type, **fields}), flush=True)
+    # The task and the control reader can acknowledge different updates concurrently.
+    with output_lock:
+        print(json.dumps({"type": event_type, **fields}), flush=True)
 
 
 def step(call_id, tool, arguments, status):
@@ -99,6 +106,8 @@ def step(call_id, tool, arguments, status):
 def outcome_status(error, value):
     if error == "permission_denied" and (value is None or isinstance(value, dict) and "user_feedback" in value):
         return "denied"
+    if error == "permission_denied" and value == getattr(Steering, "SUPERSEDED", None):
+        return "skipped"
     if error == "timeout":
         return "timed_out"
     if error == "cancelled":
@@ -109,7 +118,7 @@ def outcome_status(error, value):
 def finished_step(identifier, tool, arguments, error, value, command=None):
     status = outcome_status(error, value)
     entry = step(identifier, tool, arguments, status)
-    if tool == "bash" and status != "denied":
+    if tool == "bash" and status not in ("denied", "skipped"):
         outcome = ToolOutcome.from_result(tool, not error, value)
         entry["command"] = match_command(command, outcome.exit_code)
     return entry
@@ -133,6 +142,8 @@ class Progress:
             self.output.write(payload["text"].encode("utf-8"))
         elif kind == "assistant_finished":
             self.close()
+        elif kind == "steering_applied":
+            emit("steering", ids=payload["ids"])
         elif kind in ("tool_started", "tool_finished"):
             call = payload["call"]
             args = call.tool_use_id, call.tool_name, call.tool_input
@@ -519,7 +530,7 @@ def record_result(turn, block, arguments, commands):
     turn["blocks"].append(dict(type="step", **entry))
     label = {"read": "读取", "write": "写入", "edit": "编辑", "bash": "运行命令", "ask_user": "提问"}.get(name, name)
     if status != "done":
-        label += " · 已拒绝" if status == "denied" else " · 失败"
+        label += " · " + {"denied": "已拒绝", "skipped": "已跳过"}.get(status, "失败")
     elif name in FILE_CHANGES:
         outcome = ToolOutcome.from_result(name, not result.error, result.value)
         paths = outcome.edit_paths
@@ -566,6 +577,9 @@ def transcript(conversation, current_report):
     for message in conversation.messages(include_tasks=True):
         role, content = message["role"], message["content"]
         if role == "user" and isinstance(content, str):
+            if turns and message.get("steering_id"):
+                turns[-1]["blocks"].append(dict(type="steering", id=message["steering_id"], text=content))
+                continue
             question, images = attached(conversation.directory, content)
             report = conversation.task_result(message.get("report_id"), current_report)
             turns.append(dict(question=question, images=images, text=[], steps=[], blocks=[], files={},
@@ -645,11 +659,54 @@ def view(session, *, cancelled=False):
     }
 
 
-def watch_cancel(stream, session):
-    # The desktop closes its end of the pipe on exit.
-    line = stream.readline()
-    if not line or json.loads(line).get("op") == "cancel":
-        session.cancel(closing=True)
+def submit_steering(updates, message):
+    if not isinstance(message, dict):
+        raise ValueError("无效的任务补充。")
+    identifier, text, urgent = message.get("id"), message.get("text"), message.get("urgent", False)
+    if (set(message) - {"id", "text", "urgent"} or not isinstance(identifier, str)
+            or not re.fullmatch(r"[a-f0-9]{32}", identifier) or not isinstance(text, str)
+            or not text.strip() or not isinstance(urgent, bool)):
+        raise ValueError("无效的任务补充。")
+    updates.submit(text, urgent=urgent, identifier=identifier)
+
+
+@contextmanager
+def task_controls(stream, session, updates):
+    """The pipe cannot answer a question, grant permission or start a task."""
+    closed = Event()
+
+    def read():
+        try:
+            while line := stream.readline():
+                request = json.loads(line)
+                if not isinstance(request, dict) or updates is None:
+                    break
+                operation = request.pop("op", None)
+                if operation == "steer":
+                    submit_steering(updates, request)
+                elif (operation == "recall" and set(request) == {"id"}
+                      and isinstance(request["id"], str) and re.fullmatch(r"[a-f0-9]{32}", request["id"])):
+                    with output_lock:
+                        if closed.is_set():
+                            return
+                        if updates.remove(request["id"]) is not None:
+                            emit("recalled", id=request["id"])
+                else:
+                    break
+        except (OSError, ValueError):
+            pass
+        # Stop on cancel, EOF or a malformed channel.
+        if not closed.is_set():
+            session.cancel(closing=True)
+
+    with session.steering(updates) if updates else nullcontext():
+        Thread(target=read, daemon=True).start()
+        try:
+            yield
+        finally:
+            # No control acknowledgment may follow the final result.
+            with output_lock:
+                closed.set()
 
 
 def execute(session, command, directory):
@@ -693,6 +750,8 @@ def open_conversation(root, identifier, op):
 
 def dispatch(command, stream):
     op = command["op"]
+    if "steering" in command and (op != "reply" or not isinstance(command["steering"], list)):
+        raise ValueError("仅答复当前请求时可以带回待发送的补充。")
     if op == "usage_history":
         # Only the workspace identifier is needed. Never load its .env to read local totals.
         root = Path.cwd().resolve() if command.get("workspace") else None
@@ -749,6 +808,11 @@ def dispatch(command, stream):
         raise ValueError("继续执行时不能提交新消息。")
     if op == "run" and not command.get("images") and not command.get("text", "").strip():
         raise ValueError("请输入消息或添加图片。")
+    updates = Steering() if hasattr(Steering, "published") else None
+    for message in command.get("steering", ()):
+        if updates is None:
+            raise ValueError("请更新 Penhin Code 以继续处理任务补充。")
+        submit_steering(updates, message)
     with closing(ModelManager()) as manager:
         if op in ("run", "reply", "continue"):
             provider = command.get("provider") or configured_provider()
@@ -792,16 +856,19 @@ def dispatch(command, stream):
                 session.rename(command["text"].strip())
             if op in ("read", "rename"):
                 return view(session)
-            emit("session", session=core.id, permission=permission)
-            Thread(target=watch_cancel, args=(stream, session), daemon=True).start()
-            try:
-                result = execute(session, command, directory)
-            except RuntimeError:
-                # A stop already in the pipe can close Session before run() starts.
-                if not session.cancellation.cancelled or next_action(session).status == "interrupted":
-                    raise
-                return view(session, cancelled=True)
-            return view(session, cancelled=result.status == "cancelled")
+            emit("session", session=core.id, permission=permission, can_steer=updates is not None)
+            with task_controls(stream, session, updates):
+                try:
+                    result = execute(session, command, directory)
+                except RuntimeError:
+                    # A stop already in the pipe can close Session before run() starts.
+                    if not session.cancellation.cancelled or next_action(session).status == "interrupted":
+                        raise
+                    return view(session, cancelled=True)
+                saved = view(session, cancelled=result.status == "cancelled")
+                if saved["request"] and updates and updates.pending:
+                    saved["pending_steering"] = list(updates.snapshot())
+                return saved
 
 
 if __name__ == "__main__":
