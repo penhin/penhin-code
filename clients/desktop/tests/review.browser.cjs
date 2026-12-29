@@ -7,6 +7,7 @@ const { tmpdir } = require('node:os')
 const { join, basename, resolve } = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { chromium } = require('playwright')
+const reviewKeyboard = require('./review-keyboard.browser.cjs')
 
 const python = process.env.PENHIN_PYTHON || 'python3'
 const desktop = resolve(__dirname, '..')
@@ -261,6 +262,7 @@ async function test(page, fixture) {
   const browser = await chromium.launch()
   const page = await browser.newPage({ offline: true, viewport: { width: 1280, height: 800 } })
   try {
+    await reviewKeyboard(browser)
     await test(page, fixture)
   } catch (error) {
     console.error(errors, await page.locator('body').innerText())

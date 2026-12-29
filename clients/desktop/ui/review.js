@@ -34,6 +34,7 @@ function reviewMessage(state, name = '') {
   const messages = {
     loading: tr('正在读取变更…', 'Loading changes…'),
     preview: tr('正在读取差异…', 'Loading diff…'),
+    choose: tr('选择文件以查看差异', 'Select a file to view its diff'),
     clean: tr('工作区没有 Git 变更', 'No Git changes in this workspace'),
     hidden: tr('没有可展示的 Git 变更', 'No visible Git changes'),
     empty: tr('本轮没有净变化', 'No net changes this turn'),
@@ -107,12 +108,12 @@ function openReview(workspace, origin, initialPath) {
   const limit = $('#review-limit')
   const detail = $('#review-detail')
   const context = $('#review-context')
-  let rows = [], selected, source, ticket = 0, timer
+  let rows = [], selected, source, ticket = 0, timer, restorePreview
   const current = (id) => id === ticket && panel.isConnected && dialog.open
   const read = (request) => invoke('review', { path: workspace.path, request }).catch(() => ({ state: 'error' }))
   const filename = (item) => item?.path.replaceAll('\\', '/')
   const fileButton = (item) => list.querySelector(`[data-file="${rows.indexOf(item)}"]`)
-  const focusFile = () => (list.querySelector('[aria-current=true]') || list.querySelector('button'))?.focus()
+  const focusFile = () => (list.querySelector('[tabindex="0"]') || field).focus()
   dialog.addEventListener('close', () => {
     clearTimeout(timer)
     if (panel.isConnected && !dialog.open) dialog.replaceChildren()
@@ -130,15 +131,48 @@ function openReview(workspace, origin, initialPath) {
         html.push(`<h3>${labels[group]}</h3>`)
       }
       const cut = path.lastIndexOf('/')
-      html.push(`<button data-file="${index}" aria-current="${item === selected}" tabindex="${item === selected ? 0 : -1}" title="${escapeText(path)}">
+      const change = labels[item.code] || tr('变更', 'Changed')
+      html.push(`<button data-file="${index}" aria-current="${item === selected}" tabindex="${item === selected ? 0 : -1}"
+        title="${escapeText(path)}" aria-label="${labels[group]} · ${escapeText(path)} · ${change}">
         <span><strong class="ellipsis">${escapeText(path.slice(cut + 1))}</strong>
         ${cut > 0 ? `<small class="ellipsis">${escapeText(path.slice(0, cut))}</small>` : ''}</span>
-        <span class="review-code" data-code-type="${escapeText(item.code)}">${labels[item.code] || tr('变更', 'Changed')}</span>
+        <span class="review-code" data-code-type="${escapeText(item.code)}">${change}</span>
       </button>`)
     }
     list.innerHTML = html.join('') || (rows.length ? `<p role="status">${tr('没有匹配的路径', 'No matching paths')}</p>` : '')
     if (!list.querySelector('[tabindex="0"]') && list.querySelector('button')) list.querySelector('button').tabIndex = 0
     list.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
+  }
+
+  function filterFiles() {
+    renderList()
+    if (list.querySelector('[aria-current=true]')) {
+      restorePreview?.()
+      restorePreview = null
+      return
+    }
+
+    // Filtering never reads a file. Restore a completed preview only for the
+    // same row (including its comparison), and discard pending reads.
+    if (selected && !restorePreview) {
+      const scroll = detail.querySelector('#review-scroll')
+      if (scroll.hasAttribute('aria-busy')) {
+        clearTimeout(timer)
+        ++ticket
+        selected = null
+      } else {
+        // Reattaching the hunk controls preserves the index, but the browser
+        // resets the scroll offsets when the diff leaves the document.
+        const nodes = [...detail.childNodes]
+        const { scrollLeft, scrollTop } = scroll
+        restorePreview = () => {
+          detail.replaceChildren(...nodes)
+          scroll.scrollTo(scrollLeft, scrollTop)
+        }
+      }
+    }
+    detail.innerHTML = list.querySelector('button') ? reviewMessage('choose') :
+      `<div class="review-message"><button class="pref-button" data-clear-filter>${tr('清除筛选', 'Clear filter')}</button></div>`
   }
 
   function renderDiff(result) {
@@ -172,7 +206,7 @@ function openReview(workspace, origin, initialPath) {
     show()
   }
 
-  function choose(item, keyboard = false) {
+  function choose(item, defer = false) {
     clearTimeout(timer)
     const id = ++ticket
     const previous = list.querySelector('[tabindex="0"]')
@@ -180,11 +214,11 @@ function openReview(workspace, origin, initialPath) {
       previous.tabIndex = -1
       previous.setAttribute('aria-current', 'false')
     }
+    restorePreview = null
     selected = item
     const button = fileButton(item)
     button.tabIndex = 0
     button.setAttribute('aria-current', 'true')
-    if (keyboard) button.focus()
     const scopes = {
       staged: tr('HEAD → 暂存区', 'HEAD → Index'),
       unstaged: tr('暂存区 → 工作区', 'Index → Working tree'),
@@ -206,7 +240,7 @@ function openReview(workspace, origin, initialPath) {
     timer = setTimeout(async () => {
       const result = await read(request)
       if (current(id)) renderDiff(result)
-    }, keyboard ? 135 : 0)
+    }, defer ? 135 : 0)
   }
 
   async function load(next, path, group) {
@@ -214,6 +248,7 @@ function openReview(workspace, origin, initialPath) {
     const id = ++ticket
     source = next
     rows = []
+    restorePreview = null
     selected = null
     field.value = ''
     field.disabled = true
@@ -259,10 +294,21 @@ function openReview(workspace, origin, initialPath) {
     if (id === 1 && document.activeElement === $('#review-refresh')) focusFile()
   }
 
-  field.oninput = renderList
+  function selectFile(button, defer = true) {
+    const item = rows[Number(button.dataset.file)]
+    if (item !== selected) choose(item, defer)
+    button.focus()
+  }
+
+  field.oninput = filterFiles
   panel.onclick = (e) => {
     const b = e.target.closest('button')
     if (!b) return
+    if (b.hasAttribute('data-clear-filter')) {
+      field.value = ''
+      field.focus()
+      filterFiles()
+    }
     if (b.hasAttribute('data-file')) choose(rows[Number(b.dataset.file)])
     if (b.dataset.source && b.dataset.source !== source) load(b.dataset.source, filename(selected))
     if (b.id === 'review-refresh' || b.hasAttribute('data-retry')) {
@@ -277,10 +323,19 @@ function openReview(workspace, origin, initialPath) {
       field.focus()
       field.select()
     }
-    if (e.target === field && ['Enter', 'ArrowDown'].includes(e.key)) {
+    if (e.target === field && e.key === 'Escape') {
+      // Search inputs may consume Escape to clear their value. Close the
+      // review without also sending Escape to a running task.
       e.preventDefault()
-      list.querySelector('button')?.focus()
-      if (e.key === 'Enter') list.querySelector('button')?.click()
+      e.stopPropagation()
+      dialog.close()
+      return
+    }
+    if (e.target === field && !e.shiftKey && ['Enter', 'ArrowDown', 'Tab'].includes(e.key)) {
+      const button = e.key === 'Tab' ? list.querySelector('[tabindex="0"]') : list.querySelector('button')
+      if (!button) return
+      e.preventDefault()
+      selectFile(button, e.key !== 'Enter')
     } else if (list.contains(e.target)) {
       const buttons = [...list.querySelectorAll('button')]
       const index = buttons.indexOf(e.target)
@@ -288,9 +343,9 @@ function openReview(workspace, origin, initialPath) {
       if (Object.hasOwn(dest, e.key)) {
         e.preventDefault()
         const button = buttons[dest[e.key]]
-        if (button) choose(rows[Number(button.dataset.file)], true)
+        if (button) selectFile(button)
       }
-    } else if (e.key === 'ArrowLeft' && e.target.id === 'review-scroll' && !e.target.scrollLeft) {
+    } else if (e.key === 'ArrowLeft' && e.target.matches('#review-scroll, [data-clear-filter]') && !e.target.scrollLeft) {
       e.preventDefault()
       focusFile()
     }
