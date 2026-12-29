@@ -13,6 +13,7 @@ const lines = {
   panel: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
   latest: '<path d="M12 3v13m-6-6 6 6 6-6M5 20h14"/>',
+  wrap: '<path d="M3 5h18M3 11h14a4 4 0 0 1 0 8h-5m3-3-3 3 3 3M3 19h4"/>',
   right: '<path d="m9 6 6 6-6 6"/>',
   plus: '<path d="M5 12h14M12 5v14"/>',
   attach: '<path d="m21 11-9.5 9.5a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8L14.5 6"/>',

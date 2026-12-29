@@ -120,6 +120,8 @@ async function check(page) {
   assert.ok(await page.isHidden('.steps li'))
   await shot('command-process')
   await page.keyboard.press('Tab')
+  await page.waitForSelector('.process > .toggle-steps:focus-visible')
+  await page.keyboard.press('Tab')
   await page.waitForSelector('.steps > summary:focus-visible')
   await page.keyboard.press('Space')
   await page.waitForSelector('.exit-code:text-is("退出码 0")')

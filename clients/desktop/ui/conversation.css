@@ -183,29 +183,65 @@
 
 /* User messages, assistant responses and interleaved status. */
 .turn + .turn {
-  margin-top: clamp(24px, 3.6vh, 40px);
+  margin-top: clamp(20px, 3vh, 32px);
 }
 .prompt {
   display: flex;
   flex-direction: row-reverse;
   align-items: flex-start;
   gap: var(--space-2);
-  margin-bottom: var(--space-4);
+  margin-bottom: var(--space-5);
 }
 .prompt .icon {
   margin-top: 7px;
 }
-.user, .steering-message {
+.prompt-bubble, .steering-message {
   min-width: 0;
   max-width: min(84%, 68ch);
   width: fit-content;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   background: var(--bubble);
   color: var(--ink);
   border-radius: var(--radius-lg) var(--radius-lg) var(--space-1) var(--radius-lg);
-  padding: 9px var(--space-4);
   line-height: 1.7;
+}
+.user, .steering-message {
+  white-space: pre-wrap;
+  padding: 9px var(--space-4);
+}
+.prompt-text > span {
+  display: block;
+}
+.prompt-bubble:has(.toggle-prompt[aria-expanded='false']:not([hidden])) .prompt-text {
+  max-height: var(--prompt-preview, 5lh);
+  overflow: clip;
+}
+.toggle-prompt {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  gap: var(--space-1);
+  font: 500 var(--text-control)/1.5 var(--sans);
+  color: var(--accent-ink);
+  background: var(--bubble);
+  border-radius: 0 0 var(--space-1) var(--radius-lg);
+  outline-offset: -4px;
+}
+.user:has(+ .toggle-prompt:not([hidden])) {
+  padding-bottom: 0;
+}
+.toggle-prompt[aria-expanded='true'] {
+  position: sticky;
+  bottom: 0;
+}
+.toggle-prompt[aria-expanded='true'] span:first-child,
+.toggle-prompt[aria-expanded='false'] span:last-of-type {
+  display: none;
+}
+.toggle-prompt[aria-expanded='true'] .i {
+  transform: rotate(180deg);
 }
 .steering-message {
   margin-block: var(--space-4);
@@ -237,10 +273,16 @@
   cursor: zoom-in;
 }
 .speaker {
-  gap: var(--space-3);
-  font: 650 15px/2 var(--brand-font);
+  gap: var(--space-1);
+  margin-top: 6px;
+  min-height: 30px;
   flex-wrap: wrap;
-  row-gap: 3px;
+}
+.activity:empty + .speaker {
+  margin-top: 0;
+}
+.speaker .toggle-steps {
+  margin-left: auto;
 }
 .speaker .icon, .prompt .icon {
   width: 30px;
@@ -254,8 +296,9 @@
 /* Keep the controls in the tab order. Touch devices have no reliable hover. */
 @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
   .prompt:not(:hover, :focus-within) [data-copy-prompt],
-  .speaker:not(:hover, :focus-within, :has(+ .body:hover)) button,
-  .code-block:not(:hover, :focus-within) [data-code] {
+  .turn:not(:last-child, :hover, :focus-within) [data-copy],
+  .body:not(:hover, :focus-within) :is(.toggle-steps, .speaker .turn-review),
+  .code-block:not(:hover, :focus-within) button:not([aria-pressed='true']) {
     opacity: 0;
   }
 }
@@ -300,16 +343,23 @@
 .speaker button:enabled:hover {
   color: var(--accent-ink);
 }
-.turn:has(.process:not([open])) .toggle-steps,
 .turn:has(.steps:not([open])) .toggle-steps span:last-child,
 .turn:not(:has(.steps:not([open]))) .toggle-steps span:first-child {
   display: none;
 }
 .body {
-  margin: var(--space-2) 0 0 var(--chat-inset);
+  position: relative;
+  margin-left: var(--chat-inset);
   color: var(--body);
-  line-height: 1.8;
+  line-height: 1.72;
   overflow-wrap: anywhere;
+}
+.body > .mark {
+  position: absolute;
+  right: calc(100% + var(--chat-inset) - 24px);
+  top: 3px;
+  width: 24px;
+  height: 24px;
 }
 .activity > * + *, .process-body > * + * {
   margin-top: var(--space-4);
@@ -342,6 +392,17 @@ details[open] > summary .arrow {
   transform: rotate(0);
 }
 
+.process {
+  position: relative;
+}
+.process > .toggle-steps {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+.process[open] > summary {
+  max-width: calc(100% - 132px);
+}
 .process > summary {
   width: fit-content;
   min-height: 32px;
@@ -464,7 +525,7 @@ details[open] > summary .arrow {
 .turn-files {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  margin-top: var(--space-6);
+  margin-top: var(--space-2);
   border-top: 1px solid var(--line);
   padding-top: var(--space-2);
   font: var(--text-base)/1.6 var(--sans);
@@ -600,6 +661,9 @@ details[open] > summary .arrow {
 .answer .raw-answer {
   white-space: pre-wrap;
 }
+.answer p {
+  margin-block: 0.75em;
+}
 .answer :is(h1, h2, h3, h4, h5, h6) {
   margin: 1.1em 0 0.4em;
   font-size: 1.05em;
@@ -647,7 +711,7 @@ details[open] > summary .arrow {
 .md-table {
   max-width: 100%;
   overflow-x: auto;
-  margin: 1.35em 0;
+  margin: 1em 0;
   border-block: 1px solid var(--line);
 }
 .md-table table {
@@ -685,25 +749,33 @@ details[open] > summary .arrow {
   background: var(--muted-bg);
 }
 .code-block {
-  overflow: hidden;
-  margin: 1.25em 0;
+  overflow: clip;
+  margin: 1em 0;
   border: 1px solid var(--edge);
   border-radius: var(--radius-md);
   background: var(--float);
 }
 .code-tools {
-  justify-content: space-between;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  gap: var(--space-1);
   padding: 2px 7px 2px 14px;
   background: var(--muted-bg);
   color: var(--dim);
   font: var(--text-control) var(--mono);
 }
-.code-tools .icon {
-  width: 29px;
-  height: 29px;
+.code-tools .ellipsis {
+  margin-right: auto;
 }
-.code-tools .icon:hover {
+.code-tools .icon {
+  width: 32px;
+  height: 32px;
+}
+.code-tools .icon:hover,
+.code-tools [aria-pressed='true'] {
   background: var(--float);
+  color: var(--accent-ink);
 }
 .code-tools .icon .i {
   width: 15px;
@@ -718,6 +790,10 @@ details[open] > summary .arrow {
   font: max(14px, 0.9em)/1.7 var(--mono);
   overflow-x: auto;
   tab-size: 4;
+}
+.code-tools:has([aria-pressed='true']) + pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .code-block code {
   font: inherit;
@@ -796,6 +872,7 @@ details[open] > summary .arrow {
 @media (max-height: 660px) {
   .prompt {
     margin-bottom: var(--space-3);
+    --prompt-preview: 3lh;
   }
   #pending {
     max-height: 44vh;

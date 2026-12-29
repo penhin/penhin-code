@@ -27,8 +27,10 @@ const chatMarkdown = new marked.Marked({
         body = hljs.highlight(text, { language, ignoreIllegals: true }).value
       }
       const label = tr('复制代码', 'Copy code')
+      const wrap = tr('代码自动换行', 'Wrap code')
       return `<div class="code-block">
         <div class="code-tools flex"><span class="ellipsis">${escapeText(language || tr('代码', 'Code'))}</span>
+          <button class="icon" data-wrap aria-pressed="false" aria-label="${wrap}" title="${wrap}">${icon('wrap', 'small')}</button>
           <button class="icon" data-code aria-label="${label}" title="${label}">${icon('copy', 'small')}</button></div>
         <pre tabindex="0" role="region" aria-label="${escapeText(language || tr('代码', 'Code'))}"><code class="hljs">${body}</code></pre></div>`
     },
@@ -240,8 +242,8 @@ function presentTask(task, blocks) {
     unknown: tr('状态未知', 'Status unknown'),
   }
   const state = Object.hasOwn(labels, task?.status) ? task.status : 'unknown'
-  // A finished reply needs no success badge. Preserve the host state on
-  // the speaker for live updates, including tool-only and Coordinator turns.
+  // A finished reply needs no success badge. Keep other states at the end
+  // of the activity so they remain in view as the response grows.
   const label = labels[state]
   const glyph = { running: 'running', waiting: 'attention', pending: 'paused', failed: 'warning', interrupted: 'warning' }[state]
   const result = `<span class="turn-result">${glyph ? icon(glyph, 'small') : ''}${label}</span>`
@@ -299,6 +301,40 @@ function steeringHTML(text) {
   return `<div class="steering-message"><span>${tr('补充', 'Update')}</span>${escapeText(text)}</div>`
 }
 
+function promptBubble(question, images, index) {
+  const id = 'prompt-' + escapeText(index)
+  const photos = images ? `<div class="turn-images">${images}</div>` : ''
+  const text = question ? `<div class="prompt-text" id="${id}"><span>${escapeText(question)}</span></div>` : ''
+  const toggle = question ? `<button class="toggle-prompt" aria-controls="${id}" aria-expanded="false" hidden>
+    <span>${tr('展开全文', 'Show full message')}</span><span>${tr('收起全文', 'Collapse message')}</span>${icon('down', 'small')}
+  </button>` : ''
+  return `<div class="prompt-bubble"><div class="user">${photos}${text}</div>${toggle}</div>`
+}
+
+// Measure the unclipped text, independently of the thumbnail strip and the button.
+// Batch reads before writes when an entire thread reflows.
+function fitPrompts(texts) {
+  const lines = texts.map((text) => Math.round(text.offsetHeight / parseFloat(getComputedStyle(text).lineHeight)))
+  texts.forEach((text, i) => {
+    if (!lines[i]) return // The chat can be hidden behind settings.
+    const button = text.closest('.user').nextElementSibling
+    if (lines[i] < 8 && button === document.activeElement)
+      button.closest('.prompt').querySelector('[data-copy-prompt]').focus({ preventScroll: true })
+    button.hidden = lines[i] < 8
+  })
+}
+
+function observePrompts(root) {
+  const texts = [...root.querySelectorAll('.prompt-text > span')]
+  for (const text of texts) {
+    const index = Number(text.closest('.turn').dataset.turn)
+    if (active.expandedPrompts?.has(index)) text.closest('.user').nextElementSibling.ariaExpanded = 'true'
+    promptSizes.observe(text)
+  }
+  // Settle heights before restoring the scroll position or keyboard focus.
+  fitPrompts(texts)
+}
+
 function turnHTML(turn, index = 0) {
   const evidence = turnEvidence(turn.task)
   const { process, reply } = splitReply(turn)
@@ -309,8 +345,12 @@ function turnHTML(turn, index = 0) {
       return `<div class="answer">${renderMarkdown(p.text)}</div>`
     })
     .join('')
+  const toggle = `<button class="toggle-steps" ${process.length || reply.some((p) => p.steps) ? '' : 'hidden'}>
+    <span>${tr('展开全部步骤', 'Expand all steps')}</span><span>${tr('收起步骤', 'Collapse steps')}</span>
+  </button>`
   const history = process.length ? `<details class="process">
     ${processSummary(process, turn.task.elapsed_ms)}
+    ${toggle}
     <div class="process-body">${renderParts(process, true)}</div></details>` : ''
   const copyLabel = tr('复制答复', 'Copy response')
   const copyPrompt = tr('复制我的消息', 'Copy my message')
@@ -329,19 +369,22 @@ function turnHTML(turn, index = 0) {
   const { state, status } = presentTask(turn.task, turn.blocks)
   const title = tr(`第 ${index + 1} 轮对话`, `Conversation turn ${index + 1}`)
   const prompt = turn.question || images ? `<div class="prompt" role="group" aria-label="${author}">
-      <div class="user">${images ? `<div class="turn-images">${images}</div>` : ''}${turn.question ? `<span>${escapeText(turn.question)}</span>` : ''}</div>
+      ${promptBubble(turn.question, images, index)}
       ${turn.question ? `<button class="icon" data-copy-prompt title="${copyPrompt}" aria-label="${copyPrompt}">${icon('copy')}</button>` : ''}
     </div>` : ''
   return `<section data-turn="${escapeText(index)}" class="turn" aria-label="${escapeText(title)}">
     ${prompt}
-    <div class="speaker flex" data-state="${state}">${mark} Penhin ${status}<span class="spacer"></span>
-      <button class="toggle-steps" ${process.length || reply.some((p) => p.steps) ? '' : 'hidden'}>
-        <span>${tr('展开全部步骤', 'Expand all steps')}</span><span>${tr('收起步骤', 'Collapse steps')}</span>
-      </button>
-      ${quietReview ? `<button class="icon turn-review" data-review="" title="${reviewLabel}" aria-label="${reviewLabel}">${icon('diff')}</button>` : ''}
-      <button class="icon" data-copy title="${copyLabel}" aria-label="${copyLabel}" ${reply.some((p) => p.text) ? '' : 'hidden'}>${icon('copy')}</button>
+    <div class="body" role="group" aria-label="Penhin">
+      ${mark}
+      <div class="activity" aria-busy="${state === 'running'}">${history}${renderParts(reply)}</div>
+      <div class="speaker flex" data-state="${state}">
+        ${status}
+        <button class="icon" data-copy title="${copyLabel}" aria-label="${copyLabel}" ${reply.some((p) => p.text) ? '' : 'hidden'}>${icon('copy')}</button>
+        ${quietReview ? `<button class="icon turn-review" data-review="" title="${reviewLabel}" aria-label="${reviewLabel}">${icon('diff')}</button>` : ''}
+        ${history ? '' : toggle}
+      </div>
+      ${quietReview ? '' : fileOutcome(turn, evidence, index)}
     </div>
-    <div class="body"><div class="activity" aria-busy="${state === 'running'}">${history}${renderParts(reply)}</div>${quietReview ? '' : fileOutcome(turn, evidence, index)}</div>
   </section>`
 }
 
@@ -350,11 +393,15 @@ function turnHTML(turn, index = 0) {
 function rememberReading(element) {
   const focus = document.activeElement
   const control = element.contains(focus) &&
-    ['.steps > summary', 'summary', '.toggle-steps', '[data-copy]', '[data-copy-prompt]', '[data-code]', 'pre', '.md-table', '.info-tip', '.md-link']
+    ['.steps > summary', 'summary', '.toggle-steps', '.toggle-prompt', '[data-copy]', '[data-copy-prompt]', '[data-code]', '[data-wrap]', 'pre', '.md-table', '.info-tip', '.md-link']
       .find((s) => focus.matches(s))
   const position = control && [...element.querySelectorAll(control)].indexOf(focus)
   const offsets = [...element.querySelectorAll('pre, .md-table')].map((node) => node.scrollLeft)
+  const wrapped = [...element.querySelectorAll('[data-wrap]')].map((button) => button.ariaPressed === 'true')
   return (updated) => {
+    if (wrapped.some(Boolean)) updated.querySelectorAll('[data-wrap]').forEach((button, i) => {
+      if (wrapped[i]) button.ariaPressed = 'true'
+    })
     if (control) {
       const target = updated.querySelectorAll(control)[position]
       const process = target?.closest('.process-body')?.parentElement ||
@@ -443,14 +490,37 @@ function syncLiveTurn(element, turn) {
   while (activity.childElementCount > parts.length) activity.lastElementChild.remove()
 }
 
+// A checkpoint can fold several screens of activity above the visible paragraph.
+// Track the part crossing the top edge, in the same order as conversationParts.
+function readingAnchor(turn) {
+  const top = flow.getBoundingClientRect().top
+  const parts = [...turn.querySelector('.activity').children]
+  const index = parts.findIndex((part) => part.getBoundingClientRect().bottom > top)
+  if (index < 0 || parts[0].getBoundingClientRect().top > top) return
+  const before = parts[index].getBoundingClientRect().top
+  const scroll = flow.scrollTop
+  return (updated) => {
+    const part = updated.querySelectorAll('.activity :is(.answer, .steps, .steering-message)')[index]
+    if (!part || part.className !== parts[index].className) return scroll
+    const process = part.closest('.process')
+    if (process) process.open = true
+    // A group expanded by default while running is normally folded in history.
+    if (parts[index].open) part.open = true
+    return flow.scrollTop + part.getBoundingClientRect().top - before
+  }
+}
+
 // Replies and final checkpoints replace the live markup. Keep disclosure state
 // and keyboard position local to that turn, without scrolling away from the user.
 function replaceTurn(element, turn, index) {
   const steps = [...element.querySelectorAll('.steps')]
   const restore = rememberReading(element)
   const parent = element.parentElement
+  const text = element.querySelector('.prompt-text > span')
+  if (text) promptSizes.unobserve(text)
   element.outerHTML = turnHTML(turn, index)
   const updated = parent.querySelector(`[data-turn="${index}"]`)
+  observePrompts(updated)
   const process = updated.querySelector('.process')
   if (process && element.querySelector('.process[open]')) process.open = true
   updated.querySelectorAll('.steps').forEach((step, i) => {
@@ -460,6 +530,7 @@ function replaceTurn(element, turn, index) {
     }
   })
   restore(updated)
+  return updated
 }
 
 $('#timeline').addEventListener('click', (event) => {
@@ -474,11 +545,27 @@ $('#timeline').addEventListener('click', (event) => {
       el.dataset.userToggle = 'true'
       el.open = expand
     })
+  } else if (b.matches('.toggle-prompt')) {
+    const index = Number(b.closest('.turn').dataset.turn)
+    const open = b.ariaExpanded !== 'true'
+    const top = b.getBoundingClientRect().top
+    active.expandedPrompts ??= new Set()
+    if (open) active.expandedPrompts.add(index)
+    else active.expandedPrompts.delete(index)
+    b.ariaExpanded = String(open)
+    // Only compensate for text removed above the viewport.
+    if (!open && b.getBoundingClientRect().top < flow.getBoundingClientRect().top)
+      flow.scrollTop += b.getBoundingClientRect().top - top
   } else if (b.matches('[data-copy], [data-copy-prompt]')) {
     const turn = visibleTurns(active)[Number(b.closest('.turn').dataset.turn)]
     if (!turn) return
     if (b.hasAttribute('data-copy-prompt')) copy(turn.question)
     else copy(splitReply(turn).reply.filter((p) => p.text).map((p) => p.text).join('\n\n'))
+  } else if (b.hasAttribute('data-wrap')) {
+    const follow = nearBottom()
+    b.ariaPressed = String(b.ariaPressed !== 'true')
+    // Keep following short snippets, but don't push the focused button offscreen.
+    if (follow && bottomGap() <= b.getBoundingClientRect().top - flow.getBoundingClientRect().top) scrollEnd()
   } else if (b.hasAttribute('data-code')) copy(b.closest('.code-block').querySelector('code').textContent)
   else if (b.hasAttribute('data-link')) copy(b.dataset.link)
   else if (b.hasAttribute('data-image')) openImage(b.querySelector('img').getAttribute('src'))

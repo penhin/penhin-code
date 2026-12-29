@@ -610,7 +610,7 @@ main {
   flex: none;
 }
 .body,
-.user,
+.prompt-bubble,
 #input {
   font-family: var(--chat-font, var(--sans));
   font-size: var(--chat-size, 16px);

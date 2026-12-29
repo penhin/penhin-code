@@ -138,7 +138,7 @@ function renderChatTitle() {
   promptVisibility.disconnect()
   renderWorkspaceSwitch()
   const title = active ? threadTitle(active) : tr('工作区', 'Workspace')
-  const prompt = timeline.querySelector('.turn:first-child .user')
+  const prompt = timeline.querySelector('.turn:first-child .prompt-bubble')
   const question = visibleTurns(active)[0]?.question?.trim().replace(/\s+/g, ' ')
   const repeated = prompt && question && !['manual', 'generated'].includes(active.title_source) && title === question
   setChatTitle(repeated ? project.name : title)
@@ -203,12 +203,15 @@ function welcome() {
     <small>${tr('已保留摘要，可在检查点查看原对话。', 'Summary saved. Earlier messages are in Checkpoints.')}</small>`
   return `<h2 id="workspace-location"></h2><small>${escapeText(project.path)}</small>`
 }
+const promptSizes = new ResizeObserver((entries) => fitPrompts(entries.map((entry) => entry.target)))
 function renderThread() {
   renderGit()
   const turns = visibleTurns(active)
+  promptSizes.disconnect()
   timeline.innerHTML = turns.length
     ? turns.map(turnHTML).join('')
     : `<div id="empty">${mark}${welcome()}</div>`
+  observePrompts(timeline)
   renderChatTitle()
   if (!project) $('#open').onclick = pickProject
   $('#pending').replaceChildren()
@@ -232,8 +235,13 @@ function renderModel() {
   refreshUsage()
 }
 function sizeInput() {
+  // Measuring at auto height briefly grows the viewport and can clamp scrollTop.
+  const top = flow.scrollTop
+  const follow = nearBottom()
   input.style.height = 'auto'
   input.style.height = input.scrollHeight + 'px'
+  if (follow) scrollEnd()
+  else flow.scrollTop = top
 }
 function leaveThread() {
   closeComposerPanel(false)
@@ -306,6 +314,10 @@ function updateThread(t, data) {
     t.title_source = data.title_source
   }
   if (!sameFirst || data.title_source !== 'fallback') t.naming = null
+  for (const index of t.expandedPrompts || []) {
+    const previous = t.live && index === t.liveIndex ? t.live : t.turns[index]
+    if (previous?.question !== data.turns[index]?.question) t.expandedPrompts.delete(index)
+  }
   t.turns = data.turns
   t.request = data.request
   t.status = data.status
@@ -452,6 +464,8 @@ function send() {
     return
   }
   const refs = files.length ? '\n\n' + tr('引用文件 ', 'Referenced files ') + JSON.stringify(files) : ''
+  // The send button becomes Stop immediately. Keep the next keystroke in the draft.
+  input.focus({ preventScroll: true })
   run({ op: 'run', text: (text + refs).trim(), ...(images.length ? { images } : {}) })
 }
 $('#send').onclick = () => (currentJob()?.running ? cancel() : send())

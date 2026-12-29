@@ -283,16 +283,19 @@ async function exchange(path, request, observe, t) {
   }
 }
 
+function bottomGap() {
+  return flow.scrollHeight - flow.scrollTop - flow.clientHeight
+}
 function nearBottom() {
-  return flow.scrollHeight - flow.scrollTop - flow.clientHeight < 65
+  // Once the return arrow appears, even a one-line scroll is a pause.
+  return bottomGap() <= 8
 }
 function scrollEnd() {
   flow.scrollTop = flow.scrollHeight
   $('#jump-end').hidden = true
 }
 function feedBottom() {
-  // A short screen can hide the last line even inside the live follow threshold.
-  $('#jump-end').hidden = flow.scrollHeight - flow.scrollTop - flow.clientHeight <= 8
+  $('#jump-end').hidden = nearBottom()
 }
 function visibleTurns(t) {
   if (!t?.live) return t?.turns || []
@@ -372,7 +375,10 @@ async function run(command, preserveDraft = false, p = project, t = active) {
     $('#pending').replaceChildren()
     $('#empty')?.remove()
     if (last) replaceTurn(timeline.lastElementChild, live, t.liveIndex)
-    else timeline.insertAdjacentHTML('beforeend', turnHTML(live, t.liveIndex))
+    else {
+      timeline.insertAdjacentHTML('beforeend', turnHTML(live, t.liveIndex))
+      observePrompts(timeline.lastElementChild)
+    }
     renderChatTitle()
     scrollEnd()
   }
@@ -494,10 +500,12 @@ async function run(command, preserveDraft = false, p = project, t = active) {
   t.unread = t !== active && !cancelled
   if (t === active) {
     const bottom = nearBottom()
-    const old = flow.scrollTop
+    let position = flow.scrollTop
     const lastElement = timeline.querySelector('.turn:last-child')
     if (t.turns.length === t.liveIndex + 1 && lastElement) {
-      replaceTurn(lastElement, t.turns.at(-1), t.liveIndex)
+      const restore = !bottom && !settingsPage && readingAnchor(lastElement)
+      const updated = replaceTurn(lastElement, t.turns.at(-1), t.liveIndex)
+      if (restore) position = restore(updated)
       renderChatTitle()
       $('#pending').replaceChildren()
       showRequest(t)
@@ -508,7 +516,7 @@ async function run(command, preserveDraft = false, p = project, t = active) {
     if (!settingsPage) {
       if (bottom) scrollEnd()
       else {
-        flow.scrollTop = old
+        flow.scrollTop = position
         feedBottom()
       }
     }
