@@ -45,6 +45,8 @@ function conversationParts(turn) {
   for (const block of blocks) {
     if (block.type === 'text') {
       if (block.text) parts.push({ text: block.text })
+    } else if (block.type === 'steering') {
+      parts.push({ steering: block.text })
     } else if (block.type === 'step') {
       const last = parts.at(-1)
       if (last?.steps && last.tool === block.tool) last.steps.push(block)
@@ -85,6 +87,7 @@ function toolGroup({ tool, steps }, evidence) {
   const states = {
     error: tr('失败', 'Failed'),
     denied: tr('已拒绝', 'Denied'),
+    skipped: tr('已跳过', 'Skipped'),
     interrupted: tr('已中断', 'Interrupted'),
     cancelled: tr('已取消', 'Cancelled'),
     timed_out: tr('已超时', 'Timed out'),
@@ -213,11 +216,19 @@ function fileOutcome({ files, blocks }, { open, complete, changes }) {
     </details>${edits}</div>`
 }
 
+function steeringHTML(text) {
+  return `<div class="steering-message"><span>${tr('补充', 'Update')}</span>${escapeText(text)}</div>`
+}
+
 function turnHTML(turn, index = 0) {
   const evidence = turnEvidence(turn.task)
   const parts = conversationParts(turn)
   const activity = parts
-    .map((p) => (p.steps ? toolGroup(p, evidence) : `<div class="answer">${renderMarkdown(p.text)}</div>`))
+    .map((p) => {
+      if (p.steps) return toolGroup(p, evidence)
+      if (p.steering != null) return steeringHTML(p.steering)
+      return `<div class="answer">${renderMarkdown(p.text)}</div>`
+    })
     .join('')
   const copyLabel = tr('复制答复', 'Copy response')
   const images = (turn.images || [])
@@ -281,7 +292,10 @@ function syncLiveTurn(element, turn) {
   element.querySelector('.toggle-steps').hidden = !parts.some((p) => p.steps)
   for (const [index, part] of parts.entries()) {
     let node = activity.children[index]
-    if (part.steps) {
+    if (part.steering != null) {
+      if (!node) activity.insertAdjacentHTML('beforeend', steeringHTML(part.steering))
+      else if (!node.classList.contains('steering-message')) node.outerHTML = steeringHTML(part.steering)
+    } else if (part.steps) {
       const signature = JSON.stringify(part.steps)
       if (node && liveFragments.get(node) === signature) continue
       const expanded = node?.open

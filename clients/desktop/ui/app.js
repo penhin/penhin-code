@@ -37,14 +37,21 @@ function controls() {
   const send = $('#send')
   send.innerHTML = running ? '<span class="stop"></span>' : icon('up')
   const shortcut = useModifiedEnter() ? 'Ctrl/Cmd+Enter' : 'Enter'
+  const steering = operation?.canSteer && operation.thread === active && !operation.cancelRequested
+  $('#steer-actions').hidden = !steering
+  $('#steer').textContent = tr('补充', 'Update')
+  $('#steer').title = tr(`补充当前任务 (${shortcut})`, `Guide this task (${shortcut})`)
+  $('#steer-options').title = $('#steer-options').ariaLabel = tr('补充选项', 'Update options')
+  renderSteering()
   send.title = running
     ? tr('停止本轮 (Esc)', 'Stop (Esc)')
     : tr(`发送消息 (${shortcut})`, `Send message (${shortcut})`)
   send.setAttribute('aria-label', send.title)
   const waiting = pendingThread(active)
   send.disabled = !running && (!!operation || !!waiting)
-  input.placeholder =
-    !running && waiting
+  input.placeholder = steering
+    ? tr('补充当前任务的要求…', 'Add instructions to this task…')
+    : !running && waiting
       ? tr('输入下一条消息…', 'Draft your next message…')
       : tr('输入需求，或输入 / 选择命令…', 'Describe a task or type / for commands…')
   $('#new').disabled = !!operation
@@ -178,6 +185,10 @@ function showThread(p, t) {
 }
 
 function updateThread(t, data) {
+  if (t.pendingFor && t.pendingFor !== data.request?.id) {
+    t.pendingFor = null
+    restoreUpdates(t, t.updates.splice(0))
+  }
   t.id = data.session
   t.title = data.title
   t.turns = data.turns
@@ -312,6 +323,14 @@ function send() {
   run({ op: 'run', text: (text + refs).trim(), ...(images.length ? { images } : {}) })
 }
 $('#send').onclick = () => (currentJob()?.running ? cancel() : send())
+$('#steer').onclick = () => steer()
+$('#steer-options').onclick = () => {
+  const job = currentJob()
+  popup($('#steer-options'), [
+    [tr('补充当前任务', 'Guide this task'), () => steer(false, job), 'up'],
+    [tr('优先纠偏 (Ctrl+Shift+Enter)', 'Prioritize correction (Ctrl+Shift+Enter)'), () => steer(true, job), 'activity'],
+  ])
+}
 const systemTheme = matchMedia('(prefers-color-scheme: dark)')
 function tone(mode = localStorage.getItem('tone') || 'light') {
   const night = mode === 'system' ? systemTheme.matches : mode === 'night'
@@ -554,6 +573,10 @@ function slashMenu() {
 }
 input.oninput = () => {
   active.draft = input.value
+  if (active.steeringNotice) {
+    active.steeringNotice = null
+    taskStatus()
+  }
   sizeInput()
   if (input.value === '/' && !currentJob()) slashMenu()
   else suggestReferences()
@@ -563,10 +586,14 @@ input.onblur = () => {
 }
 input.onkeydown = (e) => {
   if (acceptReference(e)) return
+  if (e.key === 'Enter' && e.shiftKey && (e.ctrlKey || e.metaKey) && !e.isComposing && currentJob()?.canSteer) {
+    e.preventDefault()
+    return steer(true)
+  }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     if (useModifiedEnter() && !e.ctrlKey && !e.metaKey) return
     e.preventDefault()
-    if (currentJob()) notify(tr('任务执行中，草稿会保留。', 'A task is running. Your draft will be kept.'))
+    if (currentJob()) steer()
     else send()
   }
 }

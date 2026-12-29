@@ -92,6 +92,20 @@ test('task outcome, edit activity and net changes have independent meanings', ()
   assert.doesNotMatch(incomplete, /No net changes/)
 })
 
+test('a user correction stays between steps, separate from Markdown and copied answers', () => {
+  const read = { type: 'step', tool: 'read', status: 'done', text: 'main.rs' }
+  const turn = { question: 'inspect', blocks: [
+    read, { type: 'steering', text: '**keep** <img src=x>\nsecond line' },
+    { ...read, text: 'lib.rs' }, { type: 'text', text: '**done**' },
+  ] }
+  const html = ui.turnHTML(turn)
+  assert.match(html, /main\.rs.*\*\*keep\*\* &lt;img src=x&gt;\nsecond line.*lib\.rs.*<strong>done<\/strong>/s)
+  assert.doesNotMatch(html, /<img|<strong>keep/)
+  assert.equal(html.match(/class="turn"/g).length, 1)
+  assert.equal(html.match(/<details class="steps"/g).length, 2)
+  assert.equal(ui.conversationParts(turn).filter((p) => p.text).map((p) => p.text).join(''), '**done**')
+})
+
 test('command comparisons can be known even when the final file list is missing', () => {
   const blocks = [{ type: 'step', tool: 'bash', status: 'done', command: { exit_code: 0, comparison: 'same' } }]
   for (const status of ['complete', 'failed', 'cancelled', 'limit']) {

@@ -95,7 +95,92 @@ function taskStatus() {
       }
       $('#status').append(button)
     }
-  } else status()
+  } else status(active?.steeringNotice)
+}
+
+function renderSteering() {
+  const panel = $('#steering')
+  const pending = active?.updates || []
+  const job = currentJob()
+  const canRecall = job ? job.canSteer && !job.cancelRequested && job.thread === active : active?.pendingFor
+  panel.hidden = !pending.length
+  panel.innerHTML = pending.map((update, index) => {
+    const label = active.pendingFor
+      ? tr('答复后补充', 'After your reply')
+      : update.urgent ? tr('优先纠偏', 'Priority') : tr('待送达', 'Pending')
+    const recall = canRecall
+      ? `<button data-recall="${index}">${tr('取回', 'Recall')}</button>` : ''
+    const text = escapeText(update.text)
+    return `<div class="flex"><span class="label">${label}</span><span class="ellipsis" title="${text}">${text}</span>${recall}</div>`
+  }).join('')
+  panel.onclick = (event) => {
+    const button = event.target.closest('[data-recall]')
+    if (!button || currentJob() !== job) return
+    const index = Number(button.dataset.recall)
+    if (job) {
+      button.disabled = true
+      return sendControl(job, pending[index], true)
+    }
+    const removed = pending.splice(index, 1)
+    if (!pending.length) active.pendingFor = null
+    restoreUpdates(active, removed, true)
+    input.focus()
+  }
+}
+
+function restoreUpdates(t, updates, recalled = false) {
+  if (!updates.length) return
+  t.draft = [...updates.map((u) => u.text), t.draft].filter(Boolean).join('\n\n')
+  if (!recalled) t.steeringNotice = tr('有补充未确认送达，已放回草稿。请先核对会话。', 'Unconfirmed updates returned to your draft. Check the chat before resending.')
+  if (active === t) {
+    input.value = t.draft
+    sizeInput()
+    renderSteering()
+  }
+}
+
+function steer(urgent = false, job = currentJob()) {
+  if (!job?.canSteer || job.cancelRequested || currentJob() !== job || job.thread !== active) {
+    notify(tr('当前无法补充，草稿会保留。', 'Cannot send an update now. Your draft will be kept.'))
+    return
+  }
+  const t = job.thread
+  const text = input.value.trim()
+  if (t.images?.length || t.files?.length || commands().some(([key]) => key === text)) {
+    notify(tr('运行中只能补充文字，草稿和附件会保留。', 'Only text updates are supported during a task. Your draft and attachments will be kept.'))
+    return
+  }
+  input.focus()
+  if (!text) return
+  closeMenu()
+  const update = { id: crypto.randomUUID().replaceAll('-', ''), text, urgent }
+  t.updates ??= []
+  t.updates.push(update)
+  input.value = t.draft = ''
+  sizeInput()
+  renderSteering()
+  sendControl(job, update)
+}
+
+function sendControl(job, item, recall = false) {
+  const t = job.thread
+  const update = recall ? { op: 'recall', id: item.id } : { op: 'steer', ...item }
+  // Tauri commands can finish out of order. Serialize writes only within this job.
+  job.outgoing = (job.outgoing || Promise.resolve()).then(async () => {
+    if (jobs.get(job.path) !== job || !job.canSteer || job.cancelRequested || !t.updates.includes(item)) return
+    try {
+      await invoke('steer', { id: job.id, session: t.id, update })
+    } catch {
+      if (jobs.get(job.path) !== job || !t.updates.includes(item)) return
+      // Later queued writes have not reached the pipe. Restore them in submission order.
+      job.canSteer = false
+      if (!recall) restoreUpdates(t, t.updates.splice(t.updates.indexOf(item)))
+      if (active === t) {
+        controls()
+        notify(recall ? tr('取回未确认，请核对会话。', 'Recall unconfirmed. Check the chat.') : t.steeringNotice)
+      }
+    }
+  })
 }
 
 async function exchange(path, request, observe, t) {
@@ -124,9 +209,13 @@ async function exchange(path, request, observe, t) {
         return
       }
       announced = event.session
+      job.canSteer = job.running && event.can_steer === true
       if (event.permission && job === currentJob()) renderPermission(event.permission)
       if (!job.cancelRequested) job.message = tr('正在处理…', 'Working…')
-      if (job === currentJob()) taskStatus()
+      if (job === currentJob()) {
+        controls()
+        taskStatus()
+      }
     }
     observe?.(event)
     if (job.cancelRequested && !job.stopping) cancel(job)
@@ -172,12 +261,20 @@ async function run(command, preserveDraft = false) {
     t = active
   const sending = command.op === 'run'
   const request = { ...command, session: t.id, provider: p.provider, model: p.model }
+  if (t.pendingFor) {
+    // A host process exits when it asks for input. Carry unsent messages only
+    // on a deliberate reply to this exact request, never on a read or retry.
+    if (command.op === 'reply' && command.request === t.pendingFor) request.steering = t.updates.slice()
+    else restoreUpdates(t, t.updates.splice(0))
+    t.pendingFor = null
+  }
   const recordUsage = trackUsage(p)
   if (p.thinking) request.thinking = p.thinking
   const saved = preserveDraft ? t.retry : { draft: input.value, files: t.files, images: t.images, command }
   const previous = t.turns.length
   const last = sending ? null : t.turns.at(-1)
   t.error = t.retry = null
+  t.steeringNotice = null
   t.liveIndex = last ? previous - 1 : previous
   t.live = last
     ? { ...last, blocks: (last.blocks || []).map((block) => ({ ...block })) }
@@ -204,7 +301,20 @@ async function run(command, preserveDraft = false) {
       t.id = event.session
       return
     }
-    if (event.type === 'step') {
+    if (event.type === 'recalled') {
+      const index = t.updates?.findIndex((u) => u.id === event.id) ?? -1
+      if (index >= 0) restoreUpdates(t, t.updates.splice(index, 1), true)
+      return
+    }
+    if (event.type === 'steering') {
+      for (const id of event.ids) {
+        const index = t.updates?.findIndex((update) => update.id === id) ?? -1
+        if (index < 0) continue
+        const [update] = t.updates.splice(index, 1)
+        live.blocks.push({ type: 'steering', id, text: update.text })
+      }
+      if (active === t) renderSteering()
+    } else if (event.type === 'step') {
       const step = live.blocks.find((b) => b.type === 'step' && b.id === event.id)
       if (step) Object.assign(step, event)
       else live.blocks.push(event)
@@ -225,10 +335,12 @@ async function run(command, preserveDraft = false) {
     })
   }
   let cancelled = false
+  let pending = []
   try {
     const result = await exchange(p.path, request, observe, t)
     updateThread(t, result)
     cancelled = result.cancelled
+    if (!cancelled && t.request && Array.isArray(result.pending_steering)) pending = result.pending_steering
     t.updated = Date.now() / 1000
     p.threads.splice(p.threads.indexOf(t), 1)
     p.threads.unshift(t)
@@ -250,6 +362,14 @@ async function run(command, preserveDraft = false) {
     cancelAnimationFrame(frame)
     recordUsage()
     t.live = null
+  }
+  if (t.updates?.length) {
+    // The final checkpoint may arrive instead of the last channel event.
+    const blocks = t.turns.at(-1)?.blocks || []
+    const remaining = t.updates.filter((u) => !blocks.some((b) => b.type === 'steering' && b.id === u.id))
+    t.updates = remaining.filter((u) => pending.includes(u.id))
+    if (t.updates.length) t.pendingFor = t.request.id
+    restoreUpdates(t, remaining.filter((u) => !pending.includes(u.id)))
   }
   // Keep the local draft during a failed refresh. Only a confirmed idle chat can offer a retry.
   if (
@@ -306,6 +426,7 @@ async function run(command, preserveDraft = false) {
 const cancel = guard(async (job = currentJob()) => {
   if (!job?.running || job.stopping || jobs.get(job.path) !== job) return
   job.cancelRequested = job.stopping = true
+  if (job === currentJob()) controls()
   job.message = tr('正在停止…', 'Stopping…')
   if (job === currentJob()) taskStatus()
   try {
@@ -313,6 +434,7 @@ const cancel = guard(async (job = currentJob()) => {
     if (!job.stopping && jobs.get(job.path) === job) setTimeout(() => cancel(job), 250)
   } catch (e) {
     job.stopping = job.cancelRequested = false
+    if (job === currentJob()) controls()
     throw e
   }
 })

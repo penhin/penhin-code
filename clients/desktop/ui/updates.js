@@ -123,7 +123,7 @@ async function installUpdate() {
   if (
     $('#pending textarea')?.value ||
     projects.some((p) =>
-      p.threads.some((t) => t.draft || t.files?.length || t.images?.length || (t !== active && t.answer)),
+      p.threads.some((t) => t.draft || t.updates?.length || t.files?.length || t.images?.length || (t !== active && t.answer)),
     )
   ) {
     return report(tr('请先处理未发送的草稿和附件。', 'Finish unsent drafts and attachments first.'))

@@ -68,6 +68,20 @@ async function test(page) {
             job?.finish({ cancelled: true, status: 'pending' })
             return !!job
           }
+          if (method === 'steer') {
+            const job = Object.values(running).find((j) => j.id === id && j.session === args.session)
+            if (!job) throw Error('wrong chat')
+            if (job.broken) throw Error('closed pipe')
+            const { op, ...update } = args.update
+            if (op === 'recall') {
+              const index = job.updates.findIndex((u) => u.id === update.id)
+              if (index >= 0) job.recalled(job.updates.splice(index, 1)[0].id)
+            } else {
+              if (op !== 'steer') throw Error('unknown control')
+              job.updates.push(update)
+            }
+            return
+          }
           if (method !== 'exchange') throw Error('Unexpected ' + method)
           const state = store(path)
           const catalog = () =>
@@ -113,7 +127,7 @@ async function test(page) {
           }
           const thread = target || { id: path + id, title: r.text }
           if (!target) state.sessions.push(thread)
-          events.onmessage({ type: 'session', session: thread.id, permission: config.permission })
+          events.onmessage({ type: 'session', session: thread.id, permission: config.permission, can_steer: !window.legacy })
           if (window.disconnect) {
             thread.result = { ...thread.result, status: 'interrupted', request: null }
             throw Error('lost response')
@@ -121,6 +135,10 @@ async function test(page) {
           return new Promise((resolve) => {
             running[path] = {
               id,
+              session: thread.id,
+              updates: [],
+              accepted: (ids) => events.onmessage({ type: 'steering', ids }),
+              recalled: (id) => events.onmessage({ type: 'recalled', id }),
               stream: (text) => events.onmessage({ type: 'delta', text }),
               step: (file, status) => events.onmessage({ type: 'step', id: 'same-id', tool: 'read', text: file, status }),
               command: () => events.onmessage({
@@ -182,17 +200,38 @@ async function test(page) {
     running['/alpha'].stream('**alpha**\n\n')
   })
   await page.waitForSelector('.answer strong')
+  await send('keep <columns>')
+  await input.fill('check commas')
+  await click('#steer')
+  await page.waitForFunction(() => running['/alpha'].updates.length === 2)
+  const updates = await page.evaluate(() => running['/alpha'].updates)
+  assert.deepEqual(updates.map((u) => u.text), ['keep <columns>', 'check commas'])
+  assert.notEqual(updates[0].id, updates[1].id)
+  assert.match(updates[1].id, /^[a-f0-9]{32}$/)
+  assert.equal(await input.inputValue(), '')
+  assert.match(await page.innerText('#steering'), /check commas/)
+  assert.ok(await page.isVisible('#send .stop'))
   await input.fill('alpha draft')
   await click('#add-project')
   await page.waitForSelector('#projectName:text-is("beta")')
   await send('B')
+  assert.ok(await page.isHidden('#steering'))
   await page.evaluate(() => {
     running['/beta'].step('beta.txt', 'running')
     running['/beta'].stream('beta')
+    running['/alpha'].accepted(running['/alpha'].updates.map((u) => u.id))
     running['/alpha'].step('alpha.txt', 'error')
     running['/alpha'].stream('background')
   })
   await page.waitForSelector('.answer:has-text("beta")')
+  await input.fill('keep the totals')
+  await input.press('Control+Shift+Enter')
+  await page.waitForFunction(() => running['/beta'].updates.length === 1)
+  const [betaUpdate] = await page.evaluate(() => running['/beta'].updates)
+  await send('reconsider')
+  await page.waitForFunction(() => running['/beta'].updates.length === 2)
+  assert.equal(betaUpdate.urgent, true)
+  assert.equal(await page.evaluate(() => calls.filter((c) => c[3]?.op === 'reply').length), 0)
   assert.match(await page.innerText('#timeline'), /beta\.txt/)
   assert.doesNotMatch(await page.innerText('#timeline'), /alpha\.txt/)
   await click('#review-changes')
@@ -204,6 +243,9 @@ async function test(page) {
   assert.equal(await page.locator('.job-row').count(), 2)
   await page.locator('.job-row .item').filter({ hasText: 'alpha' }).click()
   assert.equal(await input.inputValue(), 'alpha draft')
+  assert.deepEqual(await page.locator('.steering-message').allTextContents(), ['补充keep <columns>', '补充check commas'])
+  assert.ok(await page.isHidden('#steering'))
+  assert.equal(await page.locator('.turn').count(), 1)
   assert.match(await page.innerText('#timeline'), /background/)
   assert.match(await page.innerText('#timeline'), /1 步失败/)
   assert.doesNotMatch(await page.innerText('#timeline'), /beta\.txt/)
@@ -232,6 +274,7 @@ async function test(page) {
   await page.evaluate(() =>
     running['/beta'].finish({
       status: 'waiting',
+      pending_steering: running['/beta'].updates.map((u) => u.id),
       request: {
         kind: 'tool_approval',
         id: 'q',
@@ -273,7 +316,19 @@ async function test(page) {
   await click('.folder:has-text("beta")')
   await page.waitForSelector('.turn-status[data-state=waiting]')
   assert.match(await page.innerText('#pending'), /echo beta/)
+  assert.match(await page.innerText('#steering'), /keep the totals/)
+  await page.locator('#steering button').last().click()
+  assert.equal(await input.inputValue(), 'reconsider')
+  assert.equal(await page.locator('#steering > div').count(), 1)
+  await input.fill('')
   await click('#pending .primary')
+  await page.waitForFunction(() => running['/beta'])
+  const betaReply = await page.evaluate(() => calls.filter((c) => c[3]?.op === 'reply').at(-1)[3])
+  assert.deepEqual(betaReply.steering, [betaUpdate])
+  assert.equal(betaReply.decision, 'approve')
+  assert.equal(betaReply.request, 'q')
+  await page.evaluate((id) => running['/beta'].accepted([id]), betaUpdate.id)
+  await page.waitForSelector('.steering-message:has-text("keep the totals")')
   const fileApproval = (request) => page.evaluate((fields) => running['/beta'].finish({
     status: 'waiting',
     request: { kind: 'tool_approval', action: 'edit', tool: 'edit', paths: ['note.txt'], ...fields },
@@ -429,6 +484,57 @@ async function test(page) {
     assert.equal(await input.inputValue(), 'keep draft')
     await click('#new')
   }
+  // A late update is never a new run. Returning to a draft cannot overwrite newer typing.
+  await page.reload()
+  await page.waitForSelector('#input')
+  await send('check')
+  await page.waitForSelector('#steer')
+  await input.fill('change of plan')
+  await click('#steer-options')
+  await menuItem('优先纠偏')
+  await page.waitForFunction(() => running['/alpha'].updates[0]?.urgent)
+  await input.fill('existing')
+  await click('#steering button')
+  await page.waitForSelector('#steering', { state: 'hidden' })
+  assert.equal(await input.inputValue(), 'change of plan\n\nexisting')
+  assert.equal(await page.evaluate(() => running['/alpha'].updates.length), 0)
+  assert.equal(await page.locator('.steering-message').count(), 0)
+  await page.evaluate(() => localStorage.setItem('sendKey', 'mod'))
+  await send('too late')
+  assert.equal(await page.locator('#steering > div').count(), 0)
+  await input.press('Control+Enter')
+  await page.waitForFunction(() => running['/alpha'].updates.length === 1)
+  await page.evaluate(() => localStorage.removeItem('sendKey'))
+  await input.fill('newer draft')
+  await page.evaluate(() => running['/alpha'].finish())
+  await page.waitForSelector('#status:has-text("未确认送达")')
+  assert.equal(await input.inputValue(), 'too late\n\nnewer draft')
+  assert.equal(await page.evaluate(() => calls.filter((c) => c[3]?.op === 'run').length), 1)
+  await send('check again')
+  await page.waitForSelector('#steer')
+  await attachFileAndImage()
+  await send('keep files')
+  assert.equal(await page.locator('#files [data-remove], #files [data-remove-image]').count(), 2)
+  assert.equal(await input.inputValue(), 'keep files')
+  assert.equal(await page.evaluate(() => running['/alpha'].updates.length), 0)
+  await click('#files [data-remove]')
+  await click('#files [data-remove-image]')
+  await page.evaluate(() => { running['/alpha'].broken = true })
+  await send('pipe failed')
+  await page.waitForFunction(() => document.querySelector('#input').value === 'pipe failed')
+  assert.ok(await page.isHidden('#steer'))
+  assert.ok(await page.isVisible('#send .stop'))
+  await page.evaluate(() => running['/alpha'].finish())
+  await page.waitForSelector('#send .stop', { state: 'hidden' })
+  await page.evaluate(() => { window.legacy = true })
+  await send('old host')
+  await page.waitForFunction(() => running['/alpha'])
+  await send('keep on old host')
+  assert.equal(await input.inputValue(), 'keep on old host')
+  assert.ok(await page.isHidden('#steer'))
+  await click('#send')
+  await page.waitForSelector('#pending .primary')
+  assert.equal(await input.inputValue(), 'keep on old host')
   await page.setViewportSize({ width: 720, height: 560 })
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
   assert.deepEqual(errors, [])

@@ -30,27 +30,37 @@ test('a session cannot change under the selected thread, even with an older brid
   }
 })
 
-test('losing the approval channel before session delivery only sends a read, never a second reply', async () => {
+for (const delivered of [true, false]) test(`a lost approval reply is read once (update saved: ${delivered})`, async () => {
+  const { control, frames } = cases.steering
+  const { op, ...update } = control
   const calls = []
   const ui = desktop(async (_, { request }) => {
-    calls.push([request.op, request.session])
+    calls.push(request)
+    if (request.op === 'read' && delivered) return frames.at(-1)
     throw new Error('channel closed')
   })
-  const thread = { id: 'solo', turns: [{ question: 'write' }], status: 'waiting', request: { id: 'approval' } }
+  const thread = {
+    id: 'solo', turns: [{ question: 'Inspect' }], status: 'waiting', request: { id: 'approval' },
+    pendingFor: 'approval', updates: [update], draft: 'keep draft',
+  }
   const noop = () => {}
   Object.assign(ui, {
     active: thread, input: { value: 'keep draft' }, flow: {}, trackUsage: () => noop, turnHTML: noop,
     timeline: { lastElementChild: {}, querySelector: noop, querySelectorAll: () => [] },
     document: { hasFocus: () => true }, cancelAnimationFrame: noop, settingsPage: false,
-    refreshGit: noop, renderThread: noop, updateThread: noop,
+    refreshGit: noop, renderThread: noop, sizeInput: noop,
+    updateThread: (t, data) => Object.assign(t, data, { needsRefresh: false }),
   })
   await ui.run({ op: 'reply', request: 'approval', decision: 'approve' })
-  assert.deepEqual(calls, [['reply', 'solo'], ['read', 'solo']])
-  assert.equal(thread.needsRefresh, true)
+  assert.deepEqual(calls.map((r) => [r.op, r.session]), [['reply', 'solo'], ['read', 'solo']])
+  assert.deepEqual(calls[0].steering, [update])
+  assert.equal(calls[1].steering, undefined)
+  assert.equal(thread.needsRefresh, !delivered)
   assert.equal(thread.request, null)
   assert.equal(thread.retry, null)
-  assert.equal(thread.status, 'waiting')
-  assert.equal(ui.input.value, 'keep draft')
+  assert.equal(thread.status, delivered ? 'complete' : 'waiting')
+  assert.equal(thread.updates.length, 0)
+  assert.equal(ui.input.value, delivered ? 'keep draft' : update.text + '\n\nkeep draft')
 })
 
 test('stopping before the pipe is ready retries only cancel, then awaits the final result', async () => {

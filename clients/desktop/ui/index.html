@@ -79,6 +79,7 @@
           <div id="status" role="status" hidden></div>
           <div id="composer" hidden>
             <div id="pending" aria-live="polite"></div>
+            <div id="steering" aria-live="polite" hidden></div>
             <div class="draft">
               <div class="flex" id="files"></div>
               <textarea
@@ -102,6 +103,10 @@
                 <span class="spacer"></span>
                 <button id="model"></button>
                 <button id="thinking" hidden></button>
+                <span id="steer-actions" class="flex" hidden>
+                  <button id="steer"></button>
+                  <button id="steer-options" aria-haspopup="menu" data-icon="down"></button>
+                </span>
                 <button id="send" data-icon="up" aria-label="发送消息 (Enter)"></button>
               </div>
             </div>
