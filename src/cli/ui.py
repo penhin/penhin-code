@@ -1,6 +1,5 @@
 import asyncio
 import json
-import math
 import subprocess
 from bisect import bisect_right
 from concurrent.futures import Future
@@ -13,16 +12,18 @@ from time import monotonic
 from typing import Callable, Protocol, TypeVar
 
 from penhin import CancellationToken, redact_text
-from penhin.capabilities import AudioClip, CapabilityUnavailable, DraftChanged, DraftSnapshot, InvocationExpired
+from penhin.capabilities import AudioClip, CapabilityUnavailable, DraftChanged, DraftSnapshot
 from penhin.commands import InvocationScope
 from penhin.auth import provider_auth_ids, provider_display_name
 from penhin_code.agent.report import command_facts, file_facts
+from penhin_code.audio import finish_recording, validate_duration
 from penhin_code.cli.audio import capture_pcm16
 from penhin_code.cli.completions import InlineCompletion, IssueCompletion
 from penhin_code.cli.spelling import SpellingProcessor, dictionary
 from penhin_code.cli.suggestions import EditorHints
 from penhin_code.config import editor_options, get_language, load_config, save_config
 from penhin_code.interaction import ApprovalFeedback, PlanFeedback, Reply, ToolOutcome
+from penhin_code.local_shell import session_preflight
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import ConditionalCompleter
@@ -1424,39 +1425,8 @@ class _BoundAudioInput:
         self._scope.check()
         self._terminal._check_draft(self._target)
 
-    @staticmethod
-    async def _finish_recording(task, stop=None):
-        """Do not release a device's owner while its native worker is still running."""
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError as cancelled:
-            if stop is not None:
-                stop.set()
-            while not task.done():
-                try:
-                    await asyncio.shield(task)
-                except asyncio.CancelledError:
-                    continue
-                except Exception:
-                    break
-            try:
-                task.result()
-            except (asyncio.CancelledError, InvocationExpired):
-                pass
-            except BaseException as error:
-                # Cancellation still invalidated the invocation, but a device cleanup
-                # failure must remain visible to the user instead of looking successful.
-                raise error from cancelled
-            raise
-
     async def record(self, *, max_seconds: float = 30.0) -> AudioClip:
-        if (
-            isinstance(max_seconds, bool) or not isinstance(max_seconds, (int, float))
-            or not math.isfinite(max_seconds) or not 0 < max_seconds <= 60
-        ):
-            raise ValueError("Recording duration must be a finite number in (0, 60] seconds")
-        if int(max_seconds * 16000) < 1:
-            raise ValueError("Recording duration must allow at least one PCM16 sample")
+        validate_duration(max_seconds)
         stop = Event()
 
         def begin():
@@ -1475,12 +1445,12 @@ class _BoundAudioInput:
         try:
             await self._terminal._ui.acall(begin)
             task = asyncio.create_task(asyncio.to_thread(capture_pcm16, max_seconds, stop, self._scope))
-            clip = await self._finish_recording(task, stop)
+            clip = await finish_recording(task, stop)
         finally:
             stop.set()
             cleanup = asyncio.wrap_future(self._terminal._ui.submit(finish))
             try:
-                await self._finish_recording(cleanup)
+                await finish_recording(cleanup)
             except CapabilityUnavailable:
                 # A closed UI has already invalidated all bound targets.
                 pass
@@ -2276,16 +2246,11 @@ class TerminalInterface:
         session = status_context
 
         def blocked():
-            if (session is None or session.busy or session.steering_active or session.unfinished
-                    or self._prompt_queue and self._prompt_queue.size or session.project and session.project.active_count):
+            if self._prompt_queue and self._prompt_queue.size:
                 return tr("Wait for all tasks to finish before using the shell.", "请等所有任务完成后再使用 Shell。")
-            try:
-                restricted = session.memory_state and session.memory_state.settings.private_inputs
-            except (ValueError, OSError):
-                return tr("Cannot verify workspace access.", "暂时无法核实工作区权限。")
-            if session.planning.active or session.member or restricted:
-                return tr("Shell unavailable in planning or restricted sessions.", "规划中或受限会话不能运行 Shell。")
-            return local_shell.shell_preflight(session.workspace, command)
+            return session_preflight(session, language=get_language()) or local_shell.shell_preflight(
+                session.workspace, command,
+            )
 
         def confirm(choice):
             if choice != "run":
