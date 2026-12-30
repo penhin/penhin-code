@@ -500,7 +500,8 @@ function bindWorkspace() {
   $('#jump-end').onclick = () => {
     scrollEnd()
     const next = $('#pending textarea, #pending button') || input
-    next.focus({ preventScroll: true })
+    // The pending preview has its own scroll area. Reveal the focused control there.
+    next.focus()
   }
   flow.addEventListener('scroll', feedBottom)
   const layout = new ResizeObserver(feedBottom)

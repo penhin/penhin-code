@@ -120,7 +120,10 @@ async function exercise(page, runtime = false) {
             if (!['open', 'member'].includes(command.op)) throw Error('Unexpected team command ' + command.op)
             const approval = (name) => ({
               kind: 'tool_approval', id: name, action: 'edit', paths: [name], allow_session: true,
-              message: '1 file(s), +1 / -0: ' + name + '\n\n+assert session.is_ready()',
+              message: name === 'recover.py'
+                ? '1 file(s), +40 / -0: ' + name + '\n\n' +
+                  Array.from({ length: 40 }, (_, i) => '+assert records[' + i + '].is_ready()').join('\n')
+                : '1 file(s), +1 / -0: ' + name + '\n\n+assert session.is_ready()',
             })
             return {
               session: 'lead', owner: 'lead', mode: 'coordinator', status: 'waiting', title: 'Review session recovery',
@@ -599,6 +602,18 @@ async function exerciseTeam(page, geometry, shot) {
     answer.getBoundingClientRect().bottom <= document.querySelector('#flow').getBoundingClientRect().bottom))
   await shot('coordinator-compact')
   await checkApproval(page, ['Deny', 'Deny with feedback', 'Allow matching calls in this chat', 'Allow once'])
+  // Returning from the end of a long preview must also reveal keyboard focus.
+  await page.press('[aria-controls=request-preview]', 'Enter')
+  await page.locator('#request-preview span:last-child').evaluate((el) => el.scrollIntoView({ block: 'end' }))
+  await page.locator('#flow').evaluate((el) => { el.scrollTop = 0 })
+  await page.waitForSelector('#jump-end:visible')
+  assert.ok(await page.locator('#pending').evaluate((el) => el.scrollTop > el.clientHeight))
+  await page.press('#jump-end', 'Enter')
+  await page.waitForSelector('#pending [aria-controls=request-preview]:focus-visible')
+  await checkApproval(page, ['Deny', 'Deny with feedback', 'Allow matching calls in this chat', 'Allow once'])
+  assert.equal(await page.inputValue('#input'), 'Coordinator draft')
+  await page.keyboard.press('Enter')
+  assert.ok(await page.isHidden('#request-preview'))
   const mode = page.getByRole('button', { name: /Coordinator.*Mode and permissions/ })
   assert.ok(await mode.locator('svg:last-child').isVisible())
   await page.focus('#team-refresh')
