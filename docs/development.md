@@ -51,6 +51,8 @@ penhin --help
 
 [桌面端](../clients/desktop/)使用 Rust 和 Tauri 2，界面资源随 Cargo 构建嵌入。先完成上面的 Python 环境安装，再准备稳定版 Rust 和系统 WebView。Windows 使用 MSVC 工具链和 WebView2 Runtime。Ubuntu 24.04 需要 `build-essential`、`pkg-config`、`libgtk-3-dev`、`libwebkit2gtk-4.1-dev` 和 `librsvg2-dev`。
 
+Linux 或 WSL 下可先用 `pkg-config --modversion atk gtk+-3.0 webkit2gtk-4.1` 检查开发库。缺少开发库时，已有 Playwright 与 Chromium 的环境仍可运行[离线界面预览](../clients/desktop/DESIGN.md#验收)，无需启动 Tauri 或连接模型。
+
 在仓库根目录运行以下命令。省略末尾的 `-- .` 可以在窗口中选择项目。
 
 ```sh
@@ -61,9 +63,17 @@ Rust 按工作区的规范路径管理 Python 子进程，每个工作区有独�
 
 使用 `PENHIN_PYTHON` 时，解释器里的 Penhin Code 需要与桌面脚本同步更新。Code 正式版 `v0.1.2` 还没有桌面历史接口，启动时会提示升级。缺少共享连接选择或 Solo 打开接口时，工作区请求也会提示升级。旧宿主缺少历史查询接口时，关联任务的补丁显示不可用。更新无需迁移会话或统计库。
 
-修改对话协议时，同步检查 Python、Rust 和 WebView 共用的[请求与事件样例](../clients/desktop/tests/chat-protocol.json)。宿主在执行前拒绝混合操作。Rust 收到唯一终帧并确认子进程正常退出后才返回结果。已有会话断流时，界面先重读检查点。重读失败就保留草稿，等待用户刷新，禁止自动重放审批或命令。
+新增操作先核对[跨端能力矩阵](adr/0003-client-parity.md)和[桌面组件规范](../clients/desktop/DESIGN.md)。把可从两个入口触发的行为放在 Code 的公开接口，分别接入命令和桌面请求。先按用户任务确定共享范围。终端专用参数和自动化协议保留各自的验收。桌面既有快捷输入、当前可见操作和后端授权分别测试。Python、Rust 和 WebView 共用[对话事件样例](../clients/desktop/tests/chat-protocol.json)和[操作样例](../clients/desktop/tests/session-actions.json)。Rust 按操作解析字段，Python 复验取值和组合，宿主在执行前核实工作区、会话身份和检查点。单次请求需要唯一终帧和子进程正常退出。常驻请求的终帧绑定工作区、作业编号和原会话。已有会话断流时，界面先重读检查点。重读失败就保留草稿，等待用户刷新，禁止自动重放审批或命令。
+
+交互终端和桌面分别经 `cli/main.py` 和 `InteractiveWorkspace` 进入 [open_interactive](../src/application.py)。Rust 声明 `runtime`，Python 声明 `workspace_runtime` 时，桌面才启用 [live 契约](../clients/desktop/tests/live.json)。一个工作区的常驻进程串行处理 `{job, command}`，控制流为 `{job, control}`，返回 `{job, event}`。会话消息复用旧操作校验。每份控制管道随操作结束失效，EOF 释放调度器、模型和插件。常驻进程保留协调会话与最近一个 Solo，会话授权仍由 ApprovalFlow 按真实调用决定。进程内建议和许可不写入 WebView 存储。
+
+成员由同一 `Coordinator` 分派、暂停和恢复。审批与提问使用成员自己的请求 ID。恢复中断另核对调用和修订号。`process_reports` 统一判断、消费与合并汇报，界面只在当前协调会话空闲时请求下一批。状态、旁问、拼写和补全是独立查询。命令预览票据只允许在原进程消费一次，`run_confirmed_command` 在 Session 写锁内重复检查限制和检查点。插件命令另绑定发布时的注册 ID，录音只对本次显式授权开放。
+
+工作区列表的 `capabilities` 按实际加载的 Code 包声明可用操作。外置旧包缺少能力时不显示相应入口，本地命令也不会改发给模型。每个工作区至多一个常规请求和一个独立查询。旁问使用自己的连接和对话快照，不能通过其管道控制前台任务。会话分支、恢复、压缩和中断核实提交 `expected_revision`。恢复历史使用 `rewind`，保留旧的 `restore` 取消归档。项目专属输入用 `release_input` 解除，版本查询只走偏好接口的 `release`。
 
 桌面端和 CLI 共用 `Session.steering`。收到 `can_steer` 为真的会话事件后，Rust 按任务编号和会话 ID 把 `steer`、`recall` 转到当前子进程。旧宿主仍支持停止。管道写入成功只表示已发出，`steering` 事件确认内核已保存这批输入，`recalled` 只确认成功取回的消息。补充不能答复提问或授予权限。遇到等待时，宿主返回尚未提交的消息编号，界面只在用户明确答复同一请求时带回对应文字。
+
+显式排入下一轮的文本由各入口暂存。两端通过 `Steering.disposition` 判断任务结束后的去向。桌面请求声明 `queue: true` 才会收到 `queue.action` 与 `queue.revision`。只有 `follow_up` 允许发起下一轮，请求必须带原会话和已确认的版本。`reply` 只允许普通补充随原请求的显式答复送达。取消、版本冲突、断线或缺少确认时保留原会话草稿。
 
 Solo 任务报告记录补充的顺序、编号和内容摘要，正文只随会话保存。重开时按任务关联和原始用户消息顺序核对摘要，再把补充投影到该轮的步骤之间。旧报告或证据不完整时保留独立消息。
 
@@ -73,7 +83,9 @@ Solo 任务报告记录补充的顺序、编号和内容摘要，正文只随会
 
 Solo 新任务在已有的会话检查点保存起始消息位置和报告编号。审批、答复和继续执行沿用同一个编号。压缩时只保留能对应到原请求的关联。读取历史通过 `Conversation` 和 `CodingReport` 核对会话、报告和工具调用编号。桌面端按轮显示执行状态、净变化和命令退出码，文件工具的累计编辑量单独展示。旧记录无法可靠对应时保留未知状态，不按消息标题、文件时间或当前工作树补算。原始命令参数、文件摘要和命令输出不进入步骤历史。
 
-历史列表与重开共用[宿主历史查询](../src/agent/history.py)。终端和 JSON 保留唯一前缀和自定义会话目录。桌面按默认目录和完整 ID 打开 Solo，由宿主检查工作区，内核核对本地目录与检查点。归档可读，历史补丁只查未归档的会话。读取不会取得执行权。改名、归档和计划等元数据修改与同会话执行共用写锁，过期答复或待办期间误发的新任务不会改写上一轮的报告。
+历史列表与重开共用[宿主历史查询](../src/agent/history.py)。终端和 JSON 保留唯一前缀和自定义会话目录。桌面按默认目录和完整 ID 打开 Solo 或当前项目的协调会话，由宿主检查工作区，内核核对本地目录与检查点。归档可读，历史补丁只查未归档的会话。读取不会取得执行权。改名、归档和计划等元数据修改与同会话执行共用写锁，过期答复或待办期间误发的新任务不会改写上一轮的报告。
+
+桌面端在首轮请求落盘后用独立的 `generate_title` 请求调用 `Session.generate_title`。每个工作区最多同时运行一个标题请求。它不占用主会话或旁问通道，关闭窗口会回收进程。标题保存在会话目录的 `.title`，与可见首条请求绑定，由 `Conversation` 统一读取，手动名称优先。发布前重查身份和来源，写入不推进对话修订号。归档删除与标题发布共用独立文件锁。Solo 报告的可选 `elapsed_ms` 按实际执行区间累计，旧报告缺失时只展示步骤数。
 
 桌面审阅用独立的只读请求调用 [review.py](../clients/desktop/review.py)，不占用对话任务或加载项目 `.env`。关联任务在结束扫描时只为变化文件补记最终摘要。`Conversation.task_versions` 按会话、可见请求、报告编号和路径核对，摘要留在宿主内。当前 Git 按工作区目录限制路径，最多列出 1000 个文件，按选中的文件读取差异。每侧限 256 KiB、4096 行、每行 8192 字符。二进制、链接或无法核实的历史版本不返回补丁。
 
@@ -87,9 +99,22 @@ uv run --no-sync python -m pytest -q clients/desktop/tests
 node --test clients/desktop/tests/*.test.cjs
 ```
 
-界面测试可在能加载 Playwright 和 Chromium 的 Node.js 环境中运行 `node clients/desktop/tests/workspace.browser.cjs` 和 `node clients/desktop/tests/models.browser.cjs`。前者验证并行对话、审批、重试、归档、附件和应用内更新。后者验证不同工作区的模型、推理强度、订阅和余额。两者均使用模拟宿主。Markdown 渲染使用随包分发的 Marked 和 highlight.js，更新时同步维护[版本和许可](../clients/desktop/ui/vendor/LICENSE.txt)。桌面负责图片格式与大小校验、会话附件和历史展示。桌面通过 `ModelClient.project_user_images` 在可见请求中解析附件引用，内核把 `InputImage` 编成对应服务商的请求。检查点只记录文本和附件引用。文本预算不含图片成本。
+界面测试可在能加载 Playwright 和 Chromium 的 Node.js 环境中运行 `node clients/desktop/tests/workspace.browser.cjs` 和 `node clients/desktop/tests/models.browser.cjs`。前者验证并行对话、审批、重试、归档、附件和应用内更新。后者验证不同工作区的模型、推理强度、订阅和余额。两者均使用模拟宿主。Markdown 渲染使用随包分发的 Marked 和 highlight.js，更新时同步维护[版本和许可](../clients/desktop/ui/vendor/LICENSE.txt)。桌面负责文件选择与预览。Code [attachments](../src/agent/attachments.py) 校验图片格式、大小和归属，分支前复制引用的附件，再整体发布新会话。两个入口通过 `ModelClient.project_user_images` 解析附件引用，内核把 `InputImage` 编成对应服务商的请求。检查点只记录文本和附件引用。文本预算不含图片成本。
 
-在同一 Playwright 环境运行 `PENHIN_PYTHON="$PWD/.venv/bin/python" node clients/desktop/tests/review.browser.cjs` 验证审阅。测试用临时 Git 工作区、离线模型和真实 Python 宿主，模拟 Tauri 桥接和系统操作。可用 `REVIEW_SHOTS` 指向已创建的截图目录。
+同一 Playwright 环境下可运行完整桌面回归。请激活项目虚拟环境，让子进程也能找到 `python`。
+
+```sh
+python -m pytest -q tests/test_package_boundaries.py tests/test_session_actions.py clients/desktop/tests
+export PENHIN_PYTHON="$(command -v python)"
+cargo test --locked --manifest-path clients/desktop/Cargo.toml --no-default-features --lib -- --include-ignored
+for suite in workspace models review actions frame design reading titles runtime hints enhancements; do
+  node "clients/desktop/tests/$suite.browser.cjs" || exit 1
+done
+```
+
+Rust 的 `embedded` 测试使用实际嵌入脚本和隔离的离线模型。`runtime` 从编辑器驱动常驻 Python、真实存储和调度器，验证分派、成员问答、审批落盘、汇报、会话授权、撤回与重开。`hints` 和 `enhancements` 验证补全、拼写、费用确认、草稿、插件与录音生命周期。可选字典和设备未就绪时不能声称实机通过。
+
+`review` 和 `actions` 用临时 Git 工作区、离线模型和真实 Python 宿主，模拟 Tauri 桥接和系统操作。`actions` 覆盖规划、旁问、历史、草稿、项目设置和恢复后重读。`frame` 和 `design` 检查窗口、布局、主题、动效和键盘路径。可将 `REVIEW_SHOTS`、`ACTION_SHOTS`、`FRAME_SHOTS`、`DESIGN_SHOTS` 指向本地截图目录。测试不使用真实账号。
 
 Windows 和 Linux 桌面包使用同一份 PyPI 内核 wheel。打包检查验证模型、额度与本机统计。
 
@@ -167,6 +192,6 @@ uv build
 
 [CI](../.github/workflows/test.yml) 在 Linux、Windows 和 macOS 上运行测试并从仓库外检查已安装的 wheel。联调两份制品时，用实际路径运行 `python tests/wheel_smoke.py --core-wheel CORE_WHEEL --host-wheel HOST_WHEEL`。
 
-其中 `desktop` 作业核对两份平台锁中的内核 wheel 和摘要，将它与本次构建的宿主一起安装，复验跨端恢复、桌面适配器和三组浏览器场景。原生窗口、系统安装和升级仍需按[桌面打包指南](../clients/desktop/packaging/README.md)单独验证。
+其中 `desktop` 作业核对两份平台锁中的内核 wheel 和摘要，将它与本次构建的宿主一起安装，复验跨端恢复、桌面适配器和六组浏览器场景。原生窗口、系统安装和升级仍需按[桌面打包指南](../clients/desktop/packaging/README.md)单独验证。
 
 同步[版本](../pyproject.toml)和 [CHANGELOG](../CHANGELOG.md)。手动运行[发布工作流](../.github/workflows/publish.yml)可验证构建。推送匹配的 `v<版本>` 标签会触发 PyPI 发布和 GitHub Release。

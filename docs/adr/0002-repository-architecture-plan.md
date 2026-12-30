@@ -4,6 +4,8 @@
 
 ## 实施进度
 
+后续跨端能力矩阵和验收顺序见 [0003](0003-client-parity.md)。
+
 | 阶段 | 已落实的边界 | 复验入口与限制 |
 | --- | --- | --- |
 | 0–1　会话写入 | 同一会话的执行与元数据修改共用写锁。重读版本后才可写入，B5 的旧答复无法再覆盖完成报告。 | `tests/agent/test_session_writers.py`、`tests/test_core_host.py`。混用不遵守写锁的旧进程仍有风险。 |
@@ -167,7 +169,11 @@ flowchart TD
     R --> D["Python 桌面适配器 · 聊天 / 设置 / 附件"]
     R --> V["review.py · Git 候选与补丁"]
     D --> S["Session · 编程流程与执行控制"]
-    CLI --> Q["Coordinator · 调度 / 交接 / 工作树"]
+    CLI --> I["Code application · open_interactive"]
+    D --> T["InteractiveWorkspace · 常驻会话"]
+    T --> I
+    I --> S
+    I --> Q["Coordinator · 调度 / 交接 / 工作树"]
     Q --> S
     Q --> H
     CLI --> H
@@ -211,7 +217,7 @@ flowchart TD
 ### C3 必须保持的契约
 
 - **区分身份与状态。** `session_id + revision` 定位检查点，`report_id` 关联一次任务的多次尝试，`call_id` 定位工具，`waiting.id` 定位跨进程审批，`request.id` 定位普通问题或同进程输入。沿用旧键、选项顺序、消息及 ID 算法。`pending + cancelled/failed/limit` 可以并存，`interrupted` 必须先核实。`snapshot(result)` 在有输入请求时显示 waiting，否则可返回本次 result.status。`--status` 与桌面会话按检查点判断。不得把这些状态强行做成相同字符串。
-- **保留客户端差异。** CLI 保留交互、单次、模块、缩写、帮助、现有斜杠命令、插件注册和标准流。`tests/cli/test_commands_simplified.py:RETAINED/RETIRED` 定义当前集合。已发布旧命令 `/language`、`/permission` 的迁移指向 `/settings language`、`/settings permission`，不重启已退役别名。保留 JSON 旧参数、缺参行为和退出码。桌面只开放 Solo、一次审批和显式续跑，不引入协调 UI。
+- **保留客户端差异。** CLI 保留交互、单次、模块、缩写、帮助、现有斜杠命令、插件注册和标准流。`tests/cli/test_commands_simplified.py:RETAINED/RETIRED` 定义当前集合。已发布旧命令 `/language`、`/permission` 的迁移指向 `/settings language`、`/settings permission`，不重启已退役别名。保留 JSON 旧参数、缺参行为和退出码。原 Solo 范围已由 [0003](0003-client-parity.md) 扩展到协作、会话授权和常驻宿主。保留旧桌面桥接的单操作回退。
 - **存储兼容。** 不批量重写旧配置、检查点、报告、输出、图片、项目或任务文件。保存时保留无关配置键。保留 `latest` 和缺少 identity 的旧摘要读取，禁止拿它们补造历史关联。无摘要、歧义或压缩丢失关联均安全降级。版本缺失和有证据的删除分开。检查点恢复不回滚磁盘。入口读取不得激活插件、执行工具或重写会话。
 - **IPC 兼容。** 现有无版本 JSON 行作为基线。聊天请求保留 `op` 和现有可选字段。`run` 需文本或图片，`reply` 绑定请求和决定或回答，`continue` 不能携新任务，`read` 无副作用。设置与 review 使用现有枚举。取消是同一 stdin 的控制行。保留原进度类型、`result` 与 `error.message`。添加可选响应字段前先验证旧消费者忽略、新消费者可缺省。Rust 请求禁未知字段，新增请求字段、事件种类或必填字段必须先部署兼容读取端，必要时才协商能力。嵌入脚本和 Rust 一起验证，外置解释器还要测旧 Python 包。
 - **隐私与预览。** 普通步骤只含经筛选的名称、状态、目标摘要、命令序号/退出码/比较。审批可以按原契约显示已脱敏命令和保存的预览，不能从当前工作树重造。拟补充可选结构化统计，仅在已有可信数据时生成，旧标题解析只作显示回退。工具正文、日志、凭据、指纹、检查点和私有推理不进入普通步骤。原始诊断和显式审阅仍是不同用途。
