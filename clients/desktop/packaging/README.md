@@ -95,9 +95,9 @@ uv run --script clients/desktop/packaging/update_manifest.py \
 修改项目运行时依赖后，分别生成并审查两个平台的 wheel 锁文件，核对重合依赖的版本和平台差异。
 
 ```sh
-uv pip compile pyproject.toml --python-version 3.14 --python-platform x86_64-pc-windows-msvc \
+uv pip compile pyproject.toml --extra spell --python-version 3.14 --python-platform x86_64-pc-windows-msvc \
   --only-binary=:all: --no-header --no-annotate -o clients/desktop/packaging/pylock.toml
-uv pip compile pyproject.toml --python-version 3.14 --python-platform x86_64-manylinux_2_39 \
+uv pip compile pyproject.toml --extra spell --python-version 3.14 --python-platform x86_64-manylinux_2_39 \
   --only-binary=:all: --no-header --no-annotate -o clients/desktop/packaging/pylock.linux.toml
 ```
 

@@ -194,6 +194,11 @@ version = "2.21.1"
 wheels = [{ url = "https://files.pythonhosted.org/packages/1e/69/7571ad1e4f4bc84a53d917d18e4cf0b75c2c71b2ee5baeb44637a91c47f6/pygments-2.21.1-py3-none-any.whl", upload-time = 2026-12-22T15:21:59Z, size = 1256096, hashes = { sha256 = "25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6" } }]
 
 [[packages]]
+name = "pyspellchecker"
+version = "0.9.1"
+wheels = [{ url = "https://files.pythonhosted.org/packages/7f/3b/558bc6def007152f0128ff0c8a6825708ac22bafdb295dc85cbec1f6ec22/pyspellchecker-0.9.1-py3-none-any.whl", upload-time = 2026-10-10T16:13:29Z, size = 7237189, hashes = { sha256 = "c79b144b4bad20024bf489ad3ffd96b76f3f53439e9fa59ac607896352852f3d" } }]
+
+[[packages]]
 name = "python-dotenv"
 version = "1.2.5"
 wheels = [{ url = "https://files.pythonhosted.org/packages/d8/a4/fcf237989bf55cbec89815d0520bc804748ff216537b905b8bc1efa902b6/python_dotenv-1.2.5-py3-none-any.whl", upload-time = 2026-12-26T03:55:11Z, size = 25450, hashes = { sha256 = "073c49d7fb901a4825ab4a42bb8c4b18e1a13b7b920344888a6f40dc1f9ae300" } }]

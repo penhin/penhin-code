@@ -30,7 +30,9 @@ for provider in host["provider_auth_ids"]():
 os.environ.update(DEEPSEEK_API_KEY="test-only", LLM_PROVIDER="deepseek", MODEL_ID="deepseek-flash")
 with chdir(home):
     catalog = host["dispatch"]({"op": "list"}, io.StringIO())
+    spelling = host["dispatch"]({"op": "spelling", "text": "Check speling"}, io.StringIO())
 assert catalog["models"] and not catalog["sessions"]
+assert spelling["available"] and spelling["mistakes"][0]["correction"] == "spelling"
 models = {(m["provider"], m["model"]): m for m in catalog["models"]}
 assert models["deepseek", "deepseek-flash"]["method"] == "api_key"
 for provider in ("openai", "openai-codex"):
