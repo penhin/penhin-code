@@ -2,11 +2,10 @@
 
 import argparse
 import asyncio
-import json
 import logging
 import os
 import sys
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
@@ -17,19 +16,21 @@ from penhin_code.cli.commands import (
     CommandRouter, LocalCommandCompleter, PluginInvocation,
     is_local_command,
 )
+from penhin_code.application import open_interactive
 from penhin_code.config import get_version
 from penhin_code.interaction import Reply
-from penhin_code.coordinator.scheduler import Coordinator, ThreadInfo
+from penhin_code.coordinator.scheduler import Coordinator
 from penhin_code.agent.history import Conversation, workspace_conversations
 from penhin_code.agent.session import (
-    WORKER_REPORT_PREFIX, Session, Steering, load_session, open_session, session_store,
+    Session, Steering, load_session, open_session, session_store,
 )
 from penhin_code.permissions import PERMISSION_CYCLE, configured_permission_mode
-from penhin import AuthenticationRequired, Command, InterruptedTool, PluginRuntime, SessionConflict
+from penhin import AuthenticationRequired, InterruptedTool, SessionConflict
 from penhin.auth import provider_auth_ids, provider_display_name
 from penhin.capabilities import AudioInput, DraftEditor
 from penhin_code.models import ModelManager, ProjectConnectionError
 from penhin_code.modules import discover_enhancements
+from penhin_code.enhancements import SessionPlugins
 from penhin_code.tools.workspace import Workspace
 from penhin_code.cli import outputs, threads, ui
 from penhin_code.cli.audio import audio_available
@@ -204,6 +205,10 @@ class _QueuedPluginCommand:
     target: object
 
 
+class _ReportReady:
+    """Wake the prompt loop. Report ownership stays with the Coordinator."""
+
+
 class _PromptQueue:
     """Inputs owned by the terminal worker, including bound plugin commands."""
 
@@ -212,7 +217,7 @@ class _PromptQueue:
         self._identifiers = count(1)
         self._items: OrderedDict[int, str | _QueuedPluginCommand] = OrderedDict()
         self._steering: Steering | None = None
-        self._reports: deque[ThreadInfo] = deque()
+        self._notified = False
         self._condition = Condition()
         self._closed = False
         self._escapes: list[float] | None = None
@@ -241,28 +246,28 @@ class _PromptQueue:
             # Never withdraw a foreground query once another input has joined it.
             self._escapes = None
             if (self._steering is not None and not follow_up
-                    and isinstance(prompt, str) and not prompt.startswith("/")):
+                    and isinstance(prompt, str) and Steering.accepts(prompt)):
                 self._steering.submit(prompt, urgent=urgent)
                 return "urgent" if urgent else "steer"
             self._items[next(self._identifiers)] = prompt
             self._condition.notify()
             return "queued" if self._steering is not None else None
 
-    def report(self, info: ThreadInfo):
+    def wake(self):
         with self._condition:
             if not self._closed:
-                self._reports.append(info)
+                self._notified = True
                 self._condition.notify()
 
-    def next(self, *, reports=False) -> str | _QueuedPluginCommand | list[ThreadInfo] | None:
+    def next(self, *, reports=False) -> str | _QueuedPluginCommand | _ReportReady | None:
         with self._condition:
-            self._condition.wait_for(lambda: self._items or self._closed or reports and self._reports)
+            self._condition.wait_for(lambda: self._items or self._closed or reports or self._notified)
             if self._closed:
                 return None
             if self._items:
                 return self._items.popitem(last=False)[1]
-            batch = [self._reports.popleft() for _ in range(min(len(self._reports), 4))]
-            return batch
+            self._notified = False
+            return _ReportReady()
 
     @staticmethod
     def _follow_up(item: str | _QueuedPluginCommand) -> ui.PendingPrompt:
@@ -477,9 +482,9 @@ def main(argv=None) -> int | None:
     adapter = TerminalAgentAdapter()
     router = CommandRouter()
     capabilities = (DraftEditor, AudioInput) if audio_available() else (DraftEditor,)
-    plugins = PluginRuntime(
+    plugins = SessionPlugins(
         supported_capabilities=() if args.once else capabilities,
-        contribution_handlers={Command: router},
+        commands=router,
     )
     context = _session_for_args(args, plugins=plugins, on_event=adapter.emit)
 
@@ -514,15 +519,12 @@ def main(argv=None) -> int | None:
             threads.show_thread(context.project, info)
         finally:
             if info.reports:
-                pending.report(info)
+                pending.wake()
 
     if context.project:
         context.project.progress = lambda info: threads.show_thread(context.project, info)
         context.project.display = lambda info, expanded: threads.show_thread(context.project, info, expanded=expanded)
         context.project.notify = notify
-
-    def accept_reports():
-        return context.mode == "coordinator" and context.can_start_task and not context.planning.active
 
     def run_foreground(prompt=None, *, allow_retraction=True):
         def retract(*, from_pause=False):
@@ -536,31 +538,30 @@ def main(argv=None) -> int | None:
                 ui.print_info(tr("Withdrawn: {query}", "已撤回：{query}", query=terminal_text(prompt)))
             return True
 
-        result = None
+        completed = False
         try:
             with context.steering(pending.start_task()):
                 result = drive_session(
                     context, prompt, adapter=adapter, retract=retract if allow_retraction and prompt else None,
                 )
+                if result is not None:
+                    completed = Steering.disposition(result.status, context.next_action()) == "follow_up"
         finally:
-            unsent = pending.finish_task(result is not None and result.status == "complete")
+            unsent = pending.finish_task(completed)
             if unsent:
                 ui.restore_prompt(unsent)
-        if (prompt and result is not None and result.status == "complete" and not pending.size
-                and ui.active_terminal is not None):
+        if prompt and completed and not pending.size and ui.active_terminal is not None:
             ui.active_terminal.suggest(context)
 
     def process_prompts() -> None:
-        while (prompt := pending.next(reports=accept_reports())) is not None:
+        project = context.project
+        while (prompt := pending.next(reports=project and project.can_report(context))) is not None:
             try:
-                if isinstance(prompt, list):
-                    try:
-                        with context.project.worker_reports(prompt) as reports:
-                            if reports:
-                                drive_session(context, WORKER_REPORT_PREFIX +
-                                              json.dumps(reports, ensure_ascii=False), adapter=adapter)
-                    finally:
-                        threads.present_decisions(context.project, prompt)
+                if isinstance(prompt, _ReportReady):
+                    project.process_reports(
+                        context, drive=lambda query: drive_session(context, query, adapter=adapter),
+                        present=lambda updates: threads.present_decisions(project, updates),
+                    )
                     continue
                 if isinstance(prompt, _QueuedPluginCommand):
                     router.invoke_plugin(
@@ -759,26 +760,34 @@ def _show_project_settings(keys: tuple[str, ...]) -> None:
 
 
 def _session_for_args(args, *, plugins=None, on_event=None):
-    try:
-        project = None if args.once else Coordinator(args.workspace, args.state_dir)
-        core = (project.open(args.resume, mode=args.mode) if project else
-                open_session(args.workspace, args.resume, args.state_dir))
-    except (KeyError, ValueError) as error:
-        raise SystemExit(tr("Session resume failed: {error}", "会话恢复失败：{error}", error=error)) from error
-    mode = configured_permission_mode()
+    project = None
     manager = ModelManager(on_project_settings=_show_project_settings)
     try:
         try:
+            if not args.once:
+                project = Coordinator(args.workspace, args.state_dir)
+                return open_interactive(
+                    project, manager, reference=args.resume, mode=args.mode,
+                    permission_mode=configured_permission_mode(), plugins=plugins, on_event=on_event,
+                    initialize=True, on_connection_error=lambda error: print(error, file=sys.stderr, flush=True),
+                )
+            core = open_session(args.workspace, args.resume, args.state_dir)
+        except (KeyError, ValueError) as error:
+            raise SystemExit(tr("Session resume failed: {error}", "会话恢复失败：{error}", error=error)) from error
+        mode = configured_permission_mode()
+        try:
             manager.initialize(required=False)
         except ProjectConnectionError as error:
-            if args.once and not is_local_command(" ".join(args.once)):
+            if not is_local_command(" ".join(args.once)):
                 raise SystemExit(str(error)) from None
             print(error, file=sys.stderr, flush=True)
         return Session(
             core, permission_mode=mode, runtime=manager,
-            plugins=plugins, on_event=on_event, workspace=Workspace(args.workspace), project=project,
+            plugins=plugins, on_event=on_event, workspace=Workspace(args.workspace),
         )
     except BaseException:
+        if project:
+            project.close()
         manager.close()
         raise
 

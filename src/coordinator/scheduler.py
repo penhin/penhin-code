@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import subprocess
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -14,11 +16,17 @@ from threading import RLock
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from penhin import ModelClient, redact_text, safe_value, tool
+from penhin import ModelClient, RunResult, redact_text, safe_value, tool
 from penhin import Session as CoreSession
-from penhin_code.agent.context import visible_requests
-from penhin_code.agent.history import Conversation, conversation_status, session_title
-from penhin_code.agent.session import Session, load_session, session_store
+from penhin_code.agent.context import WORKER_REPORT_PREFIX, visible_requests
+from penhin_code.agent.history import (
+    Conversation,
+    checked_session_store,
+    conversation_status,
+    session_title,
+)
+from penhin_code.agent.session import NextAction, Session, load_session, session_store
+from penhin_code.atomic_io import local_state_path
 from penhin_code.coordinator.project import ProjectSettings, ProjectState
 from penhin_code.coordinator.tasks import (
     MAX_PLAN_TASKS,
@@ -60,6 +68,7 @@ class ThreadInfo:
     archived: bool = False
     delivery: Literal["delivered", "incomplete"] | None = None
     completed_plan: tuple[str, ...] = ()
+    revision: int | None = None
 
     def brief(self):
         item = {"id": self.id, "name": self.name, "status": self.status, "managed": self.managed}
@@ -76,6 +85,39 @@ class ThreadInfo:
         if self.report_batch is not None:
             return self.report_batch
         return (self,) if self.status in {"complete", "failed", "waiting", "interrupted"} else ()
+
+
+def _belongs_to(metadata: dict, root: Path, owner: str) -> bool:
+    return bool(owner and metadata.get("workspace") == str(root) and metadata.get("coordinator_id") == owner
+                and not metadata.get("coordinator") and not metadata.get("archived"))
+
+
+def saved_workers(root: Path) -> list[dict]:
+    """List persisted workers of the selected project without opening a scheduler."""
+    root = root.resolve()
+    store = checked_session_store(root)
+    project = ProjectState.open_local(root, store.directory)
+    if not project.path.exists() or not (owner := project.settings.coordinator_id):
+        return []
+    try:
+        metadata = store.load_local(owner).state.metadata
+    except (KeyError, OSError, ValueError):
+        return []
+    if (metadata.get("workspace") != str(root) or metadata.get("coordinator") is not True
+            or metadata.get("archived")):
+        return []
+    rows = []
+    for core in store.iter_local():
+        state = core.state
+        metadata = state.metadata
+        if not _belongs_to(metadata, root, owner):
+            continue
+        try:
+            info = Coordinator._saved_thread(core, state, local_root=root)
+        except (AttributeError, KeyError, OSError, ValueError, TypeError):
+            continue
+        rows.append(info.brief())
+    return rows
 
 
 @dataclass
@@ -120,6 +162,8 @@ class Coordinator:
         self._active: dict[str, _Work] = {}
         self._queued: deque[str] = deque()
         self._held_reports: dict[str, list[ThreadInfo]] = {}
+        self._reports: deque[ThreadInfo] = deque()
+        self._local = False
         self._recent: dict[str, dict] = {}
         self._grants: dict[str, ApprovalFlow] = {}
         self._waiting_claims: dict[str, FileClaims] = {}
@@ -130,6 +174,26 @@ class Coordinator:
         self.tools = self._tools()
         self.permission_mode = "default"
         self.model = None
+
+    @classmethod
+    def open_local(cls, root: Path, *, notify=None) -> Coordinator:
+        """Preflight persisted project, plan and session paths before starting a desktop runtime."""
+        root = root.resolve()
+        store = checked_session_store(root)
+        state = ProjectState.open_local(root, store.directory)
+        settings = state.settings
+        # Both the plan and its advisory lock must stay inside this workspace.
+        for path in store.directory.glob(".tasks-*"):
+            if path.suffix.lower() in {".json", ".lock"}:
+                local_state_path(root, path)
+        if owner := settings.coordinator_id:
+            metadata = store.load_local(owner).state.metadata
+            if (metadata.get("workspace") != str(root) or metadata.get("coordinator") is not True
+                    or metadata.get("archived")):
+                raise ValueError("Expected the active Coordinator in this workspace")
+        project = cls(root, notify=notify)
+        project._local = True
+        return project
 
     @property
     def settings(self) -> ProjectSettings:
@@ -291,6 +355,50 @@ class Coordinator:
     def reporting(self) -> bool:
         return self._questions is not None
 
+    @property
+    def has_reports(self) -> bool:
+        """A worker publishes its final report before releasing the scheduler lock."""
+        with self._lock:
+            return bool(self._reports)
+
+    def can_report(self, session: Session) -> bool:
+        return (
+            self.has_reports and not self._closed and not self.reporting and not session.busy
+            and session.project is self and self.mode == "coordinator"
+            and self.settings.coordinator_id == session.core.id
+            and session.can_start_task and not session.planning.active
+        )
+
+    def process_reports(
+        self, session: Session, *, drive: Callable[[str], RunResult | None] | None = None,
+        present: Callable[[list[ThreadInfo]], None] | None = None,
+    ) -> RunResult | None:
+        """Consume one bounded batch on the foreground thread, after user input.
+
+        Human decisions stay on the worker. Only current clarification questions
+        can be answered from the Coordinator's context during this turn.
+        """
+        if not self.can_report(session):
+            return None
+
+        def process():
+            with self._lock:
+                if (self.mode != "coordinator" or self.settings.coordinator_id != session.core.id
+                        or not session.can_start_task or session.planning.active):
+                    return None
+                updates = [self._reports.popleft() for _ in range(min(len(self._reports), MAX_WORKERS))]
+            try:
+                with self.worker_reports(updates) as reports:
+                    if reports:
+                        prompt = WORKER_REPORT_PREFIX + json.dumps(reports, ensure_ascii=False)
+                        return (drive or session.run)(prompt)
+            finally:
+                if present:
+                    present(updates)
+            return None
+
+        return session.control(process)
+
     @contextmanager
     def worker_reports(self, updates: list[ThreadInfo]):
         """Expose only new ask_user questions for the duration of one reporting turn."""
@@ -329,11 +437,18 @@ class Coordinator:
             self._failed_reports = frozenset()
 
     def set_worker_model(self, selection: tuple[str, str, str | None] | None):
-        with self.state.edit() as settings:
-            settings.worker_model = selection
+        self.state.set_worker_model(selection)
+
+    def _session(self, reference: str):
+        if not self._local:
+            return load_session(self.store, reference, self.root)
+        core = self.store.load_local(reference)
+        if core.id != reference or core.state.metadata.get("workspace") != str(self.root):
+            raise ValueError("Expected a session in this workspace")
+        return core
 
     def _load(self, reference: str):
-        core = load_session(self.store, reference, self.root)
+        core = self._session(reference)
         if core.id == self.settings.coordinator_id or core.state.metadata.get("coordinator"):
             raise ValueError("Select a coding session, not the project conversation")
         return core
@@ -344,6 +459,10 @@ class Coordinator:
                 if core.id in self._queued:
                     return work.queued_info()
                 return ThreadInfo(core.id, work.name, "running")
+        return self._saved_thread(core, state, local_root=self.root if self._local else None)
+
+    @staticmethod
+    def _saved_thread(core, state, *, local_root: Path | None = None) -> ThreadInfo:
         status = conversation_status(core.inspect(), state.metadata)
         if status == "pending" or (status == "complete" and state.metadata.get("queued_task")):
             status = "paused"
@@ -353,9 +472,23 @@ class Coordinator:
         delivery = None
         if plan_id := state.metadata.get("task_plan"):
             try:
-                plan = TaskPlan.load(self.store.directory, plan_id)
+                directory = core.store.directory
+                if local_root is not None:
+                    if not isinstance(plan_id, str):
+                        raise ValueError("Expected a saved plan ID")
+                    path = TaskPlan.path(directory, plan_id)
+                    if not local_state_path(local_root, path):
+                        raise ValueError("Missing plan")
+                    local_state_path(local_root, path.with_suffix(".lock"))
+                plan = TaskPlan.load(directory, plan_id)
                 name = plan.title(core.id)
                 blocked_by = plan.blocked_by(name)
+                if local_root is not None:
+                    for title in blocked_by:
+                        parent = core.store.load_local(plan.tasks[title].session_id).state.metadata
+                        if (parent.get("workspace") != str(local_root) or parent.get("task_plan") != plan_id
+                                or parent.get("coordinator_id") != state.metadata["coordinator_id"]):
+                            raise ValueError("Invalid dependency")
                 if blocked_by and state.metadata.get("queued_task") and not plan.tasks[name].paused:
                     status = "blocked"
                 if status == "complete":
@@ -366,6 +499,8 @@ class Coordinator:
                     else:
                         delivery = "delivered"
             except (OSError, ValueError, KeyError) as error:
+                if local_root is not None:
+                    raise
                 # A lost assignment must not prevent opening the rest of the workspace.
                 return ThreadInfo(core.id, name, "failed", redact_text(str(error)))
         return ThreadInfo(core.id, name, status, summary, managed=bool(state.metadata.get("coordinator_id")),
@@ -376,12 +511,78 @@ class Coordinator:
         core = self._load(reference)
         return self._describe(core, core.state)
 
+    def members(self) -> list[ThreadInfo]:
+        """Live cards and saved decisions owned by this Coordinator, excluding Solo history."""
+        owner = self.settings.coordinator_id
+        if not owner or self.mode != "coordinator":
+            return []
+        result = []
+        for core in self.store.iter_local():
+            state = core.state
+            if _belongs_to(state.metadata, self.root, owner):
+                result.append(replace(self._describe(core, state), revision=state.revision))
+        return result
+
+    def _member(self, identifier: str, expected_revision: int | None = None):
+        if self._closed or self.mode != "coordinator" or not isinstance(identifier, str):
+            raise ValueError("Expected a current Coordinator member")
+        try:
+            core = self.store.load_local(identifier)
+        except (KeyError, OSError, ValueError) as error:
+            raise ValueError("Unknown project member") from error
+        state = core.state
+        if core.id != identifier or not _belongs_to(state.metadata, self.root, self.settings.coordinator_id):
+            raise ValueError("Expected a current Coordinator member")
+        if expected_revision is not None and (type(expected_revision) is not int or expected_revision != state.revision):
+            raise ValueError("Member checkpoint has changed")
+        return core, self._describe(core, state)
+
+    def member_action(self, identifier: str) -> NextAction:
+        """Never offer a decision while its previous answer is queued or running."""
+        with self._lock:
+            core, info = self._member(identifier)
+            if info.status in {"waiting", "interrupted"}:
+                with self.review(identifier) as session:
+                    return session.next_action()
+            return NextAction(identifier, core.state.revision, info.status, None, None)
+
+    def reply_member(self, identifier: str, request_id: str, *, text: str | None = None,
+                     approved: bool | None = None, feedback: str | None = None,
+                     for_session: bool = False) -> None:
+        """Only the exact worker's decision can authorize a tool. Text cannot grant access."""
+        with self._lock:
+            request = self.member_action(identifier).request
+            if request is None or request.id != request_id:
+                raise ValueError("Input request is stale or belongs to another member")
+            if request.kind == "tool_approval":
+                if text is not None or approved is None:
+                    raise ValueError("Expected an explicit permission decision")
+                answer = Session.permission_reply(request, approved=approved, for_session=for_session, feedback=feedback)
+            else:
+                if (approved is not None or feedback is not None or for_session is not False
+                        or not isinstance(text, str) or not text.strip()):
+                    raise ValueError("Expected a nonempty answer to the member's question")
+                answer = text
+            self.reply(identifier, request_id, answer)
+
+    def pause_member(self, identifier: str, *, expected_revision: int | None = None) -> None:
+        with self._lock:
+            self._member(identifier, expected_revision)
+            self.stop(identifier)
+
+    def resume_member(self, identifier: str, *, expected_revision: int | None = None) -> None:
+        with self._lock:
+            self._member(identifier, expected_revision)
+            self.resume(identifier)
+
     def sessions(self, *, query: str = "", include_archived: bool = False,
                  offset: int = 0, limit: int | None = None) -> list[ThreadInfo]:
         result = []
         needle = query.strip().casefold()
-        for identifier in self.store.list():
-            core = CoreSession.load(self.store, identifier)
+        sessions = self.store.iter_local() if self._local else (
+            CoreSession.load(self.store, identifier) for identifier in self.store.list()
+        )
+        for core in sessions:
             state = core.state
             if state.metadata.get("workspace") != str(self.root) or state.metadata.get("coordinator"):
                 continue
@@ -586,7 +787,8 @@ class Coordinator:
             self._queued.remove(identifier)
             self._active.pop(identifier)
             update = self._batch_report(work, ThreadInfo(identifier, work.name, "paused"))
-        self._publish(update)
+            self._record(update)
+        self._notify(update)
 
     def prioritize(self, reference: str):
         identifier = self._load(reference).id
@@ -645,10 +847,9 @@ class Coordinator:
         # "running" or change a pending approval by writing a new checkpoint.
         for identifier in self.settings.recent_ids[-MAX_RECENT_THREADS:]:
             try:
-                core = CoreSession.load(self.store, identifier)
+                core = self._session(identifier)
                 state = core.state
-                if (state.metadata.get("workspace") == str(self.root) and state.metadata.get("coordinator_id")
-                        and not state.metadata.get("archived")):
+                if _belongs_to(state.metadata, self.root, self.settings.coordinator_id):
                     self._recent[identifier] = self._describe(core, state).brief()
             except (KeyError, ValueError, OSError):
                 logger.warning("Could not restore a recent project session")
@@ -672,8 +873,17 @@ class Coordinator:
             except (OSError, ValueError) as error:
                 logger.warning("Could not save recent session order (%s)", type(error).__name__)
 
-    def _publish(self, info: ThreadInfo):
+    def _record(self, info: ThreadInfo):
         self._track(info)
+        if info.reports:
+            self._reports.append(info)
+
+    def _publish(self, info: ThreadInfo):
+        with self._lock:
+            self._record(info)
+        self._notify(info)
+
+    def _notify(self, info: ThreadInfo):
         callback = self.progress if info.status in {"queued", "blocked", "running"} else self.notify
         try:
             callback(info)
@@ -932,7 +1142,8 @@ class Coordinator:
                     work.claims.close()
             self._schedule()
             update = self._batch_report(work, info)
-        self._publish(update)
+            self._record(update)
+        self._notify(update)
 
     def close(self):
         with self._lock:
@@ -951,7 +1162,7 @@ class Coordinator:
         """Explicit resumes take precedence. A normal Solo launch still starts fresh."""
         selected = self.settings
         if reference:
-            core = load_session(self.store, reference, self.root)
+            core = self._session(reference)
             if core.id in self._active:
                 raise ValueError("Session is running in the background")
             target = "coordinator" if core.state.metadata.get("coordinator") else "solo"
@@ -967,7 +1178,7 @@ class Coordinator:
             )
             if mode == "solo" and identifier in self._active:
                 identifier = None  # The previous Solo is now a worker. Keep it running.
-            core = load_session(self.store, identifier, self.root) if identifier else None
+            core = self._session(identifier) if identifier else None
         if mode == "solo" and core:
             metadata = core.state.metadata
             if metadata.get("queued_task") or metadata.get("queued_followup") or TaskPlan.pending_for(core):
@@ -977,22 +1188,17 @@ class Coordinator:
         if core is None:
             metadata = {"workspace": str(self.root)}
             if mode == "coordinator":
-                metadata.update(name="Coordinator", coordinator=True)
+                # The default display label must not look like an explicit rename.
+                metadata["coordinator"] = True
             core = CoreSession(self.store, metadata=metadata)
         if bool(core.state.metadata.get("coordinator")) != (mode == "coordinator"):
             raise ValueError("Incorrect project conversation ID")
         if mode == "coordinator":
             if current_id or selected.mode != mode or core.id != selected.coordinator_id:
-                with self.state.edit() as settings:
-                    settings.mode = mode
-                    settings.coordinator_id = core.id
-                    if current_id:
-                        settings.solo_id = current_id
+                self.state.remember_mode(mode, coordinator_id=core.id, solo_id=current_id)
             if not self._recent:
                 self._restore_recent()
         elif current_id or selected.mode != mode and not reference:
-            with self.state.edit() as settings:
-                settings.mode = mode
-                settings.solo_id = core.id
+            self.state.remember_mode(mode, solo_id=core.id)
         self.mode = mode
         return core
