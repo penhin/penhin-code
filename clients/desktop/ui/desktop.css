@@ -1,4 +1,4 @@
-/* Shared primitives and surfaces. See ../DESIGN.md for component contracts. */
+/* Shared primitives and surfaces. See ../../../docs/development.md#桌面界面. */
 :root {
   color-scheme: light;
   --paper: #fcfdff;
