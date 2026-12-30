@@ -3,6 +3,21 @@ import json
 from penhin import Context
 
 from penhin_code.agent.context import RequestInputs, mark_message_snipped, messages_for_api, prepare_context
+from tests.helpers import Provider, call, text
+
+
+def test_reply_guidance_is_shared_without_filtering_requested_detail(open_project):
+    answer = "Example\n\n```text\n" + "same line\n" * 100 + "```\n\nIntegration checks failed. Deployment unverified."
+    provider = Provider(call("read", {"path": "."}), text(answer), text(answer))
+    session = open_project(provider=provider)
+    for mode in ("solo", "coordinator"):
+        if session.mode != mode:
+            session.switch_mode(mode)
+        assert session.run("Give the complete example and check results.").text == answer
+
+    for request in provider.requests:
+        assert request.system.count("Lead with the result") == 1
+        assert "unverified" in request.system and "repeated summaries" in request.system
 
 
 def test_worker_request_uses_only_the_supplied_assignment_and_selected_decisions():
