@@ -34,13 +34,9 @@ with closing(Coordinator(root)) as coordinator:
     open_session(root).update_metadata(name="audit", coordinator_id=owner.id, queued_task="private assignment")
     coordinator.state.set_worker_model(("openai", "offline-worker", None))
 `], { cwd: workspace, env })
-  const offline = `import sys
-def prohibit_network(event, args):
-    if event in ("socket.connect", "socket.getaddrinfo", "urllib.Request"):
-        raise RuntimeError("Unexpected network access in an offline desktop action")
-sys.addaudithook(prohibit_network)
-` + execFileSync(python, [
-    ...flags, 'import runpy, sys; print(runpy.run_path(sys.argv[1])["OFFLINE"])', join(__dirname, 'test_host.py'),
+  const offline = execFileSync(python, [
+    ...flags, 'import runpy, sys; f = runpy.run_path(sys.argv[1]); print(f["NETWORK_GUARD"] + f["OFFLINE"])',
+    join(__dirname, 'test_host.py'),
   ], { cwd: workspace, env, encoding: 'utf8' })
 
   function execute(request) {

@@ -20,6 +20,20 @@ if EXTERNAL_012:
     HOST_PYTHONS.append(EXTERNAL_012)
     HOST_PAIRS.extend([(EXTERNAL_012, sys.executable), (sys.executable, EXTERNAL_012)])
 PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aL8AAAAASUVORK5CYII="
+NETWORK_GUARD = r"""
+import socket, sys
+def prohibit_network(event, args):
+    if event not in ("socket.connect", "socket.getaddrinfo", "urllib.Request"):
+        return
+    # On Windows asyncio uses a loopback socket pair to wake its event loop.
+    # Keep blocking even loopback connections made by application code.
+    pair = getattr(socket, "_fallback_socketpair", None)
+    if (sys.platform == "win32" and event == "socket.connect" and pair
+            and sys._getframe(1).f_code is pair.__code__ and args[1][0] == "127.0.0.1"):
+        return
+    raise RuntimeError("Network access in offline test")
+sys.addaudithook(prohibit_network)
+"""
 OFFLINE = r"""
 import json, os
 from importlib.metadata import version

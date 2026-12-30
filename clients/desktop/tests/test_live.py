@@ -11,16 +11,12 @@ import time
 import pytest
 
 from penhin_code.agent.session import Session, open_session
-from test_host import HOST, OFFLINE, invoke
+from test_host import HOST, NETWORK_GUARD, OFFLINE, invoke
 
 
-LIVE_OFFLINE = OFFLINE.replace("import runpy, sys", r'''
+LIVE_OFFLINE = NETWORK_GUARD + OFFLINE.replace("import runpy, sys", r'''
 import runpy, sys
 from penhin_code.agent.context import WORKER_REPORT_PREFIX
-def offline(event, args):
-    if event in ("socket.connect", "socket.getaddrinfo", "urllib.Request"):
-        raise RuntimeError("Network access in offline test")
-sys.addaudithook(offline)
 original = Offline.stream_message
 def collaboration(self, request, callback):
     last = request.messages[-1]["content"]
