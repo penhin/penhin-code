@@ -23,12 +23,16 @@ function actionCommands() {
   if (supports('status')) items.push(['/status', tr('会话状态', 'Chat status'), showSessionStatus, 'activity'])
   if (supports('aside')) items.push(['/btw', tr('旁问', 'Side question'), () => askAside(), 'message'])
   if (supports('history')) items.push(['/chat', tr('会话管理', 'Manage chat'), () => threadMenu($('#more'), project, active), 'branch'])
+  if (liveEnabled(project) && supports('spelling'))
+    items.push(['/settings editor', tr('草稿与拼写', 'Draft and spelling'), () => showEditorSettings(), 'edit'])
   if (supports('skills')) items.push(['/skill:', tr('工作区技能', 'Workspace skills'), showSkills, 'files'])
   if (supports('project')) {
     items.push(['/memory', tr('项目记忆', 'Project memory'), () => projectPanel('memory'), 'note'])
     items.push(['/access', tr('专属输入', 'Private inputs'), () => projectPanel('access'), 'shield'])
   }
   if (supports('workers') || liveEnabled(project)) items.push(['/mode', tr('切换会话模式', 'Switch mode'), liveEnabled(project) ? modeMenu : () => workersPanel(), 'mode'])
+  if (liveEnabled(project) && supports('editor') && active?.id)
+    items.push(['/editor', tr('后续建议 · 可能产生费用', 'Follow-up · may cost extra'), () => showEditorSuggestions(), 'note'])
   if (supports('modules')) items.push(['/module', tr('已安装模块', 'Module catalog'), showModules, 'box'])
   for (const key of ['/login', '/logout'])
     items.push([key, tr('模型与账户', 'Models and accounts'), () => settings('models'), 'settings'])
@@ -89,9 +93,14 @@ function dispatchLiveAction(text) {
 
 function dispatchAction(text) {
   if (terminalInput(text)) {
+    if (liveEnabled(project)) {
+      confirmLocalCommand(text)
+      return true
+    }
     notify(tr('本地命令请在终端运行。草稿已保留，未发送给模型。', 'Run local commands in the terminal. Draft kept and nothing sent to the model.'))
     return true
   }
+  if (liveEnabled(project) && supports('enhancements') && isActionText(text) && dispatchPlugin(text)) return true
   if (!isActionText(text) || commands().some(([key]) => key === text)) return false
   if (text.startsWith('/skill:') && supports('skills')) return false
   if (dispatchLiveAction(text)) return true
@@ -316,6 +325,7 @@ function showModules() {
     note.textContent = tr('已发现的能力', 'Discovered capabilities') + ' · ' + (data.capabilities.join(', ') || '—') +
       (liveEnabled(project) && supports('enhancements') ? '' : tr('。安装与启用请使用终端。', '. Install and enable from the terminal.'))
     panel.append(note)
+    if (liveEnabled(project) && supports('enhancements') && active?.id) appendEnhancements(panel)
   })
 }
 

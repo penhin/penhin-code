@@ -1,0 +1,72 @@
+#menu[data-anchor='editor-hints'] button > span {
+  font-family: var(--mono);
+}
+#menu[data-anchor='editor-hints'] small {
+  color: var(--dim);
+  font-size: var(--text-meta);
+  max-width: 52%;
+}
+#menu[data-anchor='editor-hints'] kbd {
+  margin-left: auto;
+  color: var(--dim);
+  padding: 1px var(--space-1);
+  background: var(--float);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font: var(--text-meta) var(--mono);
+}
+#editor-options:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(218px, 100%), 1fr));
+  column-gap: var(--space-5);
+  margin-bottom: var(--space-2);
+}
+#editor-options label {
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  cursor: pointer;
+}
+#editor-status:empty {
+  margin: 0;
+}
+#editor-panel .note {
+  color: var(--dim);
+  font-size: var(--text-control);
+  margin-block: 0 var(--space-1);
+  line-height: 1.65;
+}
+#editor-results > div {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--muted-bg);
+  margin-bottom: var(--space-3);
+}
+#editor-results p {
+  margin-block: var(--space-2);
+  line-height: 1.65;
+}
+#spelling-panel .note,
+#spelling-controls small,
+#spelling-status {
+  color: var(--dim);
+  font-size: var(--text-control);
+  line-height: 1.6;
+}
+#spelling-controls, #editor-shortcuts, #spelling-results {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+#spelling-status:empty, #editor-shortcuts:empty, #spelling-panel[data-checked] #editor-shortcuts {
+  display: none;
+}
+#editor-shortcuts {
+  margin-top: var(--space-2);
+}
+#editor-shortcuts button {
+  color: var(--accent-ink);
+  font-size: var(--text-control);
+  padding: var(--space-1);
+  min-height: 32px;
+}

@@ -240,6 +240,8 @@ async function exchange(path, request, observe, t) {
     invalidSession = false
   events.onmessage = (event) => {
     if (jobs.get(path) !== job || invalidSession) return
+    if (event.type === 'recording' && request.command?.op === 'plugin' &&
+        request.command.record && request.command.session === event.session) return recordingStatus(job, event)
     if (event.type === 'session') {
       if (announced || !event.session || (request.session && event.session !== request.session)) {
         invalidSession = true
