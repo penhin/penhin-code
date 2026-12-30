@@ -12,7 +12,12 @@ from uuid import uuid4
 
 from filelock import FileLock
 from penhin import redact_text, tool
-from penhin_code.atomic_io import atomic_write_text
+from penhin_code.atomic_io import atomic_write_text, local_state_path
+from penhin_code.models import (
+    effective_thinking_level,
+    model_thinking_levels,
+    validate_model,
+)
 from penhin_code.tools.workspace import target_path
 from pydantic import BaseModel, Field
 
@@ -67,6 +72,14 @@ class ProjectState:
 
         self.recall = recall_project
 
+    @classmethod
+    def open_local(cls, root: Path, directory: Path) -> ProjectState:
+        """Open workspace-local preferences without following redirected state files."""
+        state = cls(root, directory)
+        local_state_path(state.root, state.path)
+        local_state_path(state.root, state.path.with_suffix(".lock"))
+        return state
+
     @property
     def settings(self) -> ProjectSettings:
         # On Windows even opening the old name during an atomic replace can fail.
@@ -83,11 +96,36 @@ class ProjectState:
             if updated != previous:
                 atomic_write_text(self.path, updated.model_dump_json(indent=2), mode=0o600, shared_state=True)
 
+    def remember_mode(
+        self, mode: str, *, solo_id: str | None = None, coordinator_id: str | None = None,
+    ) -> str | None:
+        """Record a foreground selection and its route back to Solo in one edit."""
+        if mode not in {"solo", "coordinator"}:
+            raise ValueError("Choose solo or coordinator")
+        with self.edit() as settings:
+            settings.mode = mode
+            if coordinator_id is not None:
+                settings.coordinator_id = coordinator_id
+            if solo_id is not None:
+                settings.solo_id = solo_id
+            return settings.solo_id
+
     def memory_index(self) -> dict:
         settings = self.settings
         if not settings.notes and not settings.topics:
             return {}
         return {"pinned": settings.notes, "topics": list(settings.topics)}
+
+    def set_worker_model(self, selection: tuple[str, str, str | None] | None) -> None:
+        """Store a checked worker preference without switching the foreground session."""
+        if selection is not None:
+            provider, model, level = selection
+            model = model.strip()
+            validate_model(provider, model)
+            level = effective_thinking_level(provider, model_thinking_levels(provider, model), level)
+            selection = provider, model, level
+        with self.edit() as settings:
+            settings.worker_model = selection
 
     def input_name(self, path: str) -> str:
         file = target_path(self.root, path)

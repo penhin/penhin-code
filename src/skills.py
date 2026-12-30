@@ -12,6 +12,19 @@ from penhin_code.result import Result
 SKILLS_DIR = Path("skills")
 SKILL_FILE_NAME = "SKILL.md"
 _SKILL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+_PROMPT_PREFIX = "Use the following skill for this request.\n\n"
+
+
+def skill_request_text(text: str) -> str:
+    """Shorten a known expansion for labels only. Never rewrite history or model input."""
+    if not text.startswith(_PROMPT_PREFIX + "/skill:") or not text.endswith("\n</skill>"):
+        return text
+    expanded = text.removeprefix(_PROMPT_PREFIX)
+    name = expanded.split(maxsplit=1)[0].removeprefix("/skill:")
+    if not _SKILL_NAME.fullmatch(name):
+        return text
+    marker = f'\n\n<skill name="{name}">\n'
+    return expanded.partition(marker)[0] if expanded.count(marker) == 1 else text
 
 
 class SkillLoader:
@@ -21,11 +34,20 @@ class SkillLoader:
         self.skills_dir = skills_dir
 
     def _skill_files(self) -> list[Path]:
-        from penhin_code.tools.workspace import workspace_root
-        directory = self.skills_dir if self.skills_dir.is_absolute() else workspace_root() / self.skills_dir
-        if not directory.is_dir():
+        from penhin_code.tools.workspace import current_workspace, is_ignored_path
+
+        workspace = current_workspace()
+        directory = workspace.root / self.skills_dir
+        if not directory.is_dir() or (not self.skills_dir.is_absolute() and is_ignored_path(directory)):
             return []
-        return sorted(path for path in directory.rglob(SKILL_FILE_NAME) if path.is_file())
+        # Explicit absolute loaders can also be used for external skill collections.
+        # A workspace collection must not discover redirected or private inputs.
+        return sorted(
+            path for path in directory.rglob(SKILL_FILE_NAME)
+            if path.is_file() and (self.skills_dir.is_absolute() or (
+                not is_ignored_path(path) and workspace.visible(path)
+            ))
+        )
 
     @staticmethod
     def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
@@ -109,6 +131,16 @@ class SkillLoader:
 
     def __call__(self, name: str) -> Result:
         return self.get_content(name)
+
+    def prompt(self, text: str) -> Result | None:
+        """Expand an explicit skill request, distinguishing failure from ordinary text."""
+        if not text.startswith("/skill:"):
+            return None
+        name = text.split(maxsplit=1)[0].removeprefix("/skill:")
+        loaded = self.get_content(name)
+        if not loaded.ok:
+            return loaded
+        return Result.success(f"{_PROMPT_PREFIX}{text}\n\n{loaded.message}")
 
 
 load_skill = SkillLoader()

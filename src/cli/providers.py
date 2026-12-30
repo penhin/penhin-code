@@ -139,16 +139,13 @@ def build_status_lines(context: Session | None = None) -> list[str]:
     if view.context_window:
         tokens += f" / {view.context_window:,}"
     lines.append(tr("Context: ~{tokens} tokens", "上下文：约 {tokens} token", tokens=tokens))
-    report = context.report.summary()
-    if report.get("usage"):
-        latest = report["usage"][-1]
+    if latest := view.latest_usage:
         lines.append(tr(
             "Last model usage: {input_tokens:,} input / {output_tokens:,} output tokens.",
             "最近模型用量：输入 {input_tokens:,} / 输出 {output_tokens:,} token。",
             input_tokens=latest["input_tokens"], output_tokens=latest["output_tokens"],
         ))
-    if report.get("compactions"):
-        latest = report["compactions"][-1]
+    if latest := view.latest_compaction:
         lines.append(tr(
             "Last compaction: ~{before:,} → ~{after:,} input tokens.",
             "最近压缩：输入 token 约 {before:,} → {after:,}。",

@@ -2,23 +2,53 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Iterator
+from functools import cached_property
 from pathlib import Path
 
 from penhin import FileSessionStore, Session as CoreSession, SessionView, WaitRequest, redact_text
-from penhin.session import UnsafeSessionPath
+from penhin.session import SessionState, UnsafeSessionPath
 
 from penhin_code.agent.context import (
-    is_snipped, project_snips, task_reports, task_request_positions, turn_fingerprint, visible_requests,
+    WORKER_REPORT_PREFIX, is_snipped, project_snips, retained_snip_markers, task_reports, task_request_positions,
+    turn_fingerprint, visible_requests,
 )
 from penhin_code.agent.report import CodingReport
 from penhin_code.atomic_io import UnsafeStatePath, local_state_path
 from penhin_code.coordinator.tasks import MAX_TITLE_CHARS
 from penhin_code.interaction import ToolCall
+from penhin_code.skills import skill_request_text
+
+
+# The attachment bytes live beside the checkpoint and belong to its session.
+IMAGE_REF = re.compile(r"\n\n\[Penhin 图片 ([0-9a-f]{32})\]\Z")
+TITLE_FILE = ".title"
+
+
+def valid_generated_title(value: object) -> bool:
+    """A generated label is plain text, including when read back from an untrusted workspace."""
+    return (isinstance(value, str) and 1 <= len(value) <= 48 and value.isprintable()
+            and value == value.strip() and any(ch.isalnum() for ch in value)
+            and not any(ch in value for ch in '<>`{}[]') and not value.startswith(("#", "*", '"', "“"))
+            and value == redact_text(value))
+
+
+def request_title(request: str) -> str:
+    title = skill_request_text(IMAGE_REF.sub("", request))
+    if not title.strip() and IMAGE_REF.search(request):
+        return "[Image]"
+    return title
 
 
 def session_title(state, *, fallback="-") -> str:
-    name = state.metadata.get("name") or next(visible_requests(state), fallback)
+    name = state.metadata.get("name")
+    if not name and state.metadata.get("coordinator"):
+        return "Coordinator"
+    if not name:
+        first_request = next(visible_requests(state), fallback)
+        name = request_title(first_request)
     return redact_text(" ".join(name.split()))[:MAX_TITLE_CHARS]
 
 
@@ -46,6 +76,42 @@ def conversation_status(view: SessionView, metadata: dict) -> str:
     return view.status
 
 
+def is_solo(metadata: dict) -> bool:
+    return not any(metadata.get(field) for field in (
+        "coordinator", "coordinator_id", "queued_task", "queued_followup", "task_plan",
+    ))
+
+
+def checkpoint_request(state: SessionState, *, solo: SessionState | None = None) -> str:
+    """Project a completed turn for selection. Recheck it before switching history."""
+    metadata = state.metadata
+    if (state.pending or state.needs_response or state.waiting or metadata.get("planning_submission")
+            or metadata.get("worker_report") or metadata.get("planning", {}).get("awaiting")):
+        return ""
+    # A Solo report opens one revision before its user message. At that point
+    # its predecessor's text would be paired with the next task's evidence.
+    links = metadata.get("task_reports")
+    if (isinstance(links, dict) and metadata.get("coding_report")
+            and links.get(str(len(state.messages))) == metadata["coding_report"]):
+        return ""
+    if solo is not None:
+        if (not is_solo(metadata) or metadata.get("archived")
+                or metadata.get("workspace") != solo.metadata.get("workspace")):
+            return ""
+        # A revision saved before a turn was hidden must not reveal that turn
+        # through its label or bring it back into the restored conversation.
+        if solo.metadata.get("snipped_turns"):
+            hidden = retained_snip_markers(state.messages, solo.metadata)
+            if any(marker not in metadata.get("snipped_turns", []) for marker in hidden):
+                return ""
+    # Snip projection annotates messages in place. Keep the raw checkpoint
+    # unchanged for comparison with adjacent metadata-only revisions.
+    source = state.model_copy(deep=True) if metadata.get("snipped_turns") else state
+    request = next(reversed(list(visible_requests(source))), "")
+    title = redact_text(" ".join(request_title(request).split()))
+    return title[:MAX_TITLE_CHARS] if solo is not None else title
+
+
 class Conversation:
     """Detached history for display. Execution and replies belong to Session."""
 
@@ -59,10 +125,10 @@ class Conversation:
             core.store.session_directory(state.id) if isinstance(core.store, FileSessionStore) else None
         )
         self.workspace = metadata.get("workspace")
-        self.solo = not any(metadata.get(field) for field in (
-            "coordinator", "coordinator_id", "queued_task", "queued_followup", "task_plan",
-        ))
+        self.solo = is_solo(metadata)
+        self.coordinator = bool(metadata.get("coordinator"))
         self.archived = bool(metadata.get("archived"))
+        self.compacted = bool(state.messages and state.messages[0].get("_meta", {}).get("compaction_summary"))
         self.status = conversation_status(self._view, metadata)
         self.report_id = metadata.get("coding_report")
         self.permission = state.waiting if state.waiting and state.waiting.kind == "permission" else None
@@ -71,9 +137,63 @@ class Conversation:
             call = state.pending.calls[state.pending.next]
             self.pending_call = ToolCall(call.name, call.arguments, call.id)
 
+    @cached_property
+    def title_input(self) -> tuple[str, str] | None:
+        """Only the visible request, never an answer, skill body, attachment or tool result."""
+        if not (self.solo or self.coordinator) or self._state.metadata.get("name"):
+            return None
+        # Only inspect checkpoint links. Projecting the whole transcript would
+        # also read reports for later tasks with steering messages.
+        state = self._state
+        messages = project_snips(state.messages, state.metadata)
+        index = next((i for i, item in enumerate(messages)
+                      if item["role"] == "user" and isinstance(item["content"], str)
+                      and not is_snipped(item) and not item.get("_meta", {}).get("compaction_summary")
+                      and not (self.coordinator and item["content"].startswith(WORKER_REPORT_PREFIX))), None)
+        if index is None:
+            return None
+        # Coordinator turns have no Solo report links. The owner and the
+        # public request identify them without exposing private report batches.
+        report = "coordinator" if self.coordinator else task_reports(state).get(str(index))
+        if not report:
+            return None
+        first = messages[index]
+        request = skill_request_text(IMAGE_REF.sub("", first["content"]))
+        request = re.sub(r"(?:^|\n\n)(?:引用文件|Referenced files) \[.*\]\Z", "", request)
+        if not request.strip() or "\n\n<skill name=" in request:
+            return None
+        # Identical requests may belong to different tasks after a rewind or snip.
+        identity = f"{self.id}/{report}/{turn_fingerprint([first])}"
+        prompt = redact_text(request.strip())
+        if len(prompt) > 2048:
+            # A request may end with the actual task after a long pasted excerpt.
+            prompt = prompt[:1024] + "\n…\n" + prompt[-1021:]
+        return identity, prompt
+
+    @cached_property
+    def _display_title(self) -> tuple[str, str]:
+        if self._state.metadata.get("name"):
+            return session_title(self._state), "manual"
+        if (self.solo or self.coordinator) and self.directory and self.workspace:
+            try:
+                path = self.directory / TITLE_FILE
+                info = local_state_path(Path(self.workspace), path)
+                if info and info.st_size <= 1024:
+                    record = json.loads(path.read_text(encoding="utf-8"))
+                    if (isinstance(record, dict) and valid_generated_title(record.get("title"))
+                            and self.title_input and record.get("source") == self.title_input[0]):
+                        return record["title"], "generated"
+            except (OSError, TypeError, ValueError, RecursionError):
+                pass  # The optional label must never prevent history from opening.
+        return session_title(self._state, fallback=""), "fallback"
+
     @property
     def title(self) -> str:
-        return session_title(self._state, fallback="")
+        return self._display_title[0]
+
+    @property
+    def title_source(self) -> str:
+        return self._display_title[1]
 
     def task_result(self, report_id: str | None, current: CodingReport | None = None) -> dict:
         """Read a linked report only within this Solo conversation's workspace."""
@@ -147,7 +267,8 @@ class Conversation:
                 offset += len(ids)
         return markers
 
-    def messages(self, *, include_summary: bool = False, include_tasks: bool = False) -> Iterator[dict]:
+    def messages(self, *, include_summary: bool = False, include_tasks: bool = False,
+                 include_worker_reports: bool = True) -> Iterator[dict]:
         """Omit hidden turns, private reasoning and provider replay data.
 
         Tool inputs and results are for local inspection. Adapters still select
@@ -168,6 +289,11 @@ class Conversation:
             if is_snipped(message) or (not include_summary and message.get("_meta", {}).get("compaction_summary")):
                 continue
             content = message["content"]
+            if (not include_worker_reports and self.coordinator and message["role"] == "user"
+                    and isinstance(content, str) and content.startswith(WORKER_REPORT_PREFIX)):
+                # Internal reports are model input. The user sees the public
+                # answer and the reporting member's status separately.
+                continue
             if isinstance(content, list):
                 content = [
                     {key: block[key] for key in fields[block["type"]] if key in block}
@@ -193,16 +319,39 @@ def checked_session_store(workspace: Path) -> FileSessionStore:
     return store
 
 
-def load_solo(workspace: Path, identifier: str) -> tuple[CoreSession, Conversation] | None:
+def _load_local_conversation(workspace: Path, identifier: str) -> tuple[CoreSession, Conversation] | None:
     """Load one exact default-store ID without listing, creating or matching a prefix."""
     try:
         core = checked_session_store(workspace).load_local(identifier)
     except UnsafeSessionPath as error:
         raise UnsafeStatePath("Unsafe local session") from error
     item = Conversation(core)
-    if item.id != identifier or item.workspace != str(workspace.resolve()) or not item.solo:
+    if item.id != identifier or item.workspace != str(workspace.resolve()):
         return None
     return core, item
+
+
+def load_solo(workspace: Path, identifier: str) -> tuple[CoreSession, Conversation] | None:
+    loaded = _load_local_conversation(workspace, identifier)
+    return loaded if loaded and loaded[1].solo else None
+
+
+def coordinator_id(root: Path) -> str | None:
+    """Read the current project owner without creating a session."""
+    from penhin_code.coordinator.project import ProjectState
+
+    state = ProjectState.open_local(root, checked_session_store(root).directory)
+    return state.settings.coordinator_id if state.path.exists() else None
+
+
+def open_for_query(root: Path, identifier: str) -> tuple[CoreSession, Conversation]:
+    """Allow side queries only on a local Solo conversation or the current lead."""
+    loaded = _load_local_conversation(root, identifier)
+    if loaded:
+        _, item = loaded
+        if not item.archived and (item.solo or item.coordinator and identifier == coordinator_id(root)):
+            return loaded
+    raise ValueError("Expected an active foreground conversation")
 
 
 def load_for_review(workspace: Path, identifier: str) -> Conversation | None:
