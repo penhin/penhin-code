@@ -70,7 +70,7 @@ jobs:
           python -m pip install dist/*.whl pytest pefile==2024.8.26
           python -m pytest -q tests/test_core_host.py tests/test_package_boundaries.py tests/agent/test_session_writers.py
           python -m pytest -q clients/desktop/tests
-          cargo test --locked --manifest-path clients/desktop/Cargo.toml --no-default-features --lib
+          PENHIN_PYTHON="$(command -v python)" cargo test --locked --manifest-path clients/desktop/Cargo.toml --no-default-features --lib -- --include-ignored
           node --test clients/desktop/tests/*.test.cjs
       - name: Exercise the WebView scripts with offline fixtures
         run: |
@@ -78,7 +78,7 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
           export PENHIN_PYTHON="$(command -v python)"
           "$NODE_PATH/.bin/playwright" install --with-deps chromium
-          for suite in workspace models review; do
+          for suite in workspace models review actions frame design runtime hints enhancements; do
             node "clients/desktop/tests/$suite.browser.cjs"
           done
 
