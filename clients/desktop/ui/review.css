@@ -1,4 +1,3 @@
-#review-changes,
 .turn-review {
   gap: 5px;
   color: var(--accent-ink);
@@ -7,7 +6,12 @@
   flex: none;
 }
 #review-changes {
-  background: var(--tint);
+  color: inherit;
+  flex: none;
+}
+#review-changes .i {
+  width: 16px;
+  height: 16px;
 }
 #review-changes:hover,
 .turn-review:hover {
@@ -28,14 +32,6 @@
 .net-file:not(:has(.icon)) {
   padding-right: 38px;
 }
-.net-foot {
-  border-top: 1px solid var(--edge);
-  margin-top: 5px;
-  padding-top: 5px;
-  gap: 12px;
-  justify-content: space-between;
-}
-
 /* A single modal keeps the conversation, scroll position and draft mounted. */
 dialog:has(#review) {
   width: min(1180px, 94vw);
@@ -78,7 +74,7 @@ dialog:has(#review) h2 {
 }
 .review-sources {
   background: var(--muted-bg);
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   padding: 3px;
   flex: none;
 }
@@ -111,13 +107,13 @@ dialog:has(#review) h2 {
   min-height: 0;
 }
 .review-rail {
-  background: var(--paper);
+  background: var(--sea);
   border-right: 1px solid var(--edge);
 }
 .review-filter {
   gap: 8px;
   margin: 14px 14px 4px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   padding: 0 10px;
   color: var(--dim);
   background: var(--float);
@@ -127,6 +123,8 @@ dialog:has(#review) h2 {
   outline: 2px solid var(--accent);
 }
 #review-filter {
+  outline: none;
+  border: none;
   margin: 0;
   padding: 7px 0;
   background: none;
@@ -165,7 +163,7 @@ dialog:has(#review) h2 {
   min-width: 0;
 }
 #review-files button[aria-current=true] {
-  background: var(--tint);
+  background: var(--rail-selected);
   box-shadow: inset 3px 0 var(--accent);
   color: var(--accent-ink);
 }
@@ -343,7 +341,6 @@ dialog:has(#review) h2 {
   }
 }
 @media (max-width: 640px) {
-  #review-changes span,
   .review-filter kbd {
     display: none;
   }
@@ -383,9 +380,5 @@ dialog:has(#review) h2 {
   }
   #review-limit {
     padding: 3px 12px;
-  }
-  .net-foot {
-    flex-wrap: wrap-reverse;
-    gap: 0;
   }
 }

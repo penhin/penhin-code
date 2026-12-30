@@ -8,44 +8,28 @@
 .configuring :is(main, #projects, .launch, .navTitle, #hide-nav, #settings) {
   display: none;
 }
-.configuring .brand {
-  height: 76px;
-}
-.configuring .winter {
-  display: block;
-  max-height: min(31vh, calc(var(--rail) * 0.73563));
-}
 #prefs-nav {
-  padding: 0 15px;
+  padding: var(--space-3);
   flex: 1;
   min-height: 0;
   overflow: auto;
 }
-#prefs-nav:has(~ .winter:not([hidden])) {
-  background: linear-gradient(to top, var(--horizon), var(--foothills) 47%, var(--sea) 95%);
-}
 #prefs-nav button {
   width: 100%;
   justify-content: flex-start;
-  height: 42px;
-  padding-inline: 14px;
+  height: 38px;
+  padding-inline: var(--space-3);
   gap: 12px;
-  font-size: 15px;
+  font-size: var(--text-base);
   color: var(--rail-text);
   margin-bottom: 4px;
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
 }
 #prefs-nav #prefs-back {
   font-size: 14px;
   height: 36px;
   color: var(--rail-muted);
-}
-.prefs-caption {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--rail-muted);
-  margin: 25px 14px 9px;
-  letter-spacing: 0.5px;
+  margin-bottom: var(--space-5);
 }
 #prefs-nav [aria-current='page'] {
   background: var(--rail-selected);
@@ -60,22 +44,22 @@
   min-width: 0;
   overflow: auto;
   background: var(--paper);
-  padding: clamp(28px, 6vh, 70px) clamp(30px, 6vw, 90px) 46px;
+  padding: clamp(24px, 5vh, 56px) var(--gutter) 44px;
 }
 .prefs-sheet {
   max-width: 720px;
   margin-inline: auto;
 }
 .prefs-heading {
-  margin-bottom: 34px;
+  margin-bottom: var(--space-6);
 }
 #prefs-title {
-  font-size: 26px;
+  font-size: 24px;
   line-height: 1.35;
   font-weight: 650;
   margin: 0;
   letter-spacing: -0.45px;
-  outline: 0;
+  outline-offset: var(--space-1);
 }
 #prefs-close {
   margin-right: -6px;
@@ -85,7 +69,7 @@
   height: 22px;
 }
 .pref-group + .pref-group {
-  margin-top: 32px;
+  margin-top: var(--space-6);
 }
 .pref-group h3 {
   color: var(--dim);
@@ -100,9 +84,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 22px;
-  min-height: 64px;
+  min-height: 60px;
   padding-block: 14px;
-  font-size: 15px;
+  font-size: var(--text-base);
   border-bottom: 1px solid var(--edge);
 }
 .pref-label {
@@ -115,6 +99,9 @@
   font-weight: 500;
   color: var(--ink);
   line-height: 1.6;
+}
+.pref-label .flex {
+  gap: var(--space-1);
 }
 .pref-label small,
 .pref-muted {
@@ -132,7 +119,7 @@
   color: var(--ink);
   background: var(--float);
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
   padding: 7px 13px;
   min-height: 36px;
   max-width: 100%;
@@ -179,31 +166,30 @@
   flex: none;
   width: 40px;
   height: 23px;
-  background: var(--line);
+  background: var(--soft);
   border-radius: 15px;
-  transition: background 0.16s;
+  transition: background-color var(--motion-fast);
 }
 .pref-switch:focus-visible {
-  box-shadow:
-    0 0 0 2px var(--paper),
-    0 0 0 4px var(--accent);
+  outline-offset: 3px;
 }
 .pref-switch:checked {
-  background: var(--sky-hover);
+  background: var(--sky);
 }
 .pref-switch:before {
   content: '';
   position: absolute;
   top: 3px;
   left: 3px;
-  background: white;
+  background: var(--float);
   width: 17px;
   height: 17px;
   border-radius: 50%;
   box-shadow: 0 1px 3px #092c5038;
-  transition: transform 0.16s;
+  transition: transform var(--motion-base) var(--ease-out);
 }
 .pref-switch:checked:before {
+  background: var(--on-sky);
   transform: translateX(17px);
 }
 button.pref-row {
@@ -254,7 +240,7 @@ button.pref-row:hover {
   position: relative;
   display: block;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   overflow: hidden;
 }
 .themes button:hover .mini-window {
@@ -265,11 +251,12 @@ button.pref-row:hover {
   outline-offset: 2px;
 }
 .mini {
-  --window: #fff;
-  --side: #cbe7ff;
-  --bubble-bg: #cde9ff;
+  --window: #fcfdff;
+  --side: #f0f5fb;
+  --bubble-bg: #e9f2ff;
   --rule: #8aafcd;
-  --field: #eef5fd;
+  --field: #eff3f8;
+  --send: #1e62c9;
   display: block;
   position: absolute;
   inset: 0;
@@ -277,11 +264,12 @@ button.pref-row:hover {
 }
 [data-theme='night'] .mini,
 [data-theme='system'] .mini + .mini {
-  --window: #15253b;
-  --side: #244363;
-  --bubble-bg: #326492;
+  --window: #111925;
+  --side: #1a2535;
+  --bubble-bg: #203b5f;
   --rule: #7496b9;
-  --field: #263c57;
+  --field: #253247;
+  --send: #9ccaff;
 }
 [data-theme='system'] .mini + .mini {
   clip-path: polygon(58% 0, 100% 0, 100% 100%, 42% 100%);
@@ -355,20 +343,15 @@ button.pref-row:hover {
   top: 26%;
   height: 50%;
   aspect-ratio: 1;
-  border-radius: 2px;
-  background: #80c9ff;
+  border-radius: 50%;
+  background: var(--send);
 }
 .sample-chat {
   margin: 12px 0 5px;
   gap: 12px;
   padding: 12px 16px;
   background: var(--muted-bg);
-  border-radius: 12px;
-}
-.body,
-.user,
-.sample-chat,
-#input {
+  border-radius: var(--radius-md);
   font-family: var(--chat-font, var(--sans));
   font-size: var(--chat-size, 16px);
 }
@@ -405,8 +388,13 @@ button.pref-row:hover {
   color: var(--body);
   padding: 8px 0;
 }
-.trusted-path .icon {
+.trusted-path button {
   margin-left: auto;
+}
+.trusted-path small {
+  flex: none;
+  color: var(--dim);
+  font-size: var(--text-meta);
 }
 .trusted-path > .i,
 .about-link .i {
@@ -414,11 +402,16 @@ button.pref-row:hover {
 }
 .confirm-actions {
   justify-content: flex-end;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 .about-brand {
-  margin: 10px 0 36px;
+  margin: 10px 0 var(--space-4);
   gap: 18px;
+  flex-wrap: wrap;
+}
+#check-release {
+  margin-left: auto;
 }
 .about-brand .mark {
   width: 68px;
@@ -443,18 +436,12 @@ dialog:has(.license-text) {
   font: 13px/1.7 var(--mono);
 }
 @media (max-height: 705px) {
-  .configuring .brand {
-    height: 61px;
-  }
-  .prefs-caption {
-    margin-top: 12px;
+  #prefs-nav #prefs-back {
+    margin-bottom: var(--space-3);
   }
   #prefs-nav button {
     height: 35px;
     margin-bottom: 2px;
-  }
-  .configuring .winter {
-    max-height: min(30vh, calc(100vh - 371px));
   }
   .prefs-heading {
     margin-bottom: 20px;
@@ -462,21 +449,14 @@ dialog:has(.license-text) {
   .pref-group + .pref-group {
     margin-top: 20px;
   }
+  .pref-row {
+    min-height: 52px;
+    padding-block: var(--space-2);
+  }
 }
 @media (max-width: 930px) {
   #app.configuring {
     --rail: 206px;
-  }
-  .configuring .brand {
-    padding-inline: 18px;
-    gap: 8px;
-  }
-  .configuring .brand-name {
-    font-size: 17px;
-  }
-  .configuring .brand .mark {
-    width: 29px;
-    height: 29px;
   }
   #prefs-nav {
     padding-inline: 10px;
@@ -498,12 +478,6 @@ dialog:has(.license-text) {
   #app.configuring {
     --rail: 169px;
   }
-  .configuring .brand {
-    padding-inline: 10px;
-  }
-  .configuring .brand-name {
-    font-size: 15px;
-  }
   #prefs-nav button {
     padding-inline: 8px;
     font-size: 14px;
@@ -515,6 +489,16 @@ dialog:has(.license-text) {
   #prefs {
     padding: 20px 18px;
   }
+  .about-brand {
+    gap: var(--space-3);
+  }
+  .about-brand strong {
+    font-size: 20px;
+  }
+  .about-brand .mark {
+    width: 44px;
+    height: 44px;
+  }
   .themes button > .flex {
     font-size: 12px;
     gap: 4px;
@@ -523,7 +507,7 @@ dialog:has(.license-text) {
     font-size: 12px;
   }
   .pref-row {
-    font-size: 14px;
+    font-size: var(--text-control);
   }
   .pref-button,
   .pref-select select {

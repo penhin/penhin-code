@@ -1,9 +1,9 @@
 .foot #usage {
   margin: 0;
-  color: #bcdbf6;
+  color: var(--foot-icon);
 }
 #usage[aria-expanded='true'] {
-  background: #ffffff1f;
+  background: var(--foot-hover);
 }
 #usage circle {
   fill: none;
@@ -14,7 +14,7 @@
   opacity: 0.46;
 }
 #usage .quota-used {
-  stroke: #90ddff;
+  stroke: var(--foot-accent);
 }
 #usage.measured .quota-track {
   opacity: 0.27;
@@ -91,7 +91,7 @@
   flex: none;
   font-size: 12px;
   padding: 2px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--tint);
   color: var(--accent-ink);
 }
@@ -133,7 +133,7 @@
   appearance: none;
   width: 100%;
   height: 7px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
   margin: 9px 0 6px;
 }
@@ -141,8 +141,8 @@
   background: var(--muted-bg);
 }
 .account-window progress::-webkit-progress-value {
-  background: var(--sky-hover);
-  border-radius: 6px;
+  background: var(--sky);
+  border-radius: var(--radius-sm);
 }
 .account-amount {
   display: grid;
@@ -172,7 +172,7 @@
   border: 1px solid var(--edge);
   padding: 2px;
   gap: 2px;
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   flex: none;
 }
 .usage-range button {
@@ -292,7 +292,7 @@
   transform: translateX(-50%);
   max-width: 100%;
   font-size: 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--ink);
   color: var(--paper);
   padding: 5px 10px;
@@ -333,7 +333,7 @@
   padding: 40px 18px;
   font-size: 13px;
   color: var(--soft);
-  border-radius: 14px;
+  border-radius: var(--radius-md);
   background: var(--muted-bg);
 }
 .usage-empty .i {

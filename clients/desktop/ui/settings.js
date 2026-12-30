@@ -20,7 +20,6 @@ Object.assign(lines, {
     '<path d="M3 6h10m4 0h4M3 12h4m4 0h10M3 18h10m4 0h4"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="18" r="2"/>',
   palette:
     '<path d="M12 3a9 9 0 0 0 0 18c3.6 0-.8-5 3.4-5H17c3 0 4-2.5 4-5 0-4-4.1-8-9-8Z"/><path stroke-width="3" d="M7 12h.01M10 8h.01M15 8h.01M17 12h.01"/>',
-  info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-5m0-3v-.2"/>',
   external: '<path d="M6 18 18 6M7 6h11v11"/>',
   monitor: '<rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-5 0h10"/>',
   minus: '<path d="M5 12h14"/>',
@@ -30,14 +29,22 @@ Object.assign(lines, {
 function prefGroup(title, html) {
   return `<section class="pref-group"><h3>${escapeText(title)}</h3>${html}</section>`
 }
-function prefRow(title, controlHtml, description = '') {
-  return `<div class="pref-row"><div class="pref-label"><strong>${escapeText(title)}</strong>${description ? `<small>${escapeText(description)}</small>` : ''}</div>${controlHtml}</div>`
+function prefRow(title, controlHtml, description = '', hint = '') {
+  const help = hint ? infoTip(tr(`${title}说明`, `About ${title}`), hint) : ''
+  return `<div class="pref-row">
+    <div class="pref-label">
+      <div class="flex"><strong>${escapeText(title)}</strong>${help}</div>
+      ${description ? `<small>${escapeText(description)}</small>` : ''}
+    </div>
+    ${controlHtml}
+  </div>`
 }
 function prefSelect(id, label, value, options) {
   return `<span class="pref-select"><select id="${id}" aria-label="${escapeText(label)}">${options.map(([key, name]) => `<option value="${escapeText(key)}" ${String(key) === String(value) ? 'selected' : ''}>${escapeText(name)}</option>`).join('')}</select>${icon('down', 'small')}</span>`
 }
-function prefSwitch(id, label, on) {
-  return `<input class="pref-switch" type="checkbox" role="switch" aria-label="${escapeText(label)}" id="${id}" ${on ? 'checked' : ''}>`
+function prefSwitch(id, label, on, description = '') {
+  const detail = description ? `aria-description="${escapeText(description)}"` : ''
+  return `<input class="pref-switch" type="checkbox" role="switch" aria-label="${escapeText(label)}" ${detail} id="${id}" ${on ? 'checked' : ''}>`
 }
 function prefError(error = '') {
   $('#prefs-error').hidden = !error
@@ -57,11 +64,13 @@ function bindPreference(id, handler, event = 'click') {
 }
 
 function settings(page = 'general') {
+  closeComposerPanel(false)
   if (!settingsPage) {
     previousScroll = flow.scrollTop
     followOutput = !!active?.live && nearBottom()
     previouslyFolded = app.classList.contains('folded')
-    app.classList.remove('show', 'folded')
+    sidebarDismiss()
+    app.classList.remove('folded')
     app.classList.add('configuring')
     $('#prefs-nav').hidden = $('#prefs').hidden = false
     prefConfig = null
@@ -94,7 +103,7 @@ function renderSettings() {
   const back = tr('返回工作区', 'Back to workspace')
   $('#prefs-nav').setAttribute('aria-label', tr('设置', 'Settings'))
   $('#prefs-nav').innerHTML = `<button id="prefs-back">${icon('back')}${back}</button>
-    <div class="prefs-caption">${tr('设置', 'Settings')}</div>${Object.entries(pages)
+    ${Object.entries(pages)
       .map(
         ([key, [zh, en, glyph]]) =>
           `<button data-page="${key}" aria-current="${key === page ? 'page' : 'false'}">${icon(glyph)}${tr(zh, en)}</button>`,
@@ -217,59 +226,53 @@ function startupWorkspace() {
 }
 function generalPage(content) {
   const language = tr('界面语言', 'Language')
-  const sendKey = tr('发送消息', 'Send message')
-  const restore = tr('恢复上次工作区', 'Reopen the last workspace')
+  const sendKey = tr('发送快捷键', 'Send shortcut')
+  const restore = tr('启动时恢复上次工作区', 'Reopen the last workspace on startup')
+  const trust = tr('开启后会自动信任打开的工作区。', 'Automatically trusts workspaces you open.')
+  const notifications = tr('后台任务通知', 'Background notifications')
   const folder = localStorage.getItem('defaultFolder')
-  const path = folder
-    ? `<span class="ellipsis" title="${escapeText(folder)}">${escapeText(folder)}</span>`
-    : tr('选择文件夹', 'Choose folder')
+  const path = folder ? escapeText(folder) : tr('选择文件夹', 'Choose folder')
+  const choose = folder ? tr('更改默认工作目录', 'Change default folder') + ' · ' + path : path
   const ctrl = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'
   content.innerHTML =
-    prefGroup(
-      tr('语言与输入', 'Language and input'),
-      prefRow(
-        language,
-        prefSelect('pref-lang', language, tr('zh', 'en'), [
-          ['zh', '简体中文'],
-          ['en', 'English'],
-        ]),
-      ) +
-        prefRow(
-          sendKey,
-          prefSelect('send-key', sendKey, useModifiedEnter() ? 'mod' : 'enter', [
-            ['enter', 'Enter'],
-            ['mod', ctrl + ' + Enter'],
-          ]),
-          tr('Shift + Enter 始终换行', 'Shift + Enter always starts a new line'),
-        ),
+    prefRow(
+      language,
+      prefSelect('pref-lang', language, tr('zh', 'en'), [
+        ['zh', '简体中文'],
+        ['en', 'English'],
+      ]),
     ) +
-    prefGroup(
-      tr('启动', 'Startup'),
-      prefRow(
-        restore,
-        prefSwitch('restore-last', restore, localStorage.getItem('restore') === 'on'),
-        tr('优先打开上次使用的受信任目录', 'Use the last trusted folder before the default folder'),
-      ) +
-        prefRow(
-          tr('默认工作目录', 'Default folder'),
-          `<div class="folder-actions flex"><button class="pref-button" id="default-folder">${icon('folder', 'small')}${path}</button>${folder ? `<button class="icon" id="clear-folder" aria-label="${tr('清除默认目录', 'Clear default folder')}">${icon('close', 'small')}</button>` : ''}</div>`,
-        ),
-    )
-  const notifications = tr('系统通知', 'System notifications')
-  content.insertAdjacentHTML(
-    'beforeend',
-    prefGroup(
-      tr('任务', 'Tasks'),
-      prefRow(
-        notifications,
-        prefSwitch('notify-tasks', notifications, localStorage.getItem('notifications') === 'on'),
-        tr(
-          '窗口在后台时，提醒我任务已完成或需要确认。',
-          'When the window is in the background, notify me of completion or approval requests.',
-        ),
+    prefRow(
+      sendKey,
+      prefSelect('send-key', sendKey, useModifiedEnter() ? 'mod' : 'enter', [
+        ['enter', 'Enter'],
+        ['mod', ctrl + ' + Enter'],
+      ]),
+      '',
+      tr('Shift + Enter 始终换行。', 'Shift + Enter always starts a new line.'),
+    ) +
+    prefRow(
+      restore,
+      prefSwitch('restore-last', restore, localStorage.getItem('restore') === 'on', trust),
+      trust,
+      tr('启动时优先打开上次使用的受信任目录。', 'The last trusted folder takes priority over the default folder.'),
+    ) +
+    prefRow(
+      tr('默认工作目录', 'Default folder'),
+      `<div class="folder-actions flex">
+        <button class="pref-button" id="default-folder" aria-label="${choose}">${icon('folder', 'small')}<span class="ellipsis">${path}</span></button>
+        ${folder ? `<button class="icon" id="clear-folder" aria-label="${tr('清除默认目录', 'Clear default folder')}">${icon('close', 'small')}</button>` : ''}
+      </div>`,
+    ) +
+    prefRow(
+      notifications,
+      prefSwitch('notify-tasks', notifications, localStorage.getItem('notifications') === 'on'),
+      '',
+      tr(
+        '窗口在后台时，任务完成或需要确认会发出系统通知。',
+        'Show system notifications when a task finishes or needs approval while the window is in the background.',
       ),
-    ),
-  )
+    )
   bindPreference(
     'notify-tasks',
     (el) => localStorage.setItem('notifications', el.checked ? 'on' : 'off'),
@@ -282,6 +285,7 @@ function generalPage(content) {
       applyChatLanguage()
       tone()
       renderSettings()
+      $('#pref-lang').focus()
     },
     'change',
   )
@@ -307,11 +311,13 @@ function generalPage(content) {
       localStorage.setItem('defaultFolder', path)
       trustWorkspace(path)
       renderSettings()
+      $('#default-folder')?.focus()
     }
   })
   bindPreference('clear-folder', () => {
     localStorage.removeItem('defaultFolder')
     renderSettings()
+    $('#default-folder').focus()
   })
 }
 
@@ -345,7 +351,7 @@ function appearancePage(content) {
   const size = Number(localStorage.getItem('textSize')) || 16
   const stepper = `<div class="pref-stepper flex"><button id="smaller" aria-label="${tr('减小字号', 'Decrease text size')}" ${size <= 13 ? 'disabled' : ''}>${icon('minus', 'small')}</button>
     <span>${size} px</span><button id="larger" aria-label="${tr('增大字号', 'Increase text size')}" ${size >= 22 ? 'disabled' : ''}>${icon('plus', 'small')}</button></div>`
-  const preview = `<div class="sample-chat flex">${mark}<span>${tr('你好，今天想做点什么？', 'Hello, what would you like to do today?')}</span></div>`
+  const preview = `<div class="sample-chat flex" aria-hidden="true">${mark}<span>${tr('对话预览', 'Chat preview')} · Aa Bb 0123</span></div>`
   content.innerHTML =
     prefGroup(tr('主题', 'Theme'), themePicker) +
     prefGroup(
@@ -397,7 +403,9 @@ function appearancePage(content) {
       localStorage.setItem('textSize', size + delta)
       applyAppearance()
       renderSettings()
-      $('#' + key).focus({ preventScroll: true })
+      const button = $('#' + key)
+      const target = button.disabled ? $('.pref-stepper button:enabled') : button
+      target.focus({ preventScroll: true })
     })
   bindPreference(
     'pref-zoom',
@@ -453,13 +461,17 @@ function permissionsPage(content) {
     )
     .join('')
   const trusted = trustedWorkspaces()
+  const defaultFolder = localStorage.getItem('defaultFolder')
+  const remove = tr('移除信任', 'Remove trust')
+  const retained = tr('移除信任会保留文件和会话。', 'Removing trust keeps files and chats.')
+  const cleared = tr('若为默认目录，还会清除启动目录设置。', ' For the default folder, this also clears the startup folder setting.')
+  const consequence = retained + (trusted.includes(defaultFolder) ? cleared : '')
   const pathRows = trusted
     .map(
-      (
-        path,
-        i,
-      ) => `<div class="trusted-path flex">${icon('folder')}<span class="ellipsis" title="${escapeText(path)}">${escapeText(path)}</span>
-      <button class="icon" data-forget="${i}" title="${tr('移除信任', 'Remove trust')}" aria-label="${tr('移除信任', 'Remove trust')}">${icon('close', 'small')}</button></div>`,
+      (path, i) => `<div class="trusted-path flex">${icon('folder')}<span class="ellipsis" title="${escapeText(path)}">${escapeText(path)}</span>
+      ${path === defaultFolder ? `<small>${tr('默认', 'Default')}</small>` : ''}
+      <button class="pref-button" data-forget="${i}" aria-label="${remove} · ${escapeText(path)}"
+        aria-description="${path === defaultFolder ? consequence : retained}">${remove}</button></div>`,
     )
     .join('')
   const addFolder = `<button class="pref-button" id="trust-folder">${icon('folderPlus', 'small')}${tr('添加目录', 'Add folder')}</button>`
@@ -471,18 +483,12 @@ function permissionsPage(content) {
     ) +
     prefGroup(
       tr('工作区信任', 'Workspace trust'),
-      prefRow(
-        tr('允许自动打开的目录', 'Folders allowed at startup'),
-        addFolder,
-        tr(
-          '移除信任后仍可手动打开，文件和会话均会保留。',
-          'Removing a folder keeps its files and chats. You can still open it manually.',
-        ),
-      ) + pathRows,
+      prefRow(tr('允许自动打开的目录', 'Folders allowed at startup'), addFolder, trusted.length ? consequence : '') + pathRows,
     )
   const change = async (permission) => {
     try {
       await changeSetting({ setting: 'permission', permission })
+      $('.pref-mode[aria-pressed=true]')?.focus()
     } catch (error) {
       prefError(error)
     }
@@ -496,7 +502,7 @@ function permissionsPage(content) {
         modal(
           tr('启用完全访问？', 'Enable full access?'),
           `<p>${tr('桌面端和终端将跳过审批，工具可以直接修改文件、执行命令。', 'The desktop app and CLI will allow tools to edit files and run commands without approval.')}</p>
-      <div class="flex confirm-actions"><button class="pref-button" id="cancel-mode">${tr('取消', 'Cancel')}</button><button class="primary" id="confirm-mode">${tr('启用完全访问', 'Enable full access')}</button></div>`,
+      <div class="flex confirm-actions"><button class="pref-button" id="cancel-mode">${tr('取消', 'Cancel')}</button><button class="danger" id="confirm-mode">${tr('启用完全访问', 'Enable full access')}</button></div>`,
         )
         $('#cancel-mode').onclick = () => dialog.close()
         $('#confirm-mode').onclick = () => {
@@ -510,6 +516,7 @@ function permissionsPage(content) {
     if (path) {
       trustWorkspace(path)
       renderSettings()
+      $('#trust-folder')?.focus()
     }
   })
   content.querySelectorAll('[data-forget]').forEach(
@@ -517,8 +524,9 @@ function permissionsPage(content) {
       (button.onclick = () => {
         const path = trusted[button.dataset.forget]
         localStorage.setItem('trustedWorkspaces', JSON.stringify(trusted.filter((p) => p !== path)))
-        if (path === localStorage.getItem('defaultFolder')) localStorage.removeItem('defaultFolder')
+        if (path === defaultFolder) localStorage.removeItem('defaultFolder')
         renderSettings()
+        $('#trust-folder').focus()
       }),
   )
 }
@@ -534,29 +542,19 @@ function aboutPage(content) {
     ['licenses', tr('开源许可', 'Open source licenses')],
   ]
   content.innerHTML =
-    `<div class="about-brand flex">${mark}<div><strong>Penhin Code</strong><p>${tr('桌面端', 'Desktop')} ${escapeText(desktopVersion)}</p></div></div>` +
-    prefGroup(
-      tr('版本', 'Version'),
-      prefRow(
-        tr('桌面客户端', 'Desktop client'),
-        `<button class="pref-button" id="check-release">${tr('检查更新', 'Check for updates')}</button>`,
-        desktopVersion,
-      ) +
-        '<p class="pref-muted" id="release-status" role="status" hidden></p>' +
-        prefRow(
-          auto,
-          prefSwitch('auto-check', auto, autoCheckEnabled()),
-          signedUpdates
-            ? tr(
-                '在后台下载并验证新版，点击侧栏的更新图标安装并重启。',
-                'Download and verify updates in the background. Click the update icon to install and restart.',
-              )
-            : tr(
-                '检查桌面新版。当前版本需要从「版本记录」手动下载更新。',
-                'Check for desktop releases. Download updates manually from Release notes.',
-              ),
-        ),
-    ) +
+    `<div class="pref-group">
+      <div class="about-brand flex">${mark}<div><strong>Penhin Code</strong><p>${tr('桌面端', 'Desktop')} ${escapeText(desktopVersion)}</p></div>
+        <button class="pref-button" id="check-release">${tr('检查更新', 'Check for updates')}</button>
+      </div>
+      <p class="pref-muted" id="release-status" role="status" hidden></p>
+      ${prefRow(
+        auto,
+        prefSwitch('auto-check', auto, autoCheckEnabled()),
+        signedUpdates
+          ? tr('点击更新图标安装并重启。', 'Select the update icon to install and restart.')
+          : tr('新版需从「版本记录」手动下载。', 'Download updates manually from Release notes.'),
+      )}
+    </div>` +
     prefGroup(
       tr('支持与信息', 'Support and information'),
       links

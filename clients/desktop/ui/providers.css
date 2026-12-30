@@ -69,7 +69,7 @@
   font-size: 14px;
 }
 #account input:focus {
-  box-shadow: 0 0 0 2px var(--accent);
+  border-color: var(--accent);
 }
 #account #use-file {
   flex: none;
