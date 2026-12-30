@@ -1,4 +1,4 @@
-"""Input requests and public tool outcomes shared by all entry points.
+"""Drafts, input requests and public tool outcomes shared by all entry points.
 
 Choices carry their action and labels together. Numeric wire keys remain stable
 so pending requests saved by earlier versions can still be answered.
@@ -7,13 +7,62 @@ so pending requests saved by earlier versions can still be answered.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 
-from penhin import redact_text
+from penhin import ToolResult, redact_text
 from penhin_code.tools.files import FILE_CHANGES
+from penhin_code.tools.workspace import Workspace, run_git, using_workspace
 
 
 _MAX_OUTCOME_FIELD_CHARS = 1_200
+
+
+def is_local_command(text: str) -> bool:
+    """Reserve unknown slash commands for the host, including inactive plugins."""
+    return text.startswith("/") and not text.startswith("/skill:")
+
+
+def parse_shell(text: str) -> tuple[str, str] | None:
+    """Leave pasted scripts, $variables and punctuation in ordinary prose."""
+    if text.rstrip(" \t") == "$":
+        return "$", ""
+    if not text.startswith(("! ", "$ ", "!\t", "$\t")) or "\n" in text or "\r" in text:
+        return None
+    command = text[1:].strip(" \t")
+    return (text[0], command) if command else None
+
+
+def opening_prompt(workspace: Workspace, language: str = "en") -> str:
+    """Return a local review draft for the latest commit touching this workspace."""
+    if workspace.hidden_inputs or workspace.reader_inputs:
+        return ""
+    with using_workspace(workspace):
+        log = run_git([
+            "--no-pager", "log", "-1", "--format=%h%x09%s", "--no-show-signature",
+            "--no-color", "--no-notes", "--", ".",
+        ])
+    if not log:
+        return ""
+    commit, _, subject = log.stdout.rstrip("\n").partition("\t")
+    if not re.fullmatch("[0-9a-f]{4,64}", commit):
+        return ""
+    # Commit subjects are untrusted. Avoid copying a long, disguised or sensitive
+    # instruction into a draft. The local object ID is sufficient for a review.
+    if not subject.isprintable() or len(subject) > 72 or redact_text(subject) != subject:
+        subject = ""
+    if language == "zh":
+        label = f"「{subject}」" if subject else ""
+        return f"检查最近的提交 {commit}{label} 有哪些回归风险。"
+    label = f" “{subject}”" if subject else ""
+    return f"Check recent commit {commit}{label} for regressions."
+
+
+def verified_result(outcome: str, observation: str) -> ToolResult:
+    """Convert a human observation into evidence without authorizing a retry."""
+    if outcome not in ("success", "failure") or not isinstance(observation, str) or not observation.strip():
+        raise ValueError("A verified outcome and a description are required")
+    return ToolResult(value=observation.strip(), error="verified_failure" if outcome == "failure" else None)
 
 
 @dataclass(frozen=True)

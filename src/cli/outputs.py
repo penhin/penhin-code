@@ -1,6 +1,6 @@
 """Present task reports and browse saved evidence outside the model context."""
 
-from penhin import ToolResult
+from penhin_code.interaction import verified_result
 from penhin_code.agent.report import command_facts, file_facts
 from penhin_code.cli import ui
 from penhin_code.cli.ui import tr
@@ -177,8 +177,6 @@ def reconcile_tool(session, info) -> bool:
         if not observed:
             ui.print_info(tr("No result recorded; the task remains paused.", "未记录结果，任务保持暂停。"))
             return False
-        session.resolve(info["call_id"], ToolResult(
-            value=observed, error="verified_failure" if choice == "failure" else None,
-        ))
+        session.resolve(info["call_id"], verified_result(choice, observed))
         ui.print_info(tr("Observed result recorded. The tool was not rerun.", "已记录实际结果，未重新执行工具。"))
         return True

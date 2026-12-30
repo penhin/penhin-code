@@ -7,16 +7,15 @@ import shlex
 from dataclasses import dataclass
 from typing import Callable, Literal
 
-from penhin.commands import RegisteredCommand
-from prompt_toolkit.completion import Completer, Completion, FuzzyCompleter, WordCompleter
-from prompt_toolkit.document import Document
+from penhin import SessionConflict
+from prompt_toolkit.completion import Completer, Completion
 
 from penhin_code.agent.session import Session
+from penhin_code.enhancements import PluginCommands, PluginInvocation
 from penhin_code.cli import providers, ui
 from penhin_code.cli.completions import (
     InlineCompletion, emoji_completions, issue_completions, path_completions,
 )
-from penhin_code.cli.local_shell import parse_shell
 from penhin_code.cli.modules import handle_module_command
 from penhin_code.cli.spelling import dictionary
 from penhin_code.cli.threads import show_overview
@@ -24,6 +23,8 @@ from penhin_code.cli.ui import tr
 from penhin_code.config import (
     LANGUAGES, editor_options, get_language, get_permission_mode, set_editor_option, set_language, set_permission_mode,
 )
+from penhin_code.editor import command_hints, completion_target
+from penhin_code.interaction import is_local_command, parse_shell
 from penhin_code.permissions import PERMISSION_CYCLE, PERMISSION_MODES
 from penhin_code.result import Result
 from penhin_code.skills import load_skill
@@ -326,18 +327,29 @@ def handle_history_command(args, context=None):
     if args:
         lines.append("  ".join(map(str, revisions)))
     else:
+        if ui.active_terminal is not None and context.mode == "solo" and context.conversation().solo:
+            try:
+                turns, before = context.previous_turns(solo_only=True)
+            except (KeyError, SessionConflict, ValueError) as error:
+                ui.print_error(str(error))
+                return
+            lines.extend(f"#{revision}  {request}" for revision, request in turns)
+            if before is not None:
+                lines.append(tr("Use /chat restore to browse earlier turns", "用 /chat restore 浏览更早的对话"))
         lines.append(tr("/chat history all lists all revision numbers", "/chat history all 查看全部修订号"))
     lines.append(tr("/chat restore <revision> restores the conversation only",
                     "/chat restore <修订号> 仅恢复对话，不回滚文件"))
     ui.print_info("\n".join(lines))
 
 
-def _choose_checkpoint(context, *, fork=False):
+def _choose_checkpoint(context, *, fork=False, solo_only=False):
     before = None
+    current = context.revision
+    show_current = fork and (not solo_only or context.history()["prompts"] > 0)
     while True:
-        turns, before = context.previous_turns(before=before)
+        turns, before = context.previous_turns(before=before, solo_only=solo_only)
         options = [(str(revision), f"{revision}  {request}") for revision, request in turns]
-        if fork:
+        if show_current:
             options.insert(0, ("current", tr("Current conversation", "当前会话")))
         if before is not None:
             options.append(("older", tr("Earlier turns…", "更早的对话…")))
@@ -349,28 +361,51 @@ def _choose_checkpoint(context, *, fork=False):
             tuple(options), group_by_prefix=False,
         )
         if selected != "older":
-            return context.revision if selected == "current" else int(selected)
+            return current if selected == "current" else int(selected)
+
+
+def _change_checkpoint(context: Session, args: list[str], *, fork: bool) -> None:
+    try:
+        # Explicit revision numbers include tool and metadata checkpoints.
+        # Noninteractive forks have always branched the current raw state.
+        revision = int(args[0]) if args else None
+        visible = None
+        if not args and (not fork or ui.active_terminal is not None):
+            saved = context.conversation()
+            if context.mode == "solo" and saved.solo:
+                visible = saved
+            revision = _choose_checkpoint(context, fork=fork, solo_only=visible is not None)
+            if revision is None:
+                return
+            if not fork and not ui.prompt_confirm(tr(
+                "Restore the conversation to #{n}? Files will stay as they are.",
+                "将会话恢复到 #{n}？已修改的文件会保持现状。", n=revision,
+            ), default=False):
+                return
+
+        if visible is not None:
+            if context.conversation().id != visible.id:
+                raise SessionConflict(tr("The conversation changed. Reopen the menu.", "会话已切换，请重新打开菜单。"))
+            identifier = context.switch_checkpoint(revision, expected_revision=visible.revision, fork=fork)
+        elif fork:
+            identifier = context.fork_session(revision)
+        else:
+            context.restore_session(revision)
+        if fork:
+            ui.print_info(tr("Switched to new branch {id}", "已切换到新分支 {id}", id=identifier))
+        else:
+            ui.print_info(tr("Conversation restored to #{n}. Files unchanged.", "会话已恢复到 #{n}，文件保持原样。", n=revision))
+    except KeyError:
+        ui.print_error(tr("Checkpoint not found.", "找不到该检查点。"))
+    except (SessionConflict, ValueError) as error:
+        ui.print_error(str(error))
 
 
 def handle_restore_command(args, context=None):
     if context is None or (args and (len(args) != 1 or not args[0].isdecimal())):
         ui.print_error(tr("Usage: /chat restore [revision]", "用法：/chat restore [检查点编号]"))
         return
-    try:
-        revision = int(args[0]) if args else _choose_checkpoint(context)
-        if revision is None:
-            return
-        if not args and not ui.prompt_confirm(tr(
-            "Restore the conversation to #{n}? Files will stay as they are.",
-            "将会话恢复到 #{n}？已修改的文件会保持现状。", n=revision,
-        ), default=False):
-            return
-        context.restore_session(revision)
-        ui.print_info(tr("Conversation restored to #{n}. Files unchanged.", "会话已恢复到 #{n}，文件保持原样。", n=revision))
-    except KeyError:
-        ui.print_error(tr("Checkpoint not found.", "找不到该检查点。"))
-    except ValueError as error:
-        ui.print_error(str(error))
+    _change_checkpoint(context, args, fork=False)
 
 
 def handle_fork_command(args, context=None):
@@ -380,16 +415,7 @@ def handle_fork_command(args, context=None):
     if context.mode == "coordinator":
         ui.print_error(tr("Switch to Solo before starting a branch.", "请先切换到 Solo 再创建会话分支。"))
         return
-    try:
-        revision = int(args[0]) if args else None
-        if not args and ui.active_terminal is not None:
-            revision = _choose_checkpoint(context, fork=True)
-        identifier = context.fork_session(revision)
-        ui.print_info(tr("Switched to new branch {id}", "已切换到新分支 {id}", id=identifier))
-    except KeyError:
-        ui.print_error(tr("Checkpoint not found.", "找不到该检查点。"))
-    except ValueError as error:
-        ui.print_error(str(error))
+    _change_checkpoint(context, args, fork=True)
 
 
 def handle_rename_command(args, context=None):
@@ -402,47 +428,7 @@ def handle_rename_command(args, context=None):
         ui.print_info(tr("Renamed to {name}", "已重命名为 {name}", name=name))
 
 
-def is_local_command(text: str) -> bool:
-    return text.startswith("/") and not text.startswith("/skill:")
-
-
-@dataclass(frozen=True)
-class PluginInvocation:
-    """Keep the activation instance captured when input was submitted."""
-
-    text: str
-    command: RegisteredCommand
-    args: tuple[str, ...]
-
-
-class _CommandRegistration:
-    def __init__(self, router, commands):
-        self._router, self._commands = router, commands
-        self._revoked = False
-
-    def publish(self) -> None:
-        if self._revoked:
-            raise RuntimeError("Command registration was revoked")
-        self._router._plugin_commands = {
-            **self._router._plugin_commands,
-            **{f"/{item.id}": item for item in self._commands},
-        }
-
-    def revoke(self) -> None:
-        if self._revoked:
-            return
-        self._revoked = True
-        snapshot = dict(self._router._plugin_commands)
-        for item in self._commands:
-            name = f"/{item.id}"
-            if snapshot.get(name) is item:
-                del snapshot[name]
-            if self._router._reserved.get(name) is self:
-                del self._router._reserved[name]
-        self._router._plugin_commands = snapshot
-
-
-class CommandRouter:
+class CommandRouter(PluginCommands):
     """The only public dispatcher for interactive slash commands."""
 
     def __init__(
@@ -491,19 +477,7 @@ class CommandRouter:
             ),
         )
         self._commands = {command.name: command for command in registered}
-        self._plugin_commands: dict[str, RegisteredCommand] = {}
-        self._reserved: dict[str, _CommandRegistration] = {}
-
-    def prepare(self, commands: tuple[RegisteredCommand, ...]) -> _CommandRegistration:
-        """Reserve a complete contribution without publishing executable entries."""
-        names = [f"/{item.id}" for item in commands]
-        if len(set(names)) != len(names) or any(
-            name in self._commands or name in self._reserved for name in names
-        ):
-            raise ValueError("Plugin command conflicts with an existing registration")
-        registration = _CommandRegistration(self, commands)
-        self._reserved.update({name: registration for name in names})
-        return registration
+        super().__init__(self._commands)
 
     def suggestions(self, context: Session | None) -> dict[str, str]:
         return {
@@ -513,33 +487,22 @@ class CommandRouter:
 
     def command_descriptions(self) -> dict[str, str]:
         """Read one published snapshot for help and completion across threads."""
-        snapshot = self._plugin_commands
         return {
             **{
                 name: command.label
                 for name, command in self._commands.items()
             },
-            **{name: command.title for name, command in snapshot.items()},
+            **self.plugin_descriptions(),
         }
 
     def execution(self, name: str) -> str:
         command = self._commands.get(name)
         return command.execution if command else "queued"
 
-    def capture_plugin(self, text: str) -> PluginInvocation | None:
-        name = text.split(maxsplit=1)[0] if text.strip() else ""
-        command = self._plugin_commands.get(name)
-        if command is None:
-            return None
-        args = tuple(shlex.split(text)[1:])
-        return PluginInvocation(text, command, args)
-
-    def invoke_plugin(self, invocation, context, *, bind_capabilities=None) -> str | None:
+    def invoke_plugin(self, invocation: PluginInvocation, context, *, bind_capabilities=None) -> str | None:
         if context is None:
             raise ValueError("No active session")
-        feedback = context.invoke_command(
-            invocation.command, args=invocation.args, bind_capabilities=bind_capabilities,
-        )
+        feedback = invocation.invoke(context, bind_capabilities=bind_capabilities)
         if feedback is not None:
             ui.print_info(feedback)
         return feedback
@@ -552,18 +515,12 @@ class CommandRouter:
         return self.command_descriptions()[name]
 
     def skill_descriptions(self, context: Session | None = None) -> dict[str, str]:
-        return load_skill.list_skills()
+        with using_workspace(context.workspace if context else current_workspace()):
+            return load_skill.list_skills()
 
     def skill_prompt(self, text: str, context: Session | None = None) -> Result | None:
-        if not text.startswith("/skill:"):
-            return None
-        name = text.split(maxsplit=1)[0].removeprefix("/skill:")
-        loaded = load_skill(name)
-        if not loaded.ok:
-            return loaded
-        return Result.success(
-            f"Use the following skill for this request.\n\n{text}\n\n{loaded.message}"
-        )
+        with using_workspace(context.workspace if context else current_workspace()):
+            return load_skill.prompt(text)
 
     def dispatch(self, text: str, context: Session | None = None) -> bool:
         if not is_local_command(text):
@@ -600,7 +557,7 @@ class LocalCommandCompleter(Completer):
         # ordinary typing and the existing top-level slash menu synchronous.
         text = document.text_before_cursor
         if text.startswith(("!", "$")):
-            background = "/" in text
+            background = "/" in text and parse_shell(text) is not None
         else:
             token = document.get_word_before_cursor(WORD=True)
             background = token.startswith("#") or (token.startswith("/") and token != text)
@@ -611,14 +568,11 @@ class LocalCommandCompleter(Completer):
 
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor
-        if text.startswith("/") and not any(character.isspace() for character in text):
-            yield from self._commands(document, complete_event)
+        target = completion_target(text, document.current_char)
+        if not target:
             return
-        if text.startswith(("$", "!")):
-            if "/" not in text or not parse_shell(text):
-                return
-            if document.current_char and not document.current_char.isspace():
-                return
+        kind, token = target
+        if kind == "path":
             # The project can reserve files before this session's next tool
             # call refreshes the workspace visibility filter.
             try:
@@ -628,53 +582,21 @@ class LocalCommandCompleter(Completer):
             except (OSError, ValueError):
                 return
             with using_workspace(self._context.workspace if self._context else current_workspace()):
-                yield from path_completions(text[1:], complete_event)
-            return
-        token = document.get_word_before_cursor(WORD=True)
-        if not token.startswith(("/", "#", ":")) or text.lstrip().startswith(("/", "!", "$")):
-            return
-        if document.current_char and not document.current_char.isspace() and document.current_char not in ".,!?，。！？)]）":
-            return
-        if text.count("`") % 2 or text.count("```") % 2 or text.count("~~~") % 2:
-            return
-        if token.startswith("#"):
+                yield from path_completions(token, complete_event)
+        elif kind == "issue":
             with using_workspace(self._context.workspace if self._context else current_workspace()):
                 yield from issue_completions(token)
-        elif token.startswith(":"):
+        elif kind == "emoji":
             yield from emoji_completions(token)
         else:
-            # Prefixes only in prose. Fuzzy matches for ordinary path fragments
-            # would keep popping up as the user types.
-            for item in self._commands(Document(token), complete_event):
-                if item.text.casefold().startswith(token.casefold()) and item.text != token:
-                    yield InlineCompletion(item.text, start_position=-len(token), display_meta=item.display_meta)
-
-    def _commands(self, document, complete_event):
-        text = document.text_before_cursor
-        if text == "/":
-            for name, label in self._router.suggestions(self._context).items():
-                yield Completion(name, start_position=-1, display_meta=label)
-            return
-        descriptions = self._router.command_descriptions()
-        descriptions.update(
-            {
-                f"/skill:{name}": tr("Skill", "技能") + f"  {' '.join(description.split())}"
-                for name, description in self._router.skill_descriptions(
-                    self._context
-                ).items()
-            }
-        )
-        names = sorted(descriptions, key=len)
-        fuzzy = FuzzyCompleter(
-            WordCompleter(names, sentence=True, meta_dict=descriptions),
-            pattern=r"^[^\s/]+",
-        )
-        matches = list(fuzzy.get_completions(document, complete_event))
-        query = text.casefold()
-
-        def priority(completion):
-            name = completion.text.casefold()
-            return 0 if name == query else 1 if name.startswith(query) else 2
-
-        # Stable sorting preserves the library's relevance ordering within each tier.
-        yield from sorted(matches, key=priority)
+            inline = kind == "inline"
+            completion = InlineCompletion if inline else Completion
+            if token == "/":
+                commands = self._router.suggestions(self._context)
+                skills = {}
+            else:
+                commands = self._router.command_descriptions()
+                skills = self._router.skill_descriptions(self._context)
+            for hint in command_hints(token, commands, skills, inline=inline):
+                label = tr("Skill", "技能") + "  " + hint.detail if hint.kind == "skill" else hint.detail
+                yield completion(hint.text, start_position=-len(hint.replace), display_meta=label)

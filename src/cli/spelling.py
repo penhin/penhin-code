@@ -1,32 +1,10 @@
-"""Underline English prose with an optional, fully local dictionary."""
+"""Only decorate the input. Dictionary lookup and prose parsing are shared."""
 
-import re
-from functools import lru_cache
-
+from penhin_code.editor import dictionary, misspellings
 from prompt_toolkit.layout.processors import Processor, Transformation
 from prompt_toolkit.layout.utils import explode_text_fragments
 
-
-@lru_cache(maxsize=1)
-def dictionary():
-    from spellchecker import SpellChecker
-
-    return SpellChecker(language="en")
-
-
-# Consume code before looking for words, including unfinished fences. Check whole
-# whitespace-delimited tokens so paths, flags, URLs and identifiers stay intact.
-_TOKENS = re.compile(r"```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)|`[^`]*(?:`|\Z)|[^\s`]+")
-_WORD = re.compile(r"""[("'“‘（【]*([A-Z]?[a-z]{3,40})[.,!?;:)"'”’）】，。！？]*""")
-
-
-def misspellings(text, words):
-    if len(text) > 16_384 or text.lstrip().startswith(("/", "!", "$")):
-        return
-    for match in _TOKENS.finditer(text):
-        word = _WORD.fullmatch(match[0])
-        if word and word[1].lower() not in words:
-            yield match.start() + word.start(1), match.start() + word.end(1)
+__all__ = ["SpellingProcessor", "dictionary", "misspellings"]
 
 
 class SpellingProcessor(Processor):

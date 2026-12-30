@@ -5,18 +5,15 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import subprocess
 
 from penhin import redact_text
 from penhin.auth.secrets import scrubbed_environment
-from prompt_toolkit.completion import Completion, PathCompleter
-from prompt_toolkit.document import Document
-
 from penhin_code.cli.tool_preview import terminal_text
-from penhin_code.tools.files import safe_path
+from penhin_code.editor import issue_hint, issue_url, path_hints
 from penhin_code.tools.processes import SHELL_PATH
-from penhin_code.tools.workspace import run_git, workspace_root
+from penhin_code.tools.workspace import run_git
+from prompt_toolkit.completion import Completion
 
 
 class InlineCompletion(Completion):
@@ -30,7 +27,7 @@ class IssueCompletion(InlineCompletion):
         self.repository = repository
         self.number = number
         super().__init__(
-            f"https://github.com/{repository}/issues/{number}", start_position=-len(number) - 1,
+            issue_url(repository, number), start_position=-len(number) - 1,
             display=f"#{number}", display_meta=f"{repository} · gh issue view",
         )
 
@@ -67,20 +64,9 @@ class IssueCompletion(InlineCompletion):
         return f"{self.text} {json.dumps(fields, ensure_ascii=False)}"
 
 
-_GITHUB_ORIGIN = re.compile(
-    r"(?:https?://(?:[^/@\s]+@)?github\.com/|ssh://git@github\.com(?::22)?/|git@github\.com:)"
-    r"([a-z0-9][a-z0-9-]*/[a-z0-9_.-]+?)(?:\.git)?/?",
-    re.IGNORECASE | re.ASCII,
-)
-
-
 def issue_completions(token: str):
-    if not re.fullmatch(r"#[1-9][0-9]{0,9}", token):
-        return
-    result = run_git(["config", "--local", "--get", "remote.origin.url"])
-    match = _GITHUB_ORIGIN.fullmatch(result.stdout.strip()) if result else None
-    if match and match[1].split("/")[1] not in {".", ".."}:
-        yield IssueCompletion(match[1], token[1:])
+    if hint := issue_hint(token, run_git):
+        yield IssueCompletion(hint.detail, token[1:])
 
 
 def emoji_completions(token: str):
@@ -95,43 +81,6 @@ def emoji_completions(token: str):
         yield InlineCompletion(EMOJI[name], start_position=-len(token), display=f":{name}:", display_meta=EMOJI[name])
 
 
-def _quote_path(path: str) -> str | None:
-    shell = SHELL_PATH.name.lower() if SHELL_PATH else ""
-    if shell == "cmd.exe":
-        if any(char in path for char in '"%!'):
-            return None
-        return f'"{path}"' if re.search(r"[\s&|<>()^]", path) else path
-    if shell in {"pwsh", "pwsh.exe", "powershell.exe"}:
-        return "'" + path.replace("'", "''") + "'"
-    return shlex.quote(path)
-
-
 def path_completions(command: str, event):
-    """Only list a visible workspace directory, never evaluate shell syntax."""
-    # A previously completed, quoted directory can have a new prefix outside
-    # its closing quote, as in 'src/my files/'ma.
-    match = re.search(r"""(?<!\S)('[^']*(?:'[^'"\s]*)?|"[^"]*(?:"[^'"\s]*)?|[^'"\s]+)\Z""", command)
-    if not match:
-        return
-    raw = match[1]
-    path = raw[1:].replace(raw[0], "", 1) if raw.startswith(("'", '"')) else raw
-    if "/" not in path or "://" in path or path.startswith(("//", "\\\\")) or not path.isprintable():
-        return
-    try:
-        safe_path(os.path.dirname(path))
-        completer = PathCompleter(get_paths=lambda: [str(workspace_root())])
-        for item in completer.get_completions(Document(path), event):
-            if not item.display_text.isprintable():
-                continue
-            candidate = path + item.text
-            try:
-                safe_path(candidate)
-            except (OSError, ValueError, RuntimeError):
-                continue
-            if item.display_text.endswith("/"):
-                candidate += "/"
-            quoted = _quote_path(candidate)
-            if quoted and quoted != raw:
-                yield InlineCompletion(quoted, start_position=-len(raw), display=item.display_text)
-    except (OSError, ValueError, RuntimeError):
-        return
+    for hint in path_hints(command, SHELL_PATH):
+        yield InlineCompletion(hint.text, start_position=-len(hint.replace), display=hint.label)
