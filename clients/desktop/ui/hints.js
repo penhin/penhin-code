@@ -26,8 +26,8 @@ async function fetchEditorHints(query) {
   fetchingHints = true
   try {
     if (query.valid()) {
-      const { hints } = await actionRequest(query.project, query.request)
-      if (query.valid() && hints?.length) query.render(hints)
+      const result = await actionRequest(query.project, query.request)
+      if (query.valid()) query.render(result)
     }
   } catch {
     // An optional insertion should never replace a draft or interrupt typing.
@@ -51,23 +51,42 @@ function suggestEditorHints() {
   const prefix = value.slice(0, end)
   const before = editorSuffix(prefix)
   if (!before || before.length > 2048) return
+  const option = before.startsWith('… #') ? 'issues' : /^[!$]/.test(before) ? 'paths' : 'commands'
+  if (!featureEnabled(option)) return
   // Preserve the instant, actionable slash menu. Optional insertions only
   // fill in missing fuzzy matches, named skills and references in prose.
   if (!menu.hidden && !before.startsWith('/skill:')) return
   const labels = new Map(discoverableActions().map(([key, label]) => [key, label]))
-  const unchanged = () => t === active && p === project && !dialog.open && !settingsPage &&
+  const visit = navigation
+  const unchanged = () => t === active && p === project && visit === navigation && !dialog.open && !settingsPage &&
+    featureEnabled(option) &&
     !currentJob() && !pendingThread(t) && input.value === value && input.selectionStart === end && input.selectionEnd === end
   const valid = () => ticket === referenceToken && document.activeElement === input && unchanged()
   const request = { op: 'hints', before, after, commands: [...labels.keys()].filter((key) => key.length <= 96).slice(0, 96) }
-  const render = (hints) => {
+  const render = ({ hints }) => {
+    if (!hints?.length) return
     const rows = hints.slice(0, 20).filter((row) => row.replace && prefix.endsWith(row.replace) &&
       typeof row.text === 'string' && row.text.length <= 4096 && !/[\r\n]/.test(row.text))
     if (!rows.length) return
     popup(input, rows.map((row) => [
       row.label,
-      () => {
+      async () => {
         if (!unchanged()) return
-        input.setRangeText(row.text, end - row.replace.length, end, 'end')
+        let text = row.text
+        if (row.kind === 'issue' && supports('resolve_issue')) {
+          // Only a deliberate selection may contact GitHub. The host rechecks
+          // the origin before fetching, and an offline host can still return the link.
+          const selection = referenceToken
+          try {
+            const result = await actionRequest(p, { op: 'resolve_issue', repository: row.detail, token: row.replace })
+            if (selection !== referenceToken || !unchanged() || !result.text) return
+            text = result.text
+          } catch {
+            if (unchanged()) notify(tr('无法查询议题，已保留草稿。', 'Could not look up the issue. Draft kept.'))
+            return
+          }
+        }
+        input.setRangeText(text, end - row.replace.length, end, 'end')
         t.draft = input.value
         sizeInput()
         input.focus()
@@ -77,7 +96,8 @@ function suggestEditorHints() {
     menu.dataset.anchor = 'editor-hints'
     for (const [index, button] of [...menu.children].entries()) {
       const row = rows[index]
-      const description = labels.get(row.text) || row.detail
+      const description = row.kind === 'issue' && supports('resolve_issue')
+        ? row.detail + ' · gh issue view' : labels.get(row.text) || row.detail
       if (description) {
         const detail = document.createElement('small')
         detail.className = 'ellipsis'
@@ -98,7 +118,7 @@ function suggestEditorHints() {
 
 // app.js owns draft changes, normal Enter, menu navigation and @ attachments.
 document.getElementById('input').addEventListener('input', () => {
-  if (document.querySelector('#editor-panel, #spelling-panel[data-checked]')) closeComposerPanel(false)
+  if (document.querySelector('#spelling-panel[data-checked]')) closeComposerPanel(false)
 }, true)
 document.addEventListener('DOMContentLoaded', () => {
   // Register after app.js has attached its synchronous slash and @ handlers.
@@ -117,112 +137,23 @@ document.getElementById('input').addEventListener('keydown', (event) => {
   }
 }, true)
 
-// Metered requests are separate from typing and local completion. The user
-// chooses the kinds, confirms one request, then reviews an optional insertion.
-function showEditorSuggestions() {
-  const p = project, t = active, ticket = navigation, draft = input.value
-  if (!liveEnabled(p) || !supports('editor') || !t?.id || currentJob() || pendingThread(t) ||
-    t.status !== 'complete' || !Number.isSafeInteger(t.revision)) {
-    notify(tr('请先打开已完成的会话。', 'Open a completed chat first.'))
-    return
+// Python offsets count code points. WebView selection offsets count UTF-16 units.
+function spellingMatches(draft, mistakes) {
+  const offsets = [0]
+  for (const character of draft) offsets.push(offsets.at(-1) + character.length)
+  const matches = []
+  for (const item of mistakes.slice(0, 12)) {
+    const start = offsets[item.start], end = offsets[item.end]
+    if (!(start < end) || draft.slice(start, end) !== item.word ||
+        typeof item.correction !== 'string' || !/^\p{L}{0,32}$/u.test(item.correction)) continue
+    matches.push({ ...item, start, end })
   }
-  if (!p.provider || !p.model) {
-    notify(tr('请先选择模型。', 'Choose a model first.'))
-    return
-  }
-  if (terminalInput(draft.trim()) || isActionText(draft.trim())) {
-    notify(tr('请先处理草稿中的命令。', 'Finish the command in your draft first.'))
-    return
-  }
-  const id = t.id, revision = t.revision, mode = t.mode || 'solo', model = connection(p)
-  const panel = composerPanel(tr('后续建议', 'Follow-up suggestions'), `
-    <section id="editor-panel">
-      <p class="note" id="editor-cost"></p>
-      <div id="editor-options">
-        <label class="flex">${tr('建议一个后续问题', 'Suggest a follow-up question')}
-          <input class="pref-switch" type="checkbox" id="editor-follow" aria-describedby="editor-cost" /></label>
-        <label class="flex">${tr('检查一处可能遗漏', 'Check for a possible omission')}
-          <input class="pref-switch" type="checkbox" id="editor-reminders" aria-describedby="editor-cost" /></label>
-      </div>
-      <p class="note" role="status" id="editor-status"></p>
-      <div id="editor-results"></div>
-      <div class="confirm-actions flex">
-        <button class="pref-button" id="editor-close">${tr('取消', 'Cancel')}</button>
-        <button class="primary" id="editor-generate" disabled aria-describedby="editor-cost">${tr('确认生成一次 · 可能收费', 'Generate once · may cost extra')}</button>
-      </div>
-    </section>`)
-  const follow = panel.querySelector('#editor-follow'), reminders = panel.querySelector('#editor-reminders')
-  const generate = panel.querySelector('#editor-generate'), close = panel.querySelector('#editor-close')
-  const summary = panel.querySelector('#editor-status')
-  const results = panel.querySelector('#editor-results')
-  panel.querySelector('#editor-cost').textContent = tr(
-    `将最近的对话片段发送给 ${model.provider} / ${model.model}，可能产生费用。两项共用一次请求，草稿不会发出。`,
-    `One request to ${model.provider} / ${model.model} uses recent chat context and may cost money. Your draft stays local.`,
-  )
-  const current = () => panel.isConnected && navigation === ticket && p === project &&
-    t === active && t.id === id && t.revision === revision && (t.mode || 'solo') === mode &&
-    input.value === draft && !currentJob() && !pendingThread(t) && !settingsPage
-  close.onclick = () => closeComposerPanel()
-  follow.onchange = reminders.onchange = () => { generate.disabled = !follow.checked && !reminders.checked }
-  const offer = (label, insertion) => {
-    if (typeof insertion !== 'string' || !insertion) return
-    const card = document.createElement('div'), title = document.createElement('strong')
-    const body = document.createElement('p'), button = document.createElement('button')
-    title.textContent = label
-    body.textContent = insertion
-    button.className = 'pref-button'
-    button.textContent = draft ? tr('追加到草稿', 'Append to draft') : tr('放入草稿', 'Add to draft')
-    button.onclick = () => {
-      if (!current()) return
-      input.value = t.draft = draft ? draft + '\n' + insertion : insertion
-      sizeInput()
-      closeComposerPanel()
-      input.focus()
-    }
-    card.append(title, body, button)
-    results.append(card)
-  }
-  generate.onclick = async () => {
-    if (generate.disabled || generate.hidden || !(follow.checked || reminders.checked) || !current()) return
-    const command = {
-      op: 'editor', session: id, mode, expected_revision: revision, ...model,
-      follow_up: follow.checked, reminders: reminders.checked, language: tr('zh', 'en'),
-    }
-    follow.disabled = reminders.disabled = generate.disabled = true
-    generate.hidden = true
-    close.textContent = tr('关闭', 'Close')
-    close.focus()
-    summary.textContent = tr('正在生成…关闭面板后请求可能仍会计费。', 'Generating… Closing this panel may still incur a charge.')
-    try {
-      const data = await actionRequest(p, { op: 'live', command })
-      if (!current()) return
-      if (data.session !== id || data.revision !== revision)
-        throw Error(tr('会话已变化，未插入建议。', 'Chat changed. No suggestion was inserted.'))
-      panel.querySelector('#editor-options').hidden = true
-      panel.querySelector('#editor-cost').hidden = true
-      if (command.follow_up) offer(tr('后续问题', 'Follow-up question'), data.prompt)
-      if (command.reminders) offer(tr('可能遗漏', 'Possible omission'), data.quote)
-      if (results.childElementCount) {
-        summary.textContent = tr('选择建议放入草稿，核对后再发送。', 'Select a suggestion, then review the draft before sending.')
-        results.querySelector('button').focus()
-      } else {
-        summary.textContent = data.requested
-          ? tr('本次未得到可用建议，仍可能产生费用。', 'No usable suggestion was returned. Charges may still apply.')
-          : tr('本次未请求模型。请检查是否已生成、处于冷却期或达到用量限制。', 'No request was sent. This turn may already have suggestions, or a usage limit or cooldown may apply.')
-      }
-      if (data.metered) summary.textContent += tr(
-        ` 此工作区本次启动已回报 ${data.tokens} token。`,
-        ` Reported for this workspace since launch: ${data.tokens} tokens.`,
-      )
-    } catch (error) {
-      if (current()) summary.textContent = String(error)
-    }
-  }
+  return matches
 }
 
-// The draft is read only after the user presses Check. A local spelling pass
-// does not enable ongoing checks or any of the metered suggestion options.
+// An explicit spelling pass is also available when automatic checks are off.
 function showEditorSettings() {
+  clearDraftHelp()
   const p = project, t = active, ticket = navigation
   if (!t || !p || !supports('spelling') || currentJob() || settingsPage) return
   const shortcut = /Mac/.test(navigator.platform) ? '⌘+⌥+S' : 'Ctrl+Alt+S'
@@ -238,24 +169,10 @@ function showEditorSettings() {
       </div>
       <p role="status" id="spelling-status"></p>
       <div id="spelling-results"></div>
-      <div id="editor-shortcuts" class="flex"></div>
     </section>`)
   const section = panel.querySelector('#spelling-panel'), button = panel.querySelector('#spelling-check')
   const status = panel.querySelector('#spelling-status'), results = panel.querySelector('#spelling-results')
   const current = () => panel.isConnected && active === t && project === p && navigation === ticket && !settingsPage
-  const shortcutButton = (label, action) => {
-    const link = document.createElement('button')
-    link.textContent = label
-    link.onclick = () => {
-      if (!current() || currentJob()) return
-      closeComposerPanel(false)
-      action()
-    }
-    panel.querySelector('#editor-shortcuts').append(link)
-  }
-  if (!input.value && supports('opening_prompt')) shortcutButton(tr('起草提交复查请求', 'Draft a commit review'), draftReview)
-  if (liveEnabled(p) && supports('editor') && t.id)
-    shortcutButton(tr('后续建议 · 可能收费', 'Follow-up · may cost extra'), showEditorSuggestions)
   button.focus()
   button.onclick = async () => {
     if (!current() || button.disabled || currentJob()) return
@@ -280,16 +197,7 @@ function showEditorSettings() {
         status.textContent = tr('当前环境没有可用的本地英文词典。', 'The local English dictionary is unavailable.')
         return
       }
-      // Python offsets count code points. WebView selection offsets count UTF-16 units.
-      const offsets = [0]
-      for (const character of draft) offsets.push(offsets.at(-1) + character.length)
-      const matches = []
-      for (const item of data.mistakes.slice(0, 12)) {
-        const start = offsets[item.start], end = offsets[item.end]
-        if (!(start < end) || draft.slice(start, end) !== item.word ||
-            typeof item.correction !== 'string' || !/^\p{L}{0,32}$/u.test(item.correction)) continue
-        matches.push({ ...item, start, end })
-      }
+      const matches = spellingMatches(draft, data.mistakes)
       status.textContent = matches.length
         ? tr('疑似拼写错误，最多显示 12 处。专有名词可能被误标。', 'Up to 12 possible typos. Proper names may be flagged.')
         : tr('未发现明显的英文拼写错误。', 'No English misspellings found.')

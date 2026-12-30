@@ -32,7 +32,7 @@ function actionCommands() {
   }
   if (supports('workers') || liveEnabled(project)) items.push(['/mode', tr('切换会话模式', 'Switch mode'), liveEnabled(project) ? modeMenu : () => workersPanel(), 'mode'])
   if (liveEnabled(project) && supports('editor') && active?.id)
-    items.push(['/editor', tr('后续建议 · 可能产生费用', 'Follow-up · may cost extra'), () => showEditorSuggestions(), 'note'])
+    items.push(['/editor', tr('生成一次输入预测', 'Predict next message'), () => predictInput(project, active), 'note'])
   if (supports('modules')) items.push(['/module', tr('已安装模块', 'Module catalog'), showModules, 'box'])
   for (const key of ['/login', '/logout'])
     items.push([key, tr('模型与账户', 'Models and accounts'), () => settings('models'), 'settings'])
@@ -132,7 +132,8 @@ function dispatchAction(text) {
     workersPanel()
     return true
   }
-  const page = { '/settings permission': 'permissions', '/settings theme': 'appearance', '/settings language': 'general' }[text]
+  const page = { '/settings permission': 'permissions', '/settings theme': 'appearance', '/settings language': 'general',
+    '/settings features': 'features' }[text]
   if (page) {
     resetSlash()
     settings(page)

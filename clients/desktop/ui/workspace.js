@@ -105,6 +105,7 @@ function chooseWorkspace() {
 }
 
 function renderFiles() {
+  if (active.files?.length || active.images?.length) clearDraftHelp()
   const remove = tr('移除引用', 'Remove reference')
   const files = (active.files || []).map(
     (name, i) =>
@@ -157,6 +158,7 @@ let referenceTimer,
   referenceToken = 0
 function suggestReferences() {
   closeMenu()
+  if (!featureEnabled('paths')) return
   const ticket = referenceToken
   const t = active
   const path = project?.path

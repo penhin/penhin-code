@@ -78,7 +78,7 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
           export PENHIN_PYTHON="$(command -v python)"
           "$NODE_PATH/.bin/playwright" install --with-deps chromium
-          for suite in workspace models review actions frame design runtime hints enhancements; do
+          for suite in workspace models review actions frame design runtime hints features enhancements; do
             node "clients/desktop/tests/$suite.browser.cjs"
           done
 

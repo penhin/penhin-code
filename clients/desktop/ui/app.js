@@ -30,7 +30,9 @@ function status(message = '', error = false) {
 
 function controls() {
   const operation = currentJob()
-  const running = operation?.running
+  if (operation && !operation.predicting) clearDraftHelp()
+  const writing = operation?.predicting && input.value
+  const running = operation?.running && !writing
   $('#composer').hidden = !active
   $('#more').hidden = !active
   const mode = $('#mode')
@@ -63,7 +65,7 @@ function controls() {
     : tr(`发送消息 (${shortcut})`, `Send message (${shortcut})`)
   send.setAttribute('aria-label', send.title)
   const waiting = pendingThread(active)
-  send.disabled = !running && (!!operation || !!waiting)
+  send.disabled = !running && ((!writing && !!operation) || !!waiting)
   input.ariaLabel = steering
     ? tr('补充当前任务的要求', 'Add instructions to this task')
     : running || waiting
@@ -71,7 +73,7 @@ function controls() {
       : tr('输入消息', 'Message')
   input.placeholder = steering || running || waiting
     ? input.ariaLabel + '…'
-    : tr('输入消息，或用 / 查找操作…', 'Message Penhin or type / for actions…')
+    : messagePlaceholder()
   $('#new').disabled = !!operation
   $('#more').disabled = !!operation && !running
   $('#jump-end').title = $('#jump-end').ariaLabel = tr('回到底部', 'Scroll to latest')
@@ -224,6 +226,7 @@ function currentModel(p) {
   return p.models.find((m) => m.provider === p.provider && m.model === p.model)
 }
 function renderModel() {
+  if (prediction && !prediction.valid()) clearDraftHelp()
   const b = $('#model')
   const profile = currentModel(project)
   const label = project.model ? modelLabel(profile || project) : tr('选择模型', 'Choose model')
@@ -235,6 +238,7 @@ function renderModel() {
   refreshUsage()
 }
 function sizeInput() {
+  if (draftHelpText !== input.value) clearDraftHelp()
   // Measuring at auto height briefly grows the viewport and can clamp scrollTop.
   const top = flow.scrollTop
   const follow = nearBottom()
@@ -244,6 +248,7 @@ function sizeInput() {
   else flow.scrollTop = top
 }
 function leaveThread() {
+  clearDraftHelp()
   closeComposerPanel(false)
   ++navigation
   closeMenu()
@@ -293,6 +298,7 @@ function showThread(p, t) {
   input.focus({ preventScroll: true })
   const cursor = t.cursor ?? input.value.length
   input.setSelectionRange(cursor, cursor)
+  refreshDraftHelp()
   flow.scrollTop = t.follow === false ? t.scroll : flow.scrollHeight
   feedBottom()
   $('.thread.active')?.scrollIntoView({ block: 'nearest' })
@@ -434,6 +440,7 @@ nav.onclick = (e) => {
 }
 
 function send() {
+  if (currentJob()?.predicting) return sendAfterPrediction()
   if (!active || currentJob()) return
   closeComposerPanel(false)
   const text = input.value.trim()
@@ -468,7 +475,11 @@ function send() {
   input.focus({ preventScroll: true })
   run({ op: 'run', text: (text + refs).trim(), ...(images.length ? { images } : {}) })
 }
-$('#send').onclick = () => (currentJob()?.running ? cancel() : send())
+$('#send').onclick = () => {
+  const job = currentJob()
+  if (job?.running && !(job.predicting && input.value)) cancel(job)
+  else send()
+}
 $('#steer').onclick = () => steer()
 $('#steer-options').onclick = () => {
   const job = currentJob()
@@ -896,7 +907,7 @@ function slashMenu() {
     ]),
   )
 }
-input.oninput = () => {
+input.oninput = (event) => {
   // The spelling card works on the live draft. Allow editing while it is open.
   if (!$('#spelling-panel') || /^[/@]/.test(input.value)) closeComposerPanel(false)
   active.draft = input.value
@@ -905,14 +916,16 @@ input.oninput = () => {
     taskStatus()
   }
   sizeInput()
-  if (/^\/[a-z:]*$/.test(input.value) && !currentJob()) slashMenu()
+  if (!event?.isComposing) refreshDraftHelp()
+  if (currentJob()?.predicting) controls()
+  if (featureEnabled('commands') && /^\/[a-z:]*$/.test(input.value) && !currentJob()) slashMenu()
   else suggestReferences()
 }
 input.onblur = () => {
   if (active) active.cursor = input.selectionStart
 }
 input.onkeydown = (e) => {
-  if (acceptReference(e) || menuKeys(e)) return
+  if (acceptReference(e) || menuKeys(e) || handleDraftKey(e)) return
   if (e.key === 'Enter' && e.altKey && !e.isComposing && currentJob()) {
     e.preventDefault()
     return steer(false, currentJob(), true)
@@ -924,6 +937,7 @@ input.onkeydown = (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     if (useModifiedEnter() && !e.ctrlKey && !e.metaKey) return
     e.preventDefault()
+    if (currentJob()?.predicting) return send()
     if (currentJob() && dispatchLiveAction(input.value.trim())) return
     if (currentJob()) steer()
     else send()

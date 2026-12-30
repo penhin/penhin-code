@@ -1,3 +1,36 @@
+#input::placeholder {
+  color: rgb(from var(--soft) g g g);
+}
+#draft-help:not([hidden]) {
+  display: flex;
+  align-items: flex-start;
+  padding: var(--space-2) var(--space-3);
+  gap: var(--space-2);
+  border-bottom: 1px solid var(--edge);
+}
+#draft-help > div {
+  flex: 1;
+  min-width: 0;
+  max-height: min(16vh, 124px);
+  overflow: auto;
+}
+#draft-help [data-fix] {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  min-height: 32px;
+  color: var(--body);
+  font-size: var(--text-control);
+  line-height: 1.6;
+}
+#draft-help [data-fix] strong {
+  color: var(--accent-ink);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  text-decoration: underline wavy var(--warning);
+  text-underline-offset: 3px;
+}
 #menu[data-anchor='editor-hints'] button > span {
   font-family: var(--mono);
 }
@@ -15,37 +48,6 @@
   border-radius: var(--radius-sm);
   font: var(--text-meta) var(--mono);
 }
-#editor-options:not([hidden]) {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(218px, 100%), 1fr));
-  column-gap: var(--space-5);
-  margin-bottom: var(--space-2);
-}
-#editor-options label {
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding-block: var(--space-2);
-  cursor: pointer;
-}
-#editor-status:empty {
-  margin: 0;
-}
-#editor-panel .note {
-  color: var(--dim);
-  font-size: var(--text-control);
-  margin-block: 0 var(--space-1);
-  line-height: 1.65;
-}
-#editor-results > div {
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--muted-bg);
-  margin-bottom: var(--space-3);
-}
-#editor-results p {
-  margin-block: var(--space-2);
-  line-height: 1.65;
-}
 #spelling-panel .note,
 #spelling-controls small,
 #spelling-status {
@@ -53,20 +55,11 @@
   font-size: var(--text-control);
   line-height: 1.6;
 }
-#spelling-controls, #editor-shortcuts, #spelling-results {
+#spelling-controls, #spelling-results {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
-#spelling-status:empty, #editor-shortcuts:empty, #spelling-panel[data-checked] #editor-shortcuts {
+#spelling-status:empty {
   display: none;
-}
-#editor-shortcuts {
-  margin-top: var(--space-2);
-}
-#editor-shortcuts button {
-  color: var(--accent-ink);
-  font-size: var(--text-control);
-  padding: var(--space-1);
-  min-height: 32px;
 }

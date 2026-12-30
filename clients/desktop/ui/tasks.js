@@ -222,14 +222,17 @@ async function exchange(path, request, observe, t) {
   if (jobs.has(path)) throw new Error(tr('此工作区仍有任务在运行。', 'This workspace is busy.'))
   if (path === project?.path) closeMenu()
   const id = ++sequence
-  const auxiliary = request.op === 'live' && (['editor', 'plugin'].includes(request.command.op) ||
+  const predicting = request.op === 'live' && request.command.op === 'editor'
+  const auxiliary = request.op === 'live' && (request.command.op === 'plugin' ||
     (request.command.op === 'local' && !!request.command.token))
   const job = {
     id,
     path,
     thread: t,
-    running: !!observe || auxiliary,
-    message: auxiliary ? tr('正在处理，可停止…', 'Working… Stop to cancel.') : observe ? tr('正在连接模型…', 'Connecting…') : tr('正在读取工作区…', 'Loading workspace…'),
+    predicting,
+    running: !!observe || auxiliary || predicting,
+    message: predicting ? '' : auxiliary ? tr('正在处理，可停止…', 'Working… Stop to cancel.')
+      : observe ? tr('正在连接模型…', 'Connecting…') : tr('正在读取工作区…', 'Loading workspace…'),
   }
   jobs.set(path, job)
   controls()
@@ -271,6 +274,7 @@ async function exchange(path, request, observe, t) {
       !request.expected_revision && !request.text.startsWith('/') && t?.mode !== 'coordinator'
     if (job.retractable) job.query = request.text
     const result = await invoke('exchange', { id, path, request: wire, events })
+    if (predicting && job.cancelRequested) return null
     if (observe || ['read', 'rename', 'plan', 'rewind', 'compact', 'resolve', 'fork'].includes(request.op)) {
       const fork = request.op === 'fork'
       const expected = fork ? null : request.session || announced
@@ -540,6 +544,8 @@ async function run(command, preserveDraft = false, p = project, t = active) {
     const { text } = t.followUps.shift()
     return run({ op: 'run', text, expected_revision: queue.revision }, true, p, t)
   }
+  if (t === active && !cancelled && !t.error && !t.retry && t.outcome === 'complete' && featureEnabled('prediction'))
+    predictInput(p, t, request)
   if (!cancelled && !document.hasFocus() && localStorage.getItem('notifications') === 'on') {
     const label = taskState(t)?.[1] || tr('任务已完成', 'Task finished')
     invoke('notify_task', { message: p.name + ' · ' + label }).catch(() => {})
@@ -614,7 +620,7 @@ function closeWhileBusy() {
 const queries = new Set()
 async function actionRequest(p, request) {
   let result
-  if (['aside', 'status', 'hints', 'spelling'].includes(request.op)) {
+  if (['aside', 'status', 'hints', 'spelling', 'resolve_issue'].includes(request.op)) {
     const id = ++sequence
     const events = new Channel()
     queries.add(id)

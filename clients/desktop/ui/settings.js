@@ -8,6 +8,7 @@ let followOutput = false
 let previouslyFolded = false
 const pages = {
   general: ['常规', 'General', 'sliders'],
+  features: ['功能', 'Features', 'features'],
   appearance: ['外观', 'Appearance', 'palette'],
   models: ['模型', 'Models', 'box'],
   usage: ['用量', 'Usage', 'usage'],
@@ -15,6 +16,7 @@ const pages = {
   about: ['关于', 'About', 'info'],
 }
 Object.assign(lines, {
+  features: '<rect x="2.5" y="4" width="19" height="6" rx="3"/><circle cx="16.5" cy="7" r="1"/><rect x="2.5" y="14" width="19" height="6" rx="3"/><circle cx="7.5" cy="17" r="1"/>',
   back: '<path d="M20 12H4m6-6-6 6 6 6"/>',
   sliders:
     '<path d="M3 6h10m4 0h4M3 12h4m4 0h10M3 18h10m4 0h4"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="18" r="2"/>',
@@ -64,6 +66,7 @@ function bindPreference(id, handler, event = 'click') {
 }
 
 function settings(page = 'general') {
+  clearDraftHelp()
   closeComposerPanel(false)
   if (!settingsPage) {
     previousScroll = flow.scrollTop
@@ -96,6 +99,7 @@ function closeSettings() {
   flow.scrollTop = followOutput ? flow.scrollHeight : previousScroll
   feedBottom()
   if (active) input.focus({ preventScroll: true })
+  refreshDraftHelp()
 }
 function renderSettings() {
   if (!settingsPage) return
@@ -119,6 +123,7 @@ function renderSettings() {
   const content = $('#prefs-content')
   prefError()
   if (page === 'general') return generalPage(content)
+  if (page === 'features') return featuresPage(content)
   if (page === 'appearance') return appearancePage(content)
   if (page === 'usage') return usagePage(content)
   if (page === 'about') return aboutPage(content)
@@ -319,6 +324,45 @@ function generalPage(content) {
     renderSettings()
     $('#default-folder').focus()
   })
+}
+
+// These switches control automatic desktop behavior. Explicit actions stay
+// available, and enabling a terminal preference never authorizes a desktop call.
+const featureDefaults = {
+  prediction: false, spelling: false,
+  paths: true, commands: true, issues: true,
+}
+function featureEnabled(key) {
+  const value = localStorage.getItem('feature.' + key)
+  return value === null ? featureDefaults[key] : value === 'on'
+}
+function featuresPage(content) {
+  const row = (key, title, description) => prefRow(
+    title, prefSwitch('feature-' + key, title, featureEnabled(key), description), description,
+  )
+  content.innerHTML = prefGroup(tr('编辑辅助', 'Writing assistance'),
+    row('prediction', tr('输入预测', 'Input prediction'),
+      tr('回复结束后，模型预测下一条消息。按 Tab 填入灰色文字。', 'After a reply, the model predicts your next message. Press Tab to accept the gray text.')) +
+    row('spelling', tr('英文拼写检查', 'English spell check'),
+      tr('暂停输入时在本机检查拼写，点选建议才替换。', 'Check English locally as you pause. Select a suggestion to replace a word.'))
+  ) + prefGroup(tr('输入补全', 'Completions'),
+    row('paths', tr('文件与路径', 'Files and paths'),
+      tr('输入 @ 引用项目文件，或在本地命令中补全路径。', 'Suggest project files after @ and paths in local commands.')) +
+    row('commands', tr('命令与技能', 'Commands and skills'),
+      tr('输入 / 时显示可用的操作和技能。', 'Show actions and skills as you type /.')) +
+    row('issues', tr('GitHub 议题', 'GitHub issues'),
+      tr('输入 # 和编号时显示候选。选中后用 gh 查询议题并填入草稿。', 'Suggest issues after # and a number. Selecting one uses gh to fetch details for the draft.'))
+  )
+  for (const key of Object.keys(featureDefaults)) {
+    bindPreference('feature-' + key, (el) => {
+      try {
+        localStorage.setItem('feature.' + key, el.checked ? 'on' : 'off')
+      } catch (error) {
+        el.checked = !el.checked
+        throw error
+      }
+    }, 'change')
+  }
 }
 
 function applyAppearance() {

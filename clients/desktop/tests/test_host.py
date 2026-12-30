@@ -76,6 +76,9 @@ class Offline:
         if isinstance(prompt, dict) and "question" in prompt:
             assert "private" not in prompt["transcript"]
             answer = "旁问答复：" + prompt["question"]
+            if '"prompt"' in prompt["question"]:
+                assert '"reminder"' not in prompt["question"]
+                answer = json.dumps({"prompt": "Which tests should I run next?"})
         return LLMResponse([{"type": "text", "text": answer}], "end_turn",
                            LLMUsage(input_tokens=29, output_tokens=7))
     def stream_message(self, request, callback):
