@@ -10,13 +10,14 @@ import pytest
 from penhin import AuthService
 from penhin.models import LLMUsage
 
-from penhin_code.cli import suggestions
+from penhin_code import interaction, suggestions
 from penhin_code.cli.suggestions import SuggestionPolicy, Suggestions, opening_prompt
 from penhin_code.tools.workspace import Workspace
 from tests.helpers import Provider, text
 
 
 def test_opening_reads_only_the_most_recent_local_commit_for_this_workspace(tmp_path):
+    assert opening_prompt is interaction.opening_prompt
     root = tmp_path / "project"
     root.mkdir()
     workspace = Workspace(root)
@@ -41,14 +42,25 @@ def test_opening_reads_only_the_most_recent_local_commit_for_this_workspace(tmp_
     prompt = opening_prompt(workspace, "zh")
     assert commit in prompt and "Preserve old names" in prompt and "提交" in prompt
     assert "private body" not in prompt and "Outside" not in prompt and "example.org" not in prompt
+    assert interaction.opening_prompt(workspace) == f"Check recent commit {commit} “Preserve old names” for regressions."
     workspace.set_inputs({"new": "someone-else"}, "current")
     assert not opening_prompt(workspace)
+
+
+@pytest.mark.parametrize("owner", ["current", "someone-else"])
+def test_restricted_opening_does_not_even_query_git(tmp_path, monkeypatch, owner):
+    workspace = Workspace(tmp_path)
+    workspace.set_inputs({"private": owner}, "current")
+    git = Mock(side_effect=AssertionError("Git history should not be read"))
+    monkeypatch.setattr(interaction, "run_git", git)
+    assert not interaction.opening_prompt(workspace)
+    git.assert_not_called()
 
 
 @pytest.mark.parametrize("subject", ["unsafe\x1b[2J", "ab\u202e", "sensitive-token", "a" * 200])
 def test_unsafe_git_subject_falls_back_to_a_local_commit_reference(tmp_path, monkeypatch, subject):
     monkeypatch.setenv("TEST_API_KEY", "sensitive-token")
-    monkeypatch.setattr(suggestions, "run_git", lambda _: SimpleNamespace(stdout=f"abc1234\t{subject}\n"))
+    monkeypatch.setattr(interaction, "run_git", lambda _: SimpleNamespace(stdout=f"abc1234\t{subject}\n"))
     prompt = opening_prompt(Workspace(tmp_path))
     assert "abc1234" in prompt and subject not in prompt and prompt.isprintable()
 
