@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
+import subprocess
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from functools import lru_cache
@@ -12,7 +14,8 @@ from pathlib import Path
 from typing import Literal
 
 from penhin import redact_text
-from penhin_code.interaction import parse_shell
+from penhin.auth.secrets import scrubbed_environment
+from penhin_code.interaction import parse_shell, plain_text
 from penhin_code.skills import load_skill
 from penhin_code.tools.files import safe_path
 from penhin_code.tools.processes import SHELL_PATH
@@ -101,6 +104,49 @@ def issue_hint(token: str, git) -> EditorHint | None:
     if not match or match[1].split("/")[1] in {".", ".."}:
         return None
     return EditorHint("issue", token, issue_url(match[1], token[1:]), token, match[1])
+
+
+def resolve_issue(workspace: Workspace, repository: str, token: str) -> str:
+    """Recheck a selected candidate against this workspace before contacting GitHub."""
+    with using_workspace(workspace):
+        hint = issue_hint(token, run_git) if _can_inspect(workspace) else None
+        if not hint or repository != hint.detail:
+            raise ValueError("The selected issue is no longer available")
+        return fetch_issue(hint.detail, hint.replace[1:])
+
+
+def fetch_issue(repository: str, number: str) -> str:
+    """Fetch an accepted issue, never while listing local completions."""
+    url = issue_url(repository, number)
+    env = scrubbed_environment()
+    for key in ("GH_TOKEN", "GITHUB_TOKEN"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    env.update(GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1", GH_HOST="github.com")
+    try:
+        result = subprocess.run(
+            ["gh", "issue", "view", number, "--repo", repository,
+             "--json", "title,body,state"],
+            env=env, encoding="utf-8", stdin=subprocess.DEVNULL,
+            capture_output=True, timeout=8, check=True,
+        )
+        issue = json.loads(result.stdout)
+        title = issue["title"]
+        body = issue.get("body", "")
+        state = issue.get("state", "")
+        if not all(isinstance(value, str) for value in (title, body, state)):
+            return url
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+        return url
+    # Keep remote prose visibly quoted, bounded and outside command syntax.
+    def excerpt(value: str, limit: int) -> str:
+        clean = plain_text(redact_text(value), multiline=False).strip()
+        return clean if len(clean) <= limit else clean[:limit] + "…"
+
+    fields = {"title": excerpt(title, 256), "state": excerpt(state, 16), "body": excerpt(body, 1500)}
+    if not fields["title"]:
+        return url
+    return f"{url} {json.dumps(fields, ensure_ascii=False)}"
 
 
 def _quote_path(path: str, shell_path: Path | None) -> str | None:

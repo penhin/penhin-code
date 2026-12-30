@@ -89,6 +89,7 @@ fn live_envelopes_cannot_bypass_typed_commands_or_controls() {
         json!({"op":"live","command":{"op":"team"}}),
         json!({"op":"close_runtime"}),
         json!({"op":"hints","before":"/","after":"","commands":["help"]}),
+        json!({"op":"resolve_issue","repository":"org/repo","token":"#42"}),
     ] {
         let typed = serde_json::from_value::<Request>(request.clone()).unwrap();
         assert_eq!(serde_json::to_value(typed).unwrap(), request);
@@ -100,6 +101,7 @@ fn live_envelopes_cannot_bypass_typed_commands_or_controls() {
         json!({"op":"close_runtime","force":true}),
         json!({"op":"hints","before":"/","after":"","commands":[0]}),
         json!({"op":"hints","before":"/","after":"","commands":[],"session":"other"}),
+        json!({"op":"resolve_issue","repository":"org/repo","token":"#42","draft":"extra"}),
     ] {
         assert!(serde_json::from_value::<Request>(request).is_err());
     }

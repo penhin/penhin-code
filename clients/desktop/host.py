@@ -504,6 +504,8 @@ def capabilities():
         from penhin_code import editor
 
         available.append("hints")
+        if hasattr(editor, "resolve_issue"):
+            available.append("resolve_issue")
         if hasattr(editor, "check_spelling"):
             available.append("spelling")
     if hasattr(Steering, "disposition"):
@@ -1439,6 +1441,13 @@ def dispatch(command, stream, *, runtime=None, mode="solo", for_session=False):
         return account_usage(command.get("provider"))
     if not hasattr(coding_sessions, "open_solo_session"):
         raise ValueError("请更新 Penhin Code 以安全读取工作区会话。")
+    if op == "resolve_issue":
+        from penhin_code.editor import resolve_issue
+
+        if (set(command) != {"op", "repository", "token"} or not isinstance(command["repository"], str)
+                or not isinstance(command["token"], str) or len(command["token"]) > 11):
+            raise ValueError("无效的议题请求。")
+        return dict(text=resolve_issue(Workspace(root), command["repository"], command["token"]))
     if op == "spelling":
         from penhin_code.editor import check_spelling
 

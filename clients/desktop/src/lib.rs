@@ -155,6 +155,10 @@ pub enum Request {
     Spelling {
         text: String,
     },
+    ResolveIssue {
+        repository: String,
+        token: String,
+    },
     Hints {
         before: String,
         after: String,
@@ -636,6 +640,7 @@ impl Host {
                 | Request::Status { .. }
                 | Request::Hints { .. }
                 | Request::Spelling { .. }
+                | Request::ResolveIssue { .. }
         ) {
             // One detached snapshot per workspace. Keep it in the registry so
             // close_idle cannot destroy the window while its child is running.
@@ -648,6 +653,9 @@ impl Host {
             }
             if matches!(request, Request::Hints { .. }) && !result["hints"].is_array() {
                 return Err("无效的输入建议。".into());
+            }
+            if matches!(request, Request::ResolveIssue { .. }) && !result["text"].is_string() {
+                return Err("无效的议题内容。".into());
             }
             return Ok(result);
         }

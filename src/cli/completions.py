@@ -2,15 +2,9 @@
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import subprocess
 
-from penhin import redact_text
-from penhin.auth.secrets import scrubbed_environment
-from penhin_code.cli.tool_preview import terminal_text
-from penhin_code.editor import issue_hint, issue_url, path_hints
+from penhin_code.editor import fetch_issue, issue_hint, issue_url, path_hints
 from penhin_code.tools.processes import SHELL_PATH
 from penhin_code.tools.workspace import run_git
 from prompt_toolkit.completion import Completion
@@ -33,35 +27,7 @@ class IssueCompletion(InlineCompletion):
 
     def fetch(self) -> str:
         """Return verifiable issue context, falling back to the link when offline."""
-        env = scrubbed_environment()
-        for key in ("GH_TOKEN", "GITHUB_TOKEN"):
-            if key in os.environ:
-                env[key] = os.environ[key]
-        env.update(GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1", GH_HOST="github.com")
-        try:
-            result = subprocess.run(
-                ["gh", "issue", "view", self.number, "--repo", self.repository,
-                 "--json", "title,body,state"],
-                env=env, encoding="utf-8", stdin=subprocess.DEVNULL,
-                capture_output=True, timeout=8, check=True,
-            )
-            issue = json.loads(result.stdout)
-            title = issue["title"]
-            body = issue.get("body", "")
-            state = issue.get("state", "")
-            if not all(isinstance(value, str) for value in (title, body, state)):
-                return self.text
-        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
-            return self.text
-        # Keep remote prose visibly quoted, bounded and outside command syntax.
-        def excerpt(value: str, limit: int) -> str:
-            clean = terminal_text(redact_text(value), multiline=False).strip()
-            return clean if len(clean) <= limit else clean[:limit] + "…"
-
-        fields = {"title": excerpt(title, 256), "state": excerpt(state, 16), "body": excerpt(body, 1500)}
-        if not fields["title"]:
-            return self.text
-        return f"{self.text} {json.dumps(fields, ensure_ascii=False)}"
+        return fetch_issue(self.repository, self.number)
 
 
 def issue_completions(token: str):

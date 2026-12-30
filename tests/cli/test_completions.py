@@ -87,7 +87,7 @@ def test_issue_lookup_is_opt_in_scoped_and_returns_single_line_quoted_context(re
         }))
 
     monkeypatch.setattr(completions, "run_git", git)
-    monkeypatch.setattr(completions.subprocess, "run", gh)
+    monkeypatch.setattr(subprocess, "run", gh)
     monkeypatch.setenv("OPENAI_API_KEY", "secret-key")
 
     item, = matches("private draft #42", " please")
@@ -122,7 +122,7 @@ def test_unavailable_gh_or_malformed_issue_degrades_to_a_link(problem, monkeypat
             raise problem
         return SimpleNamespace(stdout=problem)
 
-    monkeypatch.setattr(completions.subprocess, "run", gh)
+    monkeypatch.setattr(subprocess, "run", gh)
     item = IssueCompletion("team/project", "42")
     assert item.fetch() == item.text
 

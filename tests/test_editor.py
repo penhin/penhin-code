@@ -51,13 +51,31 @@ def test_issue_suggestions_match_the_terminal_without_network_or_git_credentials
 
     monkeypatch.setattr(editor, "run_git", origin)
     monkeypatch.setattr(completions, "run_git", origin)
-    monkeypatch.setattr(completions.subprocess, "run", lambda *_a, **_k: pytest.fail("remote lookup"))
+    monkeypatch.setattr(editor.subprocess, "run", lambda *_a, **_k: pytest.fail("remote lookup"))
     workspace = Workspace(tmp_path)
     item, = terminal_hints(workspace, "see #123")
     assert editor.editor_hints(workspace, "… #123") == [{
         "kind": "issue", "replace": "#123", "text": item.text, "label": "#123", "detail": "org/repo",
     }]
     assert item.text == "https://github.com/org/repo/issues/123"
+
+
+def test_issue_resolution_requires_the_selected_origin_and_an_unrestricted_workspace(tmp_path, monkeypatch):
+    workspace = Workspace(tmp_path)
+    calls = []
+    monkeypatch.setattr(editor, "run_git", lambda args: SimpleNamespace(stdout="git@github.com:org/repo.git"))
+    monkeypatch.setattr(editor, "fetch_issue", lambda repo, number: calls.append((repo, number)) or "issue details")
+    for repository, token in (("org/other", "#12"), ("org/repo", "#12 --help"), ("org/repo", "#0")):
+        with pytest.raises(ValueError):
+            editor.resolve_issue(workspace, repository, token)
+    assert not calls
+    assert editor.resolve_issue(workspace, "org/repo", "#12") == "issue details"
+    state = ProjectState.open_local(tmp_path, session_store(tmp_path).directory)
+    with state.edit() as settings:
+        settings.private_inputs = {"notes": "owner"}
+    with pytest.raises(ValueError):
+        editor.resolve_issue(workspace, "org/repo", "#12")
+    assert calls == [("org/repo", "12")]
 
 
 @pytest.mark.parametrize("shell", ["bash", "pwsh.exe", "cmd.exe"])
