@@ -49,7 +49,7 @@ penhin --help
 
 ### 运行桌面客户端
 
-[桌面端](../clients/desktop/)使用 Rust 和 Tauri 2，界面资源随 Cargo 构建嵌入。先完成上面的 Python 环境安装，再准备稳定版 Rust 和系统 WebView。Windows 使用 MSVC 工具链和 WebView2 Runtime。Ubuntu 24.04 需要 `build-essential`、`pkg-config`、`libgtk-3-dev`、`libwebkit2gtk-4.1-dev` 和 `librsvg2-dev`。
+[桌面端](../clients/desktop/)使用 Rust 和 Tauri 2，界面资源随 Cargo 构建嵌入。先完成上面的 Python 环境安装，再准备稳定版 Rust 和系统 WebView。要在开发环境验证英文拼写，使用 `uv sync --extra dev --extra spell` 或另装 `pyspellchecker`。Windows 使用 MSVC 工具链和 WebView2 Runtime。Ubuntu 24.04 需要 `build-essential`、`pkg-config`、`libgtk-3-dev`、`libwebkit2gtk-4.1-dev` 和 `librsvg2-dev`。
 
 Linux 或 WSL 下可先用 `pkg-config --modversion atk gtk+-3.0 webkit2gtk-4.1` 检查开发库。缺少开发库时，已有 Playwright 与 Chromium 的环境仍可运行[离线界面预览](../clients/desktop/DESIGN.md#验收)，无需启动 Tauri 或连接模型。
 
@@ -107,12 +107,12 @@ node --test clients/desktop/tests/*.test.cjs
 python -m pytest -q tests/test_package_boundaries.py tests/test_session_actions.py clients/desktop/tests
 export PENHIN_PYTHON="$(command -v python)"
 cargo test --locked --manifest-path clients/desktop/Cargo.toml --no-default-features --lib -- --include-ignored
-for suite in workspace models review actions frame design reading titles runtime hints enhancements; do
+for suite in workspace models review actions frame design reading titles runtime hints features enhancements; do
   node "clients/desktop/tests/$suite.browser.cjs" || exit 1
 done
 ```
 
-Rust 的 `embedded` 测试使用实际嵌入脚本和隔离的离线模型。`runtime` 从编辑器驱动常驻 Python、真实存储和调度器，验证分派、成员问答、审批落盘、汇报、会话授权、撤回与重开。`hints` 和 `enhancements` 验证补全、拼写、费用确认、草稿、插件与录音生命周期。可选字典和设备未就绪时不能声称实机通过。
+Rust 的 `embedded` 测试使用实际嵌入脚本和隔离的离线模型。`runtime` 从编辑器驱动常驻 Python、真实存储和调度器，验证分派、成员问答、审批落盘、汇报、会话授权、撤回与重开。`hints` 和 `features` 验证输入补全、拼写、功能开关和按 Tab 采纳输入预测。`enhancements` 验证草稿、插件与录音生命周期。可选字典和设备未就绪时不能声称实机通过。
 
 `review` 和 `actions` 用临时 Git 工作区、离线模型和真实 Python 宿主，模拟 Tauri 桥接和系统操作。`actions` 覆盖规划、旁问、历史、草稿、项目设置和恢复后重读。`frame` 和 `design` 检查窗口、布局、主题、动效和键盘路径。可将 `REVIEW_SHOTS`、`ACTION_SHOTS`、`FRAME_SHOTS`、`DESIGN_SHOTS` 指向本地截图目录。测试不使用真实账号。
 

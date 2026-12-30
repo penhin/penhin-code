@@ -58,7 +58,7 @@
 | 协作与成员交付 | `Coordinator.member_action/reply_member/pause_member/resume_member/process_reports` 负责依赖、占用、请求、恢复与报告 | **部分**。`test_collaboration_runtime.py`、`test_live.py`、`runtime.browser.cjs` 验证分派、成员提问与审批、写入、暂停、汇报及记忆。桌面展示摘要和待办，未提供终端所有成员记录查看方式 |
 | `/memory`、`/access` | `ProjectState` 管理项目约定、主题、专属输入和建议。协作中的决定通过同一活动调度器 | `tests/coordinator/test_memory.py`、`test_actions.py`、`runtime.browser.cjs` 验证建议确认、过期和项目隔离 |
 | `/login`、`/logout`、`/model`、`/model worker`、`--provider` | `ModelManager`、凭据和项目配置，桌面通过账号页、模型菜单和子任务模型选择 | **外部服务待验**。`models.browser.cjs`、`test_settings.py`、`test_actions.py` 验证选择、凭据投影、用量和推理级别。未实登外部账号或发起付费调用 |
-| `/settings`、路径补全、拼写、建议 | 权限与配置共用 Code。编辑使用 `editor.py` 与 `suggestions.py`。语言、主题、发送键按界面分别保存 | **部分**。`test_editor.py`、`test_suggestions.py`、`hints.browser.cjs`。桌面按次检查或确认费用。持续建议属于呈现差异。远端议题展开仍仅在终端可用 |
+| `/settings`、路径补全、拼写、建议 | 权限与配置共用 Code。编辑使用 `editor.py` 与 `suggestions.py`。语言、主题、发送键按界面分别保存 | `test_editor.py`、`test_suggestions.py`、`hints.browser.cjs`、`features.browser.cjs`。两端共用议题查询。桌面在「功能」里分别开启本地拼写和输入预测，按 Tab 采纳预测。自动开场和遗漏提醒仅在终端可用 |
 | `/module`、`--enable`、`--list-capabilities`、插件命令、语音 | 模块目录、`SessionPlugins`、`invoke_plugin` 和 `capture_pcm16`，客户端确认草稿和录音 | **实机待验**。`test_plugin_bridge.py`、`enhancements.browser.cjs` 验证租约、撤销和模拟设备释放。安装和任意 `--plugin` 引用归终端。真实音频设备尚未验证 |
 | `!`、`$` 和交互 Shell | `local_shell.py` 负责预检、确认后的执行、输出和证据。桌面令牌有时限且单次消费 | `test_local_shell.py`、`test_live.py`、`runtime.browser.cjs` 验证命令隔离和过期令牌。TTY 归终端 |
 | `/help`、`--help`、`--version` | `CommandRouter` 与桌面按能力筛选的入口相互核对 | `actions.browser.cjs` 对照真实 CLI 注册表分类，并分别验证新建和已有会话的操作列表。`models.browser.cjs` 验证隐藏的账号别名仍走本地设置 |
@@ -74,5 +74,5 @@
 ## 剩余批次与退出条件
 
 1. 先补成员历史与可恢复修订范围，统一可见记录投影。用陈旧、隐藏、未完成和带附件的真实会话验证读取及拒绝条件。
-2. 按实际使用场景评估引用和编辑辅助。保留显式费用确认。终端参数、脚本和交互 Shell 的测试留在对应入口。
+2. 按实际使用场景评估引用和编辑辅助。桌面输入预测由用户主动开启或按次触发。终端参数、脚本和交互 Shell 的测试留在对应入口。
 3. 完成外部供应商、音频、系统窗口和安装升级的独立验收后再更新状态。
