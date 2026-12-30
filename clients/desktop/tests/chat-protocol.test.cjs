@@ -112,3 +112,12 @@ test('a conflicting terminal turn cannot eat a queued draft or trigger a replay'
   assert.equal(ui.input.value, 'foreground')
   assert.equal(thread.retry, null)
 })
+
+test('a fork must identify its source and side reads stay tied to the original session', async () => {
+  const ui = desktop(async () => ({
+    session: 'foreign', revision: 3, status: 'complete', turns: [], forked_from: 'other',
+  }))
+  const request = { ...require('./session-actions.json').valid.find((item) => item.op === 'fork') }
+  await assert.rejects(ui.exchange('/project', request))
+  await assert.rejects(ui.actionRequest(ui.project, { op: 'status', session: 'solo' }))
+})

@@ -1,0 +1,41 @@
+{
+  "valid": [
+    {"op":"withdraw","session":"chat","expected_revision":4,"text":"original"},
+    {"op":"editor","mode":"solo","session":"chat","expected_revision":2,"follow_up":true,"reminders":false,"language":"en","provider":"openai","model":"offline"},
+    {"op":"capability","mode":"solo","session":"chat","action":"list"},
+    {"op":"capability","mode":"coordinator","session":"owner","action":"enable","name":"example"},
+    {"op":"plugin","mode":"solo","session":"chat","text":"/sample:cmd","registration":"id","draft":""},
+    {"op":"local","session":"chat","mode":"solo","text":"! echo checked","language":"en"},
+    {"op":"local","token":"opaque"},
+    {"op":"open"},
+    {"op":"solo"},
+    {"op":"team"},
+    {"op":"chat","mode":"solo","action":{"op":"run","text":"hello"}},
+    {"op":"chat","mode":"solo","action":{"op":"run","text":"hello","initial_name":"First pass"}},
+    {"op":"chat","mode":"coordinator","action":{"op":"read","session":"owner"}},
+    {"op":"chat","mode":"solo","action":{"op":"reply","session":"chat","request":"id","decision":"approve"},"for_session":true},
+    {"op":"report","session":"owner","provider":"openai","model":"offline"},
+    {"op":"member","session":"owner","member":"first"},
+    {"op":"reply_member","session":"owner","member":"first","request":"wait","text":"yes","provider":"openai","model":"offline"},
+    {"op":"pause_member","session":"owner","member":"first","expected_revision":2},
+    {"op":"resume_member","session":"owner","member":"first","provider":"openai","model":"offline"},
+    {"op":"resolve_member","session":"owner","member":"first","expected_revision":2,"call":"id","outcome":"success","text":"verified"},
+    {"op":"decide","session":"owner","key":"memo","accept":true}
+  ],
+  "invalid": [
+    {"op":"withdraw","session":"chat","expected_revision":false,"text":"original"},
+    {"op":"capability","mode":"solo","session":"chat","action":"install"},
+    {"op":"plugin","mode":"solo","session":"chat","text":"/sample:cmd","draft":""},
+    {"op":"local","token":"opaque","text":"changed"},
+    {"op":"open","member":"someone"},
+    {"op":"chat","mode":"other","action":{"op":"read","session":"owner"}},
+    {"op":"chat","mode":"solo","action":{"op":"release_input","path":"secret"}},
+    {"op":"chat","mode":"solo","action":{"op":"generate_title","session":"solo","provider":"openai","model":"offline"}},
+    {"op":"chat","mode":"solo","action":{"op":"live","command":{"op":"open"}}},
+    {"op":"chat","mode":"coordinator","action":{"op":"run","decision":"approve"}},
+    {"op":"reply_member","session":"owner","member":"first","decision":"approve","provider":"openai","model":"offline"},
+    {"op":"pause_member","session":"owner","member":"first","text":"retry"},
+    {"op":"report","session":"owner","text":"untrusted"},
+    {"op":"decide","session":"owner","key":"memo","accept":1}
+  ]
+}

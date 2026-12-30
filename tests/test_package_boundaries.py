@@ -204,3 +204,46 @@ if loaded:
 assert not loaded, loaded
 ''', *map(str, DESKTOP_SCRIPTS)], cwd=ROOT, text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_embedded_kernel_never_imports_the_coding_host_or_its_presenters():
+    # Inspect the dependency actually used, including its nested packages.
+    # The kernel can come from a wheel or a checkout with strict editable links.
+    import penhin
+
+    kernel = Path(penhin.__file__).resolve().parent
+    for path in kernel.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if isinstance(node, ast.ImportFrom) and not node.level:
+                names = [node.module or ""]
+            elif isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            else:
+                continue
+            assert not {name.partition(".")[0] for name in names} & {
+                "penhin_code", "clients", "prompt_toolkit", "rich",
+            }, path
+
+
+def test_desktop_actions_go_through_public_host_operations():
+    names = imports(DESKTOP)
+    assert {
+        "penhin_code.application.InteractiveWorkspace", "penhin_code.skills.load_skill",
+        "penhin_code.coordinator.project.ProjectState",
+        "penhin_code.coordinator.scheduler.saved_workers", "penhin_code.modules.module_catalog",
+    } <= names
+    assert not names.intersection({
+        "penhin_code.coordinator.scheduler.Coordinator",
+        "penhin_code.agent.context.prepare_aside", "penhin_code.agent.context.create_compactor",
+    })
+    for path in (PACKAGE / "interaction.py", PACKAGE / "skills.py", PACKAGE / "coordinator/project.py"):
+        assert not imports(path).intersection({
+            "penhin_code.agent.session", "penhin_code.coordinator.scheduler", "penhin_code.cli",
+        }), path
+
+def test_interactive_adapters_share_code_runtime_without_terminal_imports():
+    assert "penhin_code.application.open_interactive" in imports(PACKAGE / "cli/main.py")
+    app = imports(PACKAGE / "application.py")
+    assert {"penhin_code.agent.session.Session", "penhin_code.coordinator.scheduler.Coordinator"} <= app
+    for path in (PACKAGE / "agent/session.py", PACKAGE / "coordinator/scheduler.py"):
+        assert "penhin_code.application" not in imports(path)

@@ -1,15 +1,20 @@
-"""One desktop command per Python process. stdin stays open for task controls."""
+"""Desktop transport for one-shot queries and a retained interactive workspace."""
 
 import asyncio
 import base64
 import json
 import os
 import re
-from contextlib import closing, contextmanager, nullcontext
+import sys
+from contextlib import closing, contextmanager, nullcontext, redirect_stdout
+from dataclasses import asdict
 from importlib.metadata import version
+from inspect import signature
 from importlib.util import find_spec
 from pathlib import Path
+from queue import Queue
 from threading import Event, RLock, Thread
+from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -27,7 +32,7 @@ if __name__ == "__main__" and find_spec("penhin_code.agent.history") is None:
     print(json.dumps({"type": "error", "message": "请更新 PENHIN_PYTHON 中的 Penhin Code 以使用桌面会话。"}))
     raise SystemExit(0)
 
-from penhin_code import config, models as model_settings
+from penhin_code import config, interaction, models as model_settings
 from penhin_code.agent.history import workspace_conversations
 from penhin_code.agent.report import CodingReport
 from penhin_code.agent import session as coding_sessions
@@ -42,7 +47,7 @@ from penhin_code.models import (
 from penhin_code.permissions import configured_permission_mode, normalize_permission_mode
 from penhin_code.tools.files import FILE_CHANGES
 from penhin_code.tools.outputs import OutputStream
-from penhin_code.tools.workspace import is_ignored_name
+from penhin_code.tools.workspace import Workspace, is_ignored_name, using_workspace
 from penhin_code.usage_history import record_usage, usage_history
 
 try:
@@ -82,12 +87,15 @@ except ImportError:
 # Older external hosts cannot acknowledge committed input. Keep stop available.
 Steering = getattr(coding_sessions, "Steering", None)
 output_lock = RLock()
+protocol_output = sys.stdout
+live_job = None
 
 
 def emit(event_type, **fields):
     # The task and the control reader can acknowledge different updates concurrently.
     with output_lock:
-        print(json.dumps({"type": event_type, **fields}), flush=True)
+        event = {"type": event_type, **fields}
+        print(json.dumps({"job": live_job, "event": event} if live_job is not None else event), file=protocol_output, flush=True)
 
 
 def step(call_id, tool, arguments, status):
@@ -356,68 +364,75 @@ def check_user_endpoint(provider):
         raise ValueError("服务商地址无效，请在模型设置或环境变量中检查 Base URL。")
 
 
-IMAGE_REF = re.compile(r"\n\n\[Penhin 图片 ([0-9a-f]{32})\]\Z")
-IMAGE_PROVIDERS = ("openai", "openai-codex", "anthropic", "gemini")
-
-
-def image_parts(images):
-    if not isinstance(images, list) or not 1 <= len(images) <= 4:
-        raise ValueError("每条消息最多附带 4 张图片。")
-    total = 0
-    for url in images:
-        match = isinstance(url, str) and re.match(r"data:(image/(?:png|jpeg|webp));base64,", url)
-        if not match or len(url) > 7_000_000:
-            raise ValueError("请选择 5 MiB 以内的 PNG、JPEG 或 WebP 图片。")
-        mime, encoded = match[1], url[match.end():]
-        try:
-            raw = base64.b64decode(encoded, validate=True)
-        except ValueError:
-            raise ValueError("无法解码图片，请重新添加。") from None
-        total += len(raw)
-        if len(raw) > 5 * 1024**2 or total > 12 * 1024**2:
-            raise ValueError("单张图片不能超过 5 MiB，合计不能超过 12 MiB。")
-        if not (mime == "image/png" and raw.startswith(b"\x89PNG\r\n\x1a\n")
-                or mime == "image/jpeg" and raw.startswith(b"\xff\xd8\xff")
-                or mime == "image/webp" and raw.startswith(b"RIFF") and raw[8:12] == b"WEBP"):
-            raise ValueError("图片类型与内容不匹配。")
-        yield mime, encoded, raw
-
-
-def load_attachment(directory, text):
-    match = IMAGE_REF.search(text)
-    if not match:
-        return text, [], ()
-    path = directory / (match[1] + ".images")
+if find_spec("penhin_code.agent.attachments"):
+    from penhin_code.agent.attachments import IMAGE_PROVIDERS, configure_images, image_parts, load_attachment
+else:
+    # One-shot external Code installations can predate shared attachment handling.
     try:
-        from penhin_code.atomic_io import local_state_path
+        from penhin_code.agent.history import IMAGE_REF
+    except ImportError:  # Remove when all external hosts share the attachment marker.
+        IMAGE_REF = re.compile(r"\n\n\[Penhin 图片 ([0-9a-f]{32})\]\Z")
+    IMAGE_PROVIDERS = ("openai", "openai-codex", "anthropic", "gemini")
 
-        info = local_state_path(directory, path)
-        if info and info.st_size <= 17_000_000:
-            images = json.loads(path.read_text(encoding="utf-8"))
-            return text[:match.start()], images, tuple(image_parts(images))
-    except (ValueError, OSError):
-        pass
-    # A CLI fork or a partially copied workspace can still display its text.
-    return text[:match.start()] + "\n\n[图片不可用]", [], ()
+
+    def image_parts(images):
+        if not isinstance(images, list) or not 1 <= len(images) <= 4:
+            raise ValueError("每条消息最多附带 4 张图片。")
+        total = 0
+        for url in images:
+            match = isinstance(url, str) and re.match(r"data:(image/(?:png|jpeg|webp));base64,", url)
+            if not match or len(url) > 7_000_000:
+                raise ValueError("请选择 5 MiB 以内的 PNG、JPEG 或 WebP 图片。")
+            mime, encoded = match[1], url[match.end():]
+            try:
+                raw = base64.b64decode(encoded, validate=True)
+            except ValueError:
+                raise ValueError("无法解码图片，请重新添加。") from None
+            total += len(raw)
+            if len(raw) > 5 * 1024**2 or total > 12 * 1024**2:
+                raise ValueError("单张图片不能超过 5 MiB，合计不能超过 12 MiB。")
+            if not (mime == "image/png" and raw.startswith(b"\x89PNG\r\n\x1a\n")
+                    or mime == "image/jpeg" and raw.startswith(b"\xff\xd8\xff")
+                    or mime == "image/webp" and raw.startswith(b"RIFF") and raw[8:12] == b"WEBP"):
+                raise ValueError("图片类型与内容不匹配。")
+            yield mime, encoded, raw
+
+
+    def load_attachment(directory, text):
+        match = IMAGE_REF.search(text)
+        if not match:
+            return text, [], ()
+        path = directory / (match[1] + ".images")
+        try:
+            from penhin_code.atomic_io import local_state_path
+
+            info = local_state_path(directory, path)
+            if info and info.st_size <= 17_000_000:
+                images = json.loads(path.read_text(encoding="utf-8"))
+                return text[:match.start()], images, tuple(image_parts(images))
+        except (ValueError, OSError):
+            pass
+        # A CLI fork or a partially copied workspace can still display its text.
+        return text[:match.start()] + "\n\n[图片不可用]", [], ()
+
+
+    def configure_images(model, directory):
+        if not hasattr(model, "project_user_images"):
+            configure_legacy_images(model, directory)
+            return
+
+        from penhin.models import InputImage
+
+        def project(text):
+            question, _, parts = load_attachment(directory, text)
+            return question, tuple(InputImage(raw, mime) for mime, _, raw in parts)
+
+        model.project_user_images = project
 
 
 def attached(directory, text):
     question, urls, _ = load_attachment(directory, text)
     return question, urls
-
-
-def configure_images(model, directory):
-    if not hasattr(model, "project_user_images"):
-        configure_legacy_images(model, directory)
-        return
-
-    from penhin.models import InputImage
-
-    def project(text):
-        question, _, parts = load_attachment(directory, text)
-        return question, tuple(InputImage(raw, mime) for mime, _, raw in parts)
-
-    model.project_user_images = project
 
 
 def configure_legacy_images(model, directory):
@@ -463,20 +478,73 @@ def configure_legacy_images(model, directory):
     model.provider.client = ImageClient(model.provider.client)
 
 
-def title(conversation):
-    return (conversation.title or "新会话").partition(" [Penhin 图片 ")[0]
+def title_fields(conversation):
+    fallback = "已压缩的会话" if getattr(conversation, "compacted", False) else "新会话"
+    fields = {"title": (conversation.title or fallback).partition(" [Penhin 图片 ")[0]}
+    # An older external package cannot distinguish a manual name from a fallback.
+    if source := getattr(conversation, "title_source", None):
+        fields["title_source"] = source
+    return fields
+
+
+def capabilities():
+    # External PENHIN_PYTHON hosts may predate individual actions. Only advertise
+    # features backed by the running package, not just the bundled adapter.
+    from penhin_code.coordinator.project import ProjectState
+    from penhin_code.skills import load_skill
+
+    available = ["modules"]
+    if find_spec("penhin_code.application") is not None:
+        available.append("workspace_runtime")
+    if find_spec("penhin_code.enhancements"):
+        available.append("enhancements")
+    if find_spec("penhin_code.suggestions"):
+        available.append("editor")
+    if find_spec("penhin_code.editor"):
+        from penhin_code import editor
+
+        available.append("hints")
+        if hasattr(editor, "check_spelling"):
+            available.append("spelling")
+    if hasattr(Steering, "disposition"):
+        available.append("queue")
+    for name, method in (("plan", "start_planning"), ("status", "status"), ("compact", "compact"),
+                         ("aside", "side_question"), ("history", "switch_checkpoint"),
+                         ("generate_title", "generate_title")):
+        if hasattr(Session, method):
+            available.append(name)
+    if hasattr(ProjectState, "open_local"):
+        available.append("project")
+        if hasattr(interaction, "opening_prompt"):
+            available.append("opening_prompt")
+        if hasattr(ProjectState, "set_worker_model"):
+            available.append("workers")
+    if hasattr(load_skill, "prompt"):
+        available.append("skills")
+    if hasattr(interaction, "verified_result"):
+        available.append("resolve")
+    if "feedback" in signature(Session.reply_permission).parameters:
+        available.append("feedback")
+    return available
 
 
 def catalog(root):
     store = session_store(root)
     sessions, archived = [], []
+    owner = None
     for item in workspace_conversations(store, root, skip_links=True):
-        if not item.solo:
+        if getattr(item, "coordinator", False) and owner is None and find_spec("penhin_code.application"):
+            from penhin_code.application import coordinator_id
+
+            owner = coordinator_id(root)
+        lead = owner == item.id and item.coordinator and not item.archived
+        if not item.solo and not lead:
             continue
         target = archived if item.archived else sessions
         target.append({
             "id": item.id,
-            "title": title(item),
+            **({"mode": "coordinator"} if lead else {}),
+            **title_fields(item),
             "status": item.status,
             "outcome": item.task_result(item.report_id).get("status") if item.status == "pending" else None,
             "updated": item.directory.stat().st_mtime,
@@ -509,6 +577,7 @@ def catalog(root):
             project_auth=local,
         ) for option in model_options(p, selected))
     return {
+        "capabilities": capabilities(),
         "sessions": sessions,
         "archived": archived,
         "permission": configured_permission_mode(),
@@ -557,10 +626,13 @@ def report_path(path):
 
 
 def task_details(report):
-    """Expose the file comparison only, without the baseline, file contents or tool inputs."""
+    """Expose task facts without the baseline, file contents or tool inputs."""
     task = {"status": report.get("status", "unknown"), "changes": None}
     if "id" in report:
         task["id"] = report["id"]
+    elapsed = report.get("elapsed_ms")
+    if type(elapsed) is int and 0 <= elapsed < 2**53:
+        task["elapsed_ms"] = elapsed
     changes = file_facts(report, final_only=True)
     if changes is not None and all(report_path(item.path) for item in changes):
         task["changes"] = [
@@ -574,7 +646,8 @@ def transcript(conversation, current_report):
     """Only user requests, public responses and summaries of completed tools."""
     turns = []
     calls = {}
-    for message in conversation.messages(include_tasks=True):
+    options = {"include_worker_reports": False} if getattr(conversation, "coordinator", False) else {}
+    for message in conversation.messages(include_tasks=True, **options):
         role, content = message["role"], message["content"]
         if role == "user" and isinstance(content, str):
             if turns and message.get("steering_id"):
@@ -596,6 +669,13 @@ def transcript(conversation, current_report):
     if turns and (call := conversation.pending_call):
         entry = step(call.tool_use_id, call.tool_name, call.tool_input, conversation.status)
         turns[-1]["blocks"].append(dict(type="step", **entry))
+    if getattr(conversation, "coordinator", False):
+        # A Coordinator owns the response, while each member owns its file
+        # evidence. A Solo report cannot describe the combined workspace.
+        for turn in turns:
+            turn["task"] = {"scope": "coordinator", "status": "coordinated"}
+        if turns:
+            turns[-1]["task"]["status"] = conversation.status
     for turn in turns:
         turn["files"] = [[path, *(counts or (None, None))] for path, counts in turn["files"].items()]
     return turns
@@ -639,19 +719,28 @@ def next_action(session):
     )
 
 
-def view(session, *, cancelled=False):
+def view(session, *, cancelled=False, retained=False):
     conversation = session.conversation()
     action = next_action(session)
     request = action.request
     pending = request.to_dict() if request else None
     if request and request.kind == "tool_approval":
-        # This command ends the process. Only one-shot decisions are available.
         pending.update(
             id=conversation.permission.id, options=[["approve", "允许一次"], ["deny", "拒绝"]],
             **approval_details(conversation.permission.payload),
         )
+        if retained and any(choice.action == "permission.allow_session" for choice in request.choices):
+            pending["allow_session"] = True
+    recovery = None
+    if action.status == "interrupted" and (info := session.recovery_info()):
+        # Ordinary history still excludes arguments, logs and command bodies.
+        recovery = step(info["call_id"], info["tool"], info["arguments"], "interrupted")
+        recovery["revision"] = conversation.revision
     return {
-        "session": conversation.id, "title": title(conversation),
+        "session": conversation.id, **title_fields(conversation),
+        **({"revision": conversation.revision} if retained else {}),
+        "planning": session.planning.active, "recovery": recovery,
+        "compacted": getattr(conversation, "compacted", False),
         "permission": session.permission_mode,
         "turns": transcript(conversation, session.report),
         "status": action.status, "request": pending,
@@ -665,13 +754,15 @@ def submit_steering(updates, message):
     identifier, text, urgent = message.get("id"), message.get("text"), message.get("urgent", False)
     if (set(message) - {"id", "text", "urgent"} or not isinstance(identifier, str)
             or not re.fullmatch(r"[a-f0-9]{32}", identifier) or not isinstance(text, str)
-            or not text.strip() or not isinstance(urgent, bool)):
+            or not text.strip() or not isinstance(urgent, bool)
+            or (hasattr(Steering, "accepts") and not Steering.accepts(text.strip()))
+            or (hasattr(interaction, "parse_shell") and interaction.parse_shell(text.strip()))):
         raise ValueError("无效的任务补充。")
     updates.submit(text, urgent=urgent, identifier=identifier)
 
 
 @contextmanager
-def task_controls(stream, session, updates):
+def task_controls(stream, session, updates, *, audio=None):
     """The pipe cannot answer a question, grant permission or start a task."""
     closed = Event()
 
@@ -679,11 +770,21 @@ def task_controls(stream, session, updates):
         try:
             while line := stream.readline():
                 request = json.loads(line)
-                if not isinstance(request, dict) or updates is None:
+                if not isinstance(request, dict):
+                    break
+                if audio is not None and request == {"op": "finish_audio"}:
+                    audio.finish()
+                    continue
+                if updates is None:
                     break
                 operation = request.pop("op", None)
                 if operation == "steer":
                     submit_steering(updates, request)
+                    if isinstance(stream, ControlStream):
+                        stream.steered = True
+                elif operation == "withdraw" and not request and isinstance(stream, ControlStream):
+                    stream.withdraw = True
+                    break
                 elif (operation == "recall" and set(request) == {"id"}
                       and isinstance(request["id"], str) and re.fullmatch(r"[a-f0-9]{32}", request["id"])):
                     with output_lock:
@@ -697,7 +798,7 @@ def task_controls(stream, session, updates):
             pass
         # Stop on cancel, EOF or a malformed channel.
         if not closed.is_set():
-            session.cancel(closing=True)
+            session.cancel(closing=not isinstance(stream, ControlStream))
 
     with session.steering(updates) if updates else nullcontext():
         Thread(target=read, daemon=True).start()
@@ -707,15 +808,19 @@ def task_controls(stream, session, updates):
             # No control acknowledgment may follow the final result.
             with output_lock:
                 closed.set()
+                if isinstance(stream, ControlStream):
+                    stream.inbox.put("")
 
 
-def execute(session, command, directory):
+def execute(session, command, directory, *, for_session=False):
     action = next_action(session)
     if action.status == "interrupted":
-        raise ValueError("上次工具操作结果未知，请先在终端核对该会话。")
+        raise ValueError("上次工具操作结果未知，请先核对该会话。")
     if command["op"] == "run":
         if not action.can_start_task:
             raise ValueError("请先处理待办请求，再发送新消息。")
+        if "initial_name" in command:
+            session.rename(command["initial_name"].strip())
         query = command.get("text", "")
         if not command.get("images"):
             return session.run(query)
@@ -734,22 +839,569 @@ def execute(session, command, directory):
         return session.run()
     decision = command.get("decision")
     if decision is not None:
+        if for_session:
+            return session.reply_permission(command["request"], approved=decision == "approve", for_session=True)
+        if "feedback" in command:
+            return session.reply_permission(command["request"], approved=False, feedback=command["feedback"])
         return session.reply_permission(command["request"], approved=decision == "approve")
     return session.reply_question(command["request"], command["text"])
 
 
 def open_conversation(root, identifier, op):
+    query = op in ("status", "aside", "history", "generate_title")
     try:
-        core, saved = coding_sessions.open_solo_session(root, identifier)
+        if query and find_spec("penhin_code.application"):
+            from penhin_code.application import open_for_query
+
+            core, saved = open_for_query(root, identifier)
+        else:
+            core, saved = coding_sessions.open_solo_session(root, identifier)
     except (KeyError, ValueError, OSError):
+        if query:
+            raise ValueError("请使用当前工作区的有效会话。") from None
         raise ValueError("请使用当前工作区的 Solo 会话。") from None
     if saved.archived and op not in ("read", "restore", "delete"):
         raise ValueError("请先恢复已归档的会话。")
     return core, saved.directory
 
 
-def dispatch(command, stream):
+# Shape of the desktop wire protocol. These are transport checks only.
+# Session revalidates the actual state, IDs, tool and permission at execution.
+_PROJECT_FIELDS = {
+    "opening_prompt": ("language",),
+    "project": (), "workers": (), "worker_model": ("provider", "model", "thinking"),
+    "remember": ("text", "topic"), "forget": ("topic",),
+    "clear_memory": (), "reserve": ("path",), "release_input": ("path",),
+}
+_MODEL_FIELDS = ("provider", "model", "thinking")
+_SESSION_FIELDS = {
+    "read": (), "archive": (), "restore": (), "delete": (), "rename": ("text",),
+    "run": ("text", "images", "queue", "expected_revision", "initial_name", *_MODEL_FIELDS),
+    "continue": ("queue", *_MODEL_FIELDS),
+    "reply": ("request", "decision", "text", "feedback", "steering", "queue", *_MODEL_FIELDS),
+    "plan": ("initial_name",), "status": (), "history": ("before",),
+    "generate_title": _MODEL_FIELDS,
+    "rewind": ("revision", "expected_revision"), "fork": ("revision", "expected_revision"),
+    "compact": ("text", "expected_revision", *_MODEL_FIELDS), "aside": ("text", *_MODEL_FIELDS),
+    "resolve": ("call", "outcome", "text", "expected_revision"),
+}
+
+
+def validate_workspace_request(command):
     op = command["op"]
+    if op in _SESSION_FIELDS:
+        fields = ("session", *_SESSION_FIELDS[op])
+        if op not in ("plan", "run") and "session" not in command:
+            raise ValueError("缺少会话编号。")
+    elif op in _PROJECT_FIELDS:
+        fields = _PROJECT_FIELDS[op]
+    elif op in ("list", "skills", "modules"):
+        fields = ()
+    else:
+        raise ValueError("未知操作。")
+    if set(command).difference(fields, {"op"}):
+        raise ValueError("请一次只提交一个操作。")
+    for key in fields:
+        if key not in command:
+            continue
+        value = command[key]
+        if key in ("revision", "expected_revision", "before"):
+            valid = type(value) is int and 0 <= value < 2**53
+        elif key == "queue":
+            valid = type(value) is bool
+        elif key in ("images", "steering"):
+            valid = isinstance(value, list)
+        else:
+            valid = isinstance(value, str) and (key in ("text", "thinking") or value.strip())
+        if not valid:
+            raise ValueError("无效的请求字段。")
+    if op in ("fork", "rewind") and "revision" not in command:
+        raise ValueError("请选择检查点。")
+    if "initial_name" in command and ("session" in command or "expected_revision" in command):
+        raise ValueError("只能为新会话设置初始名称。")
+    if op == "generate_title" and not (command.get("provider") and command.get("model")):
+        raise ValueError("请指定服务商与模型。")
+    if op == "opening_prompt" and command.get("language") not in ("zh", "en"):
+        raise ValueError("请选择草稿语言。")
+    if op == "run" and hasattr(interaction, "is_local_command"):
+        text = command.get("text", "").strip()
+        if interaction.is_local_command(text) or interaction.parse_shell(text):
+            raise ValueError("本地命令不能作为模型消息发送。")
+    if op == "run" and "expected_revision" in command and not (command.get("session") and command.get("queue")):
+        raise ValueError("排队任务需要指定原会话。")
+    if op in ("fork", "rewind", "resolve", "compact") and "expected_revision" not in command:
+        raise ValueError("请刷新后再试。")
+    if op == "resolve" and ("call" not in command or command.get("outcome") not in ("success", "failure")):
+        raise ValueError("请指定已核实的调用与结果。")
+    if op == "worker_model" and set(command) != {"op"} and not (command.get("model") and command.get("provider")):
+        raise ValueError("请同时选择服务商和子任务模型。")
+    if op == "reply":
+        decision = command.get("decision")
+        if not command.get("request") or (decision is None) == ("text" not in command):
+            raise ValueError("请指定请求编号，并仅提交审批决定或回答。")
+        if decision not in (None, "approve", "deny") or ("feedback" in command and decision != "deny"):
+            raise ValueError("无效审批决定。")
+    if op in ("rename", "aside", "resolve", "remember", "run") and not command.get("images") and not command.get("text", "").strip():
+        raise ValueError("请输入消息或添加图片。")
+    if (op in ("reserve", "release_input") and "path" not in command) or (op == "forget" and "topic" not in command):
+        raise ValueError("请指定路径或主题。")
+
+
+def project_settings(root, command):
+    from penhin_code.coordinator.project import ProjectState
+
+    state = ProjectState.open_local(root, session_store(root).directory)
+    op = command["op"]
+    if op == "opening_prompt":
+        if state.settings.private_inputs:
+            return {"draft": ""}
+        return {"draft": interaction.opening_prompt(Workspace(root), command["language"])}
+    if op in ("workers", "worker_model"):
+        from penhin_code.coordinator.scheduler import saved_workers
+
+        if op == "worker_model":
+            selection = (command["provider"], command["model"], command.get("thinking")) if "model" in command else None
+            state.set_worker_model(selection)
+        return dict(workers=saved_workers(root), worker_model=state.settings.worker_model)
+    if op == "remember":
+        state.remember(command["text"], topic=command.get("topic", ""))
+    elif op == "forget":
+        state.forget(command["topic"])
+    elif op == "clear_memory":
+        state.clear_memory()
+    elif op in ("reserve", "release_input"):
+        state.restrict(command["path"], release=op == "release_input")
+    settings = state.settings
+    return dict(notes=settings.notes, topics=settings.topics, private_inputs=list(settings.private_inputs))
+
+
+def session_action(session, command, progress, *, retained=False):
+    op = command["op"]
+    if command.get("expected_revision", session.revision) != session.revision:
+        raise ValueError("会话已更改，请刷新后再试。")
+    if op == "status":
+        status = session.status()
+        return dict(session=status.session_id, revision=status.revision, status=status.status,
+                    permission=status.permission_mode, planning=session.planning.active,
+                    estimated_input_tokens=status.estimated_input_tokens,
+                    latest_usage=getattr(status, "latest_usage", None),
+                    latest_compaction=getattr(status, "latest_compaction", None))
+    if op == "history":
+        summary = session.history()
+        lead = getattr(session.conversation(), "coordinator", False)
+        turns, before = ([], None) if lead else session.previous_turns(before=command.get("before"), solo_only=True)
+        return dict(session=summary["session"], revision=summary["revision"], prompts=summary["prompts"],
+                    count=len(summary["history"]), checkpoints=turns, before=before,
+                    revisions=summary["history"], report_batches=summary.get("report_batches", 0))
+    if op == "aside":
+        snapshot = session.side_question(
+            command["text"], on_usage=lambda usage: progress("model_usage", usage=asdict(usage)),
+        )
+        return dict(session=command["session"], revision=snapshot.revision,
+                    truncated=snapshot.truncated, answer=snapshot.answer())
+    if op == "generate_title":
+        generated = session.generate_title(on_usage=lambda usage: progress("model_usage", usage=asdict(usage)))
+        return dict(session=command["session"], revision=session.revision, title=generated)
+    if op == "plan":
+        if "initial_name" in command:
+            session.rename(command["initial_name"].strip())
+        session.start_planning()
+    elif op == "rename":
+        session.rename(command["text"].strip())
+    elif op in ("fork", "rewind"):
+        session.switch_checkpoint(command["revision"], expected_revision=command["expected_revision"], fork=op == "fork")
+    elif op == "compact":
+        session.compact(command.get("text"))
+    elif op == "resolve":
+        session.resolve(command["call"], interaction.verified_result(command["outcome"], command["text"]))
+    result = view(session, retained=retained)
+    if op == "fork":
+        result["forked_from"] = command["session"]
+    return result
+
+
+def model_selection(command):
+    provider = command.get("provider") or configured_provider()
+    model = command.get("model") or configured_model(provider)
+    if command.get("images"):
+        if command["op"] != "run" or provider not in IMAGE_PROVIDERS:
+            raise ValueError("当前模型无法接收图片，请选择支持图片的模型。")
+        tuple(image_parts(command["images"]))
+    check_user_endpoint(provider)
+    return provider, model, reasoning(provider, model, command.get("thinking"))
+
+
+def attach_model(model, directory, command):
+    if model is None:
+        return
+    watch_subscription(model, lambda usage: emit("subscription", usage=usage))
+    if model.provider_id in IMAGE_PROVIDERS and (command.get("images") or any(directory.glob("*.images"))):
+        configure_images(model, directory)
+
+
+def connect_session(session, command):
+    provider, model, thinking = model_selection(command)
+    # Re-evaluate credentials and the active endpoint on each user turn, even
+    # if a retained session's display still shows the same provider and model.
+    session.switch_model(provider, model, thinking_level=thinking, persist=False)
+    attach_model(session.model, session.conversation().directory, command)
+
+
+def task_response(session, command, directory, stream, updates, *, for_session=False, retractable=False):
+    if "expected_revision" in command and session.revision != command["expected_revision"]:
+        raise ValueError("会话已有变化，请先核对再发送下一项任务。")
+    retained = isinstance(stream, ControlStream)
+    emit("session", session=session.conversation().id, permission=session.permission_mode,
+         can_steer=updates is not None)
+    with task_controls(stream, session, updates):
+        try:
+            result = execute(session, command, directory, for_session=for_session)
+        except RuntimeError:
+            # A stop already in the pipe can close Session before run() starts.
+            if not session.cancellation.cancelled or next_action(session).status == "interrupted":
+                raise
+            return view(session, cancelled=True, retained=retained)
+        cancelled = result.status == "cancelled"
+        retracted = (retained and cancelled and retractable and stream.withdraw
+                     and not stream.steered and session.retract_unanswered(command["text"]))
+        saved = view(session, cancelled=cancelled, retained=retained)
+        if retracted:
+            saved["retracted"] = True
+        if command.get("queue"):
+            saved["queue"] = dict(action=Steering.disposition(result.status, session.next_action()),
+                                  revision=session.revision)
+        if (saved["request"] and updates and updates.pending
+                and ("queue" not in saved or saved["queue"]["action"] == "reply")):
+            saved["pending_steering"] = list(updates.snapshot())
+        return saved
+
+
+class ControlStream:
+    """The input reader gives each command a separate, non-reusable control pipe."""
+
+    def __init__(self):
+        self.inbox = Queue()
+        self.withdraw = False
+        self.steered = False
+
+    def readline(self):
+        return self.inbox.get()
+
+
+_CHAT_OPS = {"run", "read", "continue", "reply", "plan", "compact", "resolve", "rename"}
+_MEMBER = {"session", "member"}
+_LIVE_FIELDS = {
+    "open": set(), "solo": set(), "team": set(),
+    "withdraw": {"session", "expected_revision", "text"},
+    "report": {"session", "provider", "model"},
+    "member": _MEMBER,
+    "pause_member": _MEMBER,
+    "resume_member": _MEMBER | {"provider", "model"},
+    "reply_member": _MEMBER | {"provider", "model", "request"},
+    "resolve_member": _MEMBER | {"expected_revision", "call", "text", "outcome"},
+    "decide": {"session", "key", "accept"},
+}
+
+
+def validate_live(command):
+    if not isinstance(command, dict) or not isinstance(command.get("op"), str):
+        raise ValueError("无效的会话请求。")
+    op = command["op"]
+    if op == "chat":
+        action = command.get("action")
+        if (set(command) - {"op", "action", "mode", "for_session"}
+                or command.get("mode") not in ("solo", "coordinator") or not isinstance(action, dict)
+                or action.get("op") not in _CHAT_OPS):
+            raise ValueError("无效的对话操作。")
+        validate_workspace_request(action)
+        if command["mode"] == "coordinator" and not action.get("session"):
+            raise ValueError("请先打开协调会话。")
+        if "for_session" in command and (type(command["for_session"]) is not bool
+                                         or action.get("decision") != "approve"):
+            raise ValueError("只有明确同意时可以选择会话授权。")
+        return
+    if op == "local":
+        if set(command) == {"op", "token"} and isinstance(command["token"], str) and command["token"]:
+            return
+        if (set(command) != {"op", "session", "mode", "text", "language"}
+                or command["language"] not in ("zh", "en") or command["mode"] not in ("solo", "coordinator")
+                or not all(isinstance(command[k], str) and command[k] for k in ("session", "text"))):
+            raise ValueError("无效的本地命令请求。")
+        return
+    if op in ("capability", "plugin"):
+        if command.get("mode") not in ("solo", "coordinator"):
+            raise ValueError("无效的会话模式。")
+        fields = {"op", "mode", "session"}
+        if op == "capability":
+            fields.add("action")
+            if command.get("action") in ("enable", "disable"):
+                fields.add("name")
+            elif command.get("action") != "list":
+                raise ValueError("无效的能力操作。")
+        else:
+            fields.update(("registration", "text", "draft"))
+            if "record" in command:
+                if command["record"] is not True:
+                    raise ValueError("录音需要明确授权。")
+                command = {k: v for k, v in command.items() if k != "record"}
+        if set(command) != fields or any(not isinstance(command[k], str) or (k != "draft" and not command[k])
+                                          for k in fields):
+            raise ValueError("无效的插件请求。")
+        return
+    if op == "editor":
+        required = {"op", "mode", "session", "language", "expected_revision", "follow_up", "reminders",
+                    "provider", "model"}
+        if (command.keys() - {"thinking"} != required or command["mode"] not in ("solo", "coordinator")
+                or command["language"] not in ("zh", "en") or type(command["expected_revision"]) is not int
+                or command["expected_revision"] < 0 or any(type(command[k]) is not bool for k in ("follow_up", "reminders"))
+                or not (command["follow_up"] or command["reminders"])
+                or not all(isinstance(command[k], str) and command[k] for k in
+                           command.keys() - {"expected_revision", "follow_up", "reminders"})):
+            raise ValueError("无效的编辑建议请求。")
+        return
+    fields = _LIVE_FIELDS.get(op)
+    if fields is None or not fields <= command.keys():
+        raise ValueError("无效的协作操作。")
+    optional = {"thinking"} if "provider" in fields else set()
+    if op == "reply_member":
+        optional.update(("text", "decision", "feedback", "for_session"))
+        reply = {key: command[key] for key in ("session", "request", "text", "decision", "feedback") if key in command}
+        validate_workspace_request(dict(op="reply", **reply))
+        if "for_session" in command and (type(command["for_session"]) is not bool
+                                         or command.get("decision") != "approve"):
+            raise ValueError("无效的成员授权。")
+    if op in ("pause_member", "resume_member"):
+        optional.add("expected_revision")
+    if "expected_revision" in command and (type(command["expected_revision"]) is not int or command["expected_revision"] < 0):
+        raise ValueError("无效的会话检查点。")
+    if op == "resolve_member":
+        validate_workspace_request(dict(op="resolve", **{k: command[k] for k in fields - {"member"}}))
+    if set(command) - fields - optional - {"op"}:
+        raise ValueError("请一次只提交一个操作。")
+    for key in fields | (optional & command.keys()):
+        value = command[key]
+        if key == "accept" and type(value) is not bool:
+            raise ValueError("请明确选择是否保存。")
+        if key not in ("expected_revision", "accept", "for_session") and (
+                not isinstance(value, str) or (key != "thinking" and not value.strip())):
+            raise ValueError("无效的协作请求字段。")
+
+
+def team_state(runtime):
+    project = runtime.project
+    if not project:
+        return dict(active_workers=0, workers=[], suggestions=[], can_report=False)
+    # Read the count before the pending reports. The scheduler publishes a
+    # completion under its worker lock before the count can reach zero.
+    active = project.active_count
+    members = []
+    for info in project.members():
+        row = info.brief()
+        row["revision"] = info.revision
+        row["name"] = redact_text(info.name)
+        if info.summary and info.status in ("complete", "failed"):
+            row["summary"] = redact_text(info.summary)[:1000]
+        members.append(row)
+    suggestions = [dict(key=key, topic=topic, text=note)
+                   for key, (topic, note, _) in project.state.suggestions.copy().items()]
+    return dict(active_workers=active, workers=members, suggestions=suggestions,
+                can_report=project.can_report(runtime.lead), owner=runtime.lead.conversation().id)
+
+
+def member_view(runtime, identifier):
+    conversation, action, recovery = runtime.member_snapshot(identifier)
+    request = action.request
+    pending = request.to_dict() if request else None
+    if request and request.kind == "tool_approval":
+        pending.update(**approval_details(conversation.permission.payload))
+        pending["allow_session"] = any(choice.action == "permission.allow_session" for choice in request.choices)
+    interrupted = None
+    if recovery:
+        interrupted = step(recovery["call_id"], recovery["tool"], recovery["arguments"], "interrupted")
+    return dict(id=identifier, revision=action.revision, status=action.status,
+                request=pending, recovery=interrupted)
+
+
+class LocalConfirmation:
+    """One preview per connection. Every subsequent command consumes it."""
+
+    def __init__(self):
+        self.pending = None
+
+    def dispatch(self, runtime, command, stream):
+        pending, self.pending = self.pending, None
+        validate_live(command)
+        if command["op"] != "local":
+            return live_action(runtime, command, stream)
+        from penhin import CancellationToken
+        from penhin_code.local_shell import prepare_local_command, run_confirmed_command
+
+        if runtime.project and runtime.project.active_count:
+            raise ValueError("请先等待当前协作任务结束。")
+        if "token" not in command:
+            mode = command["mode"]
+            session = runtime.select(mode, command["session"])
+            prepared = prepare_local_command(session, command["text"], language=command["language"])
+            token = uuid4().hex
+            self.pending = token, monotonic() + 90, mode, prepared
+            return dict(session=prepared.session_id, token=token, preview=prepared.command, **team_state(runtime))
+        if not pending or pending[0] != command["token"] or monotonic() >= pending[1]:
+            raise ValueError("请重新预览并确认命令。")
+        _, _, mode, prepared = pending
+        session = runtime.select(mode, prepared.session_id)
+        cancellation = CancellationToken()
+        def interrupt():
+            stream.readline()
+            cancellation.cancel()
+
+        Thread(target=interrupt, daemon=True).start()
+        result = run_confirmed_command(session, prepared, cancellation)
+        return dict(display=result.display, evidence=result.evidence, **team_state(runtime))
+
+
+def live_action(runtime, command, stream):
+    op = command["op"]
+    if op == "withdraw":
+        session = runtime.solo
+        if (not session or command["session"] != session.conversation().id
+                or command["expected_revision"] != session.revision
+                or not session.retract_unanswered(command["text"])):
+            raise ValueError("无法撤回，请核对会话。")
+        return dict(**view(session, retained=True), retracted=True, mode="solo", **team_state(runtime))
+    if op in ("plugin", "capability"):
+        from penhin_code.enhancements import capabilities as manage, invoke_plugin
+
+        session = runtime.select(command["mode"], command["session"])
+        if op == "capability":
+            result = manage(session, command["action"], command.get("name"))
+        else:
+            audio = None
+            if command.get("record"):
+                from penhin_code.audio import Recording
+
+                audio = Recording(lambda active, seconds: emit("recording", session=command["session"],
+                                                               active=active, seconds=seconds))
+            try:
+                with task_controls(stream, session, None, audio=audio):
+                    result = invoke_plugin(session, command["text"], command["registration"], command["draft"],
+                                           audio=audio)
+            except asyncio.CancelledError:
+                raise ValueError("插件操作已取消。") from None
+        return dict(session=command["session"], **result, **team_state(runtime))
+    if op == "editor":
+        session = runtime.select(command["mode"], command["session"])
+        if session.revision != command["expected_revision"] or not session.can_start_task:
+            raise ValueError("会话已更改，请刷新。")
+        connect_session(session, command)
+        with closing(Progress(runtime.root, session.model)) as progress, task_controls(stream, session, None):
+            result = runtime.editor_hints().generate_once(
+                session, follow_up=command["follow_up"], reminders=command["reminders"],
+                language=command["language"], expected_revision=command["expected_revision"],
+                on_usage=lambda usage: progress("model_usage", usage=asdict(usage)),
+            )
+        return dict(session=command["session"], revision=session.revision, **result, **team_state(runtime))
+    if op == "team":
+        return team_state(runtime)
+    if op == "solo":
+        return dict(preferred_solo=runtime.prefer("solo"), **team_state(runtime))
+    if op == "chat":
+        data = dispatch(command["action"], stream, runtime=runtime, mode=command["mode"],
+                        for_session=command.get("for_session", False))
+        data.update(mode=command["mode"], **team_state(runtime))
+        return data
+    session = runtime.coordinator(command.get("session"))
+    project = runtime.project
+    if session.permission_mode != configured_permission_mode():
+        session.set_permission_mode(configured_permission_mode(), persist=False)
+    if op in ("report", "reply_member", "resume_member"):
+        connect_session(session, command)
+    member = command.get("member")
+    extra = {}
+    if op == "member":
+        extra["member_view"] = member_view(runtime, member)
+    elif op == "reply_member":
+        decision = command.get("decision")
+        project.reply_member(member, command["request"], text=command.get("text"),
+                             approved=None if decision is None else decision == "approve",
+                             feedback=command.get("feedback"), for_session=command.get("for_session", False))
+    elif op == "pause_member":
+        project.pause_member(member, expected_revision=command.get("expected_revision"))
+    elif op == "resume_member":
+        project.resume_member(member, expected_revision=command.get("expected_revision"))
+    elif op == "resolve_member":
+        runtime.resolve_member(member, command["expected_revision"], command["call"], command["outcome"], command["text"])
+    elif op == "decide":
+        project.state.decide(command["key"], accept=command["accept"])
+    elif op == "report":
+        with closing(Progress(runtime.root, session.model)) as progress:
+            session.on_event = progress
+            emit("session", session=command["session"], can_steer=False, permission=session.permission_mode)
+            with task_controls(stream, session, None):
+                result = project.process_reports(session)
+                if result and result.status == "cancelled":
+                    extra["cancelled"] = True
+    return {**view(session, retained=True), "mode": "coordinator", **team_state(runtime), **extra}
+
+
+def serve_workspace(reader):
+    """Multiplex one serialized application session and out-of-band controls."""
+    global live_job
+    from penhin_code.application import InteractiveWorkspace
+
+    inbox = Queue()
+
+    def receive():
+        stream = None
+        try:
+            for line in reader:
+                packet = json.loads(line)
+                job = packet["job"]
+                if type(job) is not int or not 0 <= job <= 0xffffffff:
+                    break
+                if set(packet) == {"job", "command"}:
+                    with output_lock:
+                        if live_job is not None:
+                            break
+                        stream = ControlStream()
+                        stream.job = job
+                    inbox.put((job, packet["command"], stream))
+                elif stream and job == stream.job and set(packet) == {"job", "control"}:
+                    stream.inbox.put(json.dumps(packet["control"]))
+                else:
+                    break
+        except (ValueError, OSError, TypeError, KeyError):
+            pass
+        finally:
+            if stream:
+                stream.inbox.put("")
+            inbox.put(None)
+
+    Thread(target=receive, daemon=True).start()
+    with closing(InteractiveWorkspace(Path.cwd())) as runtime:
+        load_environment(runtime.root)
+        confirmation = LocalConfirmation()
+        while packet := inbox.get():
+            job, command, stream = packet
+            with output_lock:
+                live_job = job
+            try:
+                result = dict(type="result", **safe_value(confirmation.dispatch(runtime, command, stream)))
+            except (AuthenticationRequired, CredentialStoreUnavailable):
+                result = dict(type="error", message="请在模型设置中重新登录。")
+            except Exception as error:
+                result = dict(type="error", message=redact_text(str(error)) or type(error).__name__)
+            finally:
+                stream.inbox.put("")
+            with output_lock:
+                emit(result.pop("type"), **result)
+                live_job = None
+
+
+def dispatch(command, stream, *, runtime=None, mode="solo", for_session=False):
+    op = command["op"]
+    # Older settings bridges serialized this optional field on every request.
+    if "setting" in command and command["setting"] is None and op != "configure":
+        command = {key: value for key, value in command.items() if key != "setting"}
     if "steering" in command and (op != "reply" or not isinstance(command["steering"], list)):
         raise ValueError("仅答复当前请求时可以带回待发送的补充。")
     if op == "usage_history":
@@ -759,7 +1411,7 @@ def dispatch(command, stream):
             "rows": usage_history(root),
             "provider_names": {p: provider_display_name(p) for p in provider_auth_ids()},
         }
-    if op == "release":
+    if op == "release" and set(command) == {"op"}:
         from urllib.request import Request, urlopen
 
         request = Request(
@@ -787,43 +1439,87 @@ def dispatch(command, stream):
         return account_usage(command.get("provider"))
     if not hasattr(coding_sessions, "open_solo_session"):
         raise ValueError("请更新 Penhin Code 以安全读取工作区会话。")
-    load_environment(root)
+    if op == "spelling":
+        from penhin_code.editor import check_spelling
+
+        if (set(command) != {"op", "text"} or not isinstance(command["text"], str)
+                or len(command["text"]) > 16384):
+            raise ValueError("无效的检查范围。")
+        return check_spelling(command["text"])
+    if op == "hints":
+        from penhin_code.editor import editor_hints
+
+        if (set(command) != {"op", "before", "after", "commands"}
+                or not isinstance(command["before"], str) or len(command["before"]) > 32768
+                or not isinstance(command["after"], str) or len(command["after"]) > 1
+                or not isinstance(command["commands"], list) or len(command["commands"]) > 128
+                or any(not isinstance(key, str) or len(key) > 128 for key in command["commands"])):
+            raise ValueError("无效的补全请求。")
+        return dict(hints=editor_hints(Workspace(root), command["before"], command["after"],
+                                       commands=command["commands"]))
+    validate_workspace_request(command)
+    if op == "generate_title" and not hasattr(Session, "generate_title"):
+        raise ValueError("请更新 Penhin Code 以生成会话标题。")
+    if op in _PROJECT_FIELDS:
+        return project_settings(root, command)
+    if op == "skills":
+        from penhin_code.skills import load_skill
+
+        with using_workspace(Workspace(root)):
+            return {"skills": load_skill.list_skills()}
+    if op == "modules":
+        from penhin_code.modules import discover_enhancements, module_catalog
+
+        return dict(modules=module_catalog(), capabilities=discover_enhancements())
+    if not runtime or not runtime.project or not runtime.project.active_count:
+        load_environment(root)
     if op == "list":
         return catalog(root)
-    if op not in ("read", "rename", "run", "reply", "continue", "archive", "restore", "delete"):
-        raise ValueError("未知操作。")
+    if command.get("queue"):
+        if not hasattr(Steering, "disposition"):
+            raise ValueError("请更新 Penhin Code 以使用任务队列。")
+        if "expected_revision" in command and (command.get("images") or not Steering.accepts(command["text"])):
+            raise ValueError("只能将普通文本排入队列。")
+    retractable = (op == "run" and not command.get("images")
+                   and "expected_revision" not in command and not command.get("text", "").startswith("/"))
+    if op == "run" and command.get("text", "").startswith("/skill:"):
+        from penhin_code.skills import load_skill
+
+        if not hasattr(load_skill, "prompt"):
+            raise ValueError("请更新 Penhin Code 以使用工作区技能。")
+        with using_workspace(Workspace(root)):
+            skill = load_skill.prompt(command["text"])
+        if not skill.ok:
+            raise ValueError(skill.error)
+        command = dict(command, text=skill.message)
     identifier = command.get("session")
-    if not identifier and op != "run":
-        raise ValueError("缺少会话编号。")
-    # Reject mixed actions before connecting or loading a writable session.
-    decision = command.get("decision")
-    if op == "reply":
-        if not command.get("request") or (decision is None) == (command.get("text") is None):
-            raise ValueError("请指定请求编号，并仅提交审批决定或回答。")
-        if decision not in (None, "approve", "deny"):
-            raise ValueError("无效审批决定。")
-    elif decision is not None or command.get("request") is not None:
-        raise ValueError("请使用答复操作处理待办请求。")
-    if op == "continue" and command.get("text", "").strip():
-        raise ValueError("继续执行时不能提交新消息。")
-    if op == "run" and not command.get("images") and not command.get("text", "").strip():
-        raise ValueError("请输入消息或添加图片。")
     updates = Steering() if hasattr(Steering, "published") else None
     for message in command.get("steering", ()):
         if updates is None:
             raise ValueError("请更新 Penhin Code 以继续处理任务补充。")
         submit_steering(updates, message)
+    if runtime is not None:
+        if op == "run" and not identifier:
+            model_selection(command)
+        session = runtime.select(mode, identifier)
+        permission = configured_permission_mode()
+        if session.permission_mode != permission:
+            session.set_permission_mode(permission, persist=False)
+        if op in ("run", "reply", "continue", "compact"):
+            connect_session(session, command)
+        with closing(Progress(root, session.model)) as progress:
+            session.on_event = progress
+            if op in ("run", "reply", "continue"):
+                return task_response(session, command, session.conversation().directory, stream, updates,
+                                     for_session=for_session, retractable=retractable)
+            if op != "read":
+                return session_action(session, command, progress, retained=True)
+            return view(session, retained=True)
     with closing(ModelManager()) as manager:
-        if op in ("run", "reply", "continue"):
-            provider = command.get("provider") or configured_provider()
-            model = command.get("model") or configured_model(provider)
-            if command.get("images"):
-                if op != "run" or provider not in IMAGE_PROVIDERS:
-                    raise ValueError("当前模型无法接收图片，请选择支持图片的模型。")
-                tuple(image_parts(command["images"]))
-            check_user_endpoint(provider)
+        if op in ("run", "reply", "continue", "aside", "generate_title", "compact"):
+            provider, model, level = model_selection(command)
             try:
-                manager.switch_provider(provider, model, thinking_level=reasoning(provider, model, command.get("thinking")))
+                manager.switch_provider(provider, model, thinking_level=level)
             except model_settings.ProjectConnectionError:
                 raise ValueError(
                     "项目自定义地址不能使用个人凭据。请在设置中保存可信地址，"
@@ -831,10 +1527,7 @@ def dispatch(command, stream):
                 ) from None
         core, directory = open_conversation(root, identifier, op)
         model = manager.current() if manager.available() else None
-        if model:
-            watch_subscription(model, lambda usage: emit("subscription", usage=usage))
-        if model and provider in IMAGE_PROVIDERS and (command.get("images") or any(directory.glob("*.images"))):
-            configure_images(model, directory)
+        attach_model(model, directory, command)
         permission = configured_permission_mode()
         # Reuse the host's cross-chunk redaction without saving a second copy of the answer.
         with (
@@ -852,30 +1545,22 @@ def dispatch(command, stream):
                         raise ValueError("只能删除已归档且不含链接或其他文件的空闲会话。") from None
                     raise ValueError("请先处理未完成的任务。") from None
                 return catalog(root)
-            if op == "rename":
-                session.rename(command["text"].strip())
-            if op in ("read", "rename"):
-                return view(session)
-            emit("session", session=core.id, permission=permission, can_steer=updates is not None)
-            with task_controls(stream, session, updates):
-                try:
-                    result = execute(session, command, directory)
-                except RuntimeError:
-                    # A stop already in the pipe can close Session before run() starts.
-                    if not session.cancellation.cancelled or next_action(session).status == "interrupted":
-                        raise
-                    return view(session, cancelled=True)
-                saved = view(session, cancelled=result.status == "cancelled")
-                if saved["request"] and updates and updates.pending:
-                    saved["pending_steering"] = list(updates.snapshot())
-                return saved
+            if op not in ("run", "reply", "continue"):
+                return session_action(session, command, progress)
+            return task_response(session, command, directory, stream, updates)
 
 
 if __name__ == "__main__":
     try:
         # A dedicated reader may still be blocked on the pipe during interpreter shutdown.
         reader = open(0, encoding="utf-8", closefd=False)
-        emit("result", **safe_value(dispatch(json.loads(reader.readline()), reader)))
+        if sys.argv[2:] == ["--workspace-runtime"]:
+            # A plugin's ordinary print must neither become a protocol frame
+            # nor put the user's draft in the native host logs.
+            with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stdout(sink):
+                serve_workspace(reader)
+        else:
+            emit("result", **safe_value(dispatch(json.loads(reader.readline()), reader)))
     except (AuthenticationRequired, CredentialStoreUnavailable):
         emit("error", message="无法使用所选模型的凭据。请前往「设置 → 模型」登录，或在终端用 /login 登录。")
     except Exception as error:

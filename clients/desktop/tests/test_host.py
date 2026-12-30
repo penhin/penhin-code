@@ -51,6 +51,19 @@ class Offline:
             models=SimpleNamespace(generate_content_stream=lambda **kw: kw["contents"][-1].parts[1].inline_data.data),
             stream=lambda **kw: kw["json"]["input"][-1]["content"][1]["image_url"],
         )
+    def create_message(self, request):
+        assert not request.tools and not request.continuation
+        assert len(request.messages) == 1
+        try:
+            prompt = json.loads(request.messages[0]["content"])
+        except json.JSONDecodeError:
+            prompt = None
+        answer = "离线摘要"
+        if isinstance(prompt, dict) and "question" in prompt:
+            assert "private" not in prompt["transcript"]
+            answer = "旁问答复：" + prompt["question"]
+        return LLMResponse([{"type": "text", "text": answer}], "end_turn",
+                           LLMUsage(input_tokens=29, output_tokens=7))
     def stream_message(self, request, callback):
         last = request.messages[-1]["content"]
         if request.model == "vision":
@@ -274,7 +287,14 @@ def test_tool_decision_survives_restart(tmp_path, decision, writer, reader):
     events = invoke(tmp_path, "reply", python=reader, **fields, decision=decision)
     result = events[-1]
     assert result["status"] == "complete"
-    assert result == invoke(tmp_path, "read", python=writer, session=session)[-1]
+    reopened = invoke(tmp_path, "read", python=writer, session=session)[-1]
+    if writer != reader:
+        # Legacy packages cannot project the title origin or the elapsed time.
+        for snapshot in (result, reopened):
+            assert snapshot.pop("title_source", "fallback") == "fallback"
+            elapsed = snapshot["turns"][0]["task"].pop("elapsed_ms", None)
+            assert elapsed is None or type(elapsed) is int and elapsed >= 0
+    assert result == reopened
     assert invoke(tmp_path, "reply", python=writer, **fields, decision="approve")[-1]["type"] == "error"
     turn, = result["turns"]
     assert "private" not in str(events)
@@ -466,6 +486,17 @@ def test_embedded_script_can_resume_with_an_older_session_api(tmp_path):
     assert execute(legacy, {"op": "continue"}, tmp_path) == "continued"
 
 
+def test_elapsed_time_only_projects_safe_integer_milliseconds():
+    import runpy
+
+    task = runpy.run_path(str(HOST))["task_details"]
+    assert "elapsed_ms" not in task({})
+    for invalid in (None, False, -1, 2**53, 1.5, "200"):
+        assert "elapsed_ms" not in task({"elapsed_ms": invalid})
+    for elapsed in (0, 500, 2**53 - 1):
+        assert task({"elapsed_ms": elapsed}) == {"status": "unknown", "changes": None, "elapsed_ms": elapsed}
+
+
 def test_embedded_script_accepts_external_host_without_report_projections(monkeypatch):
     import runpy
     from penhin_code.agent import report
@@ -555,8 +586,9 @@ def test_task_fields_do_not_copy_tool_payloads_or_secrets(tmp_path):
     session = saved["session"]
     turn, = saved["turns"]
     task = turn["task"]
+    assert type(task["elapsed_ms"]) is int and 0 <= task["elapsed_ms"] < 2**53
     assert task == {
-        "id": task["id"], "status": "complete",
+        "id": task["id"], "status": "complete", "elapsed_ms": task["elapsed_ms"],
         "changes": [{"path": "<redacted>.txt", "operation": "created", "preexisting_change": None}],
     }
     run = turn["blocks"][1]
