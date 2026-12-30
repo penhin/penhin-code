@@ -1299,10 +1299,11 @@ class Session:
             # Keep its original evidence even if the workspace has since changed.
             if replay and self.revision == state.revision:
                 return self.report.summary()
-            return self.report.finish(status)
+            return self.report.finish(status, timing=timing)
 
         handoff = None
-        if query is not None and action.can_start_task:
+        new_task = query is not None and action.can_start_task
+        if new_task:
             report_id = uuid4().hex
             report = CodingReport(self.workspace.root, self.core.id, report_id, storage_root=self.workspace.storage_root)
             solo = self.mode == "solo" and not self.member
@@ -1336,6 +1337,7 @@ class Session:
         if self.mode == "coordinator" or self.member:
             # Refresh after a user decision or a change of reporting context.
             self.agent.tools = self._host_tools()
+        timing = None if replay else self.report.start_attempt(first=new_task)
         try:
             result = self._loop.run(self._run(query, reply))
             if (result.status == "complete" and self.member

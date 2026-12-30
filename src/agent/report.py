@@ -12,6 +12,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
+from time import monotonic_ns
 
 from filelock import FileLock
 from penhin import safe_value
@@ -188,6 +189,10 @@ def file_facts(summary: dict, *, final_only: bool = False) -> tuple[FileChange, 
         prior = change.get("preexisting_change")
         rows.append(FileChange(change["path"], operation, prior if isinstance(prior, bool) else None))
     return tuple(rows)
+
+
+def _valid_elapsed(value) -> bool:
+    return type(value) is int and 0 <= value < 2**53
 
 
 class CodingReport:
@@ -389,10 +394,27 @@ class CodingReport:
             self.state.pop("edit_outcomes", None)
             self._save()
 
-    def finish(self, status):
+    def start_attempt(self, *, first: bool) -> tuple[int, int] | None:
+        """Measure only active Solo attempts. A missing earlier interval stays unknown."""
+        with self.lock:
+            if "identity" not in self.state or self.state.get("save_error"):
+                return None
+            # Invalidate the total on the next evidence write. Before then, a lost
+            # writer must leave the previous attempt's report byte-for-byte intact.
+            elapsed = 0 if first else self.state.pop("elapsed_ms", None)
+            if not _valid_elapsed(elapsed) or self.state.get("status") == "complete":
+                return None  # A restored wait cannot inherit a later attempt's time.
+            return elapsed, monotonic_ns()
+
+    def finish(self, status, *, timing: tuple[int, int] | None = None):
         with self.lock:
             if not self.state:
                 return {}
+            if timing is not None:
+                elapsed, started = timing
+                duration = monotonic_ns() - started
+                if duration >= 0:
+                    self.state["elapsed_ms"] = elapsed + duration // 1_000_000
             after = workspace_snapshot(self.root)
             checked = self.state.get("checked_files")
             versions = self.state.get("command_versions")
@@ -493,7 +515,11 @@ class CodingReport:
                 )
                 for call, row in command_facts(state).by_call().items()
             }
-            return {"status": status, "changes": deepcopy(state.get("changes")), "commands": evidence}
+            result = {"status": status, "changes": deepcopy(state.get("changes")), "commands": evidence}
+            elapsed = state.get("elapsed_ms")
+            if status in ("complete", "cancelled", "failed", "limit") and _valid_elapsed(elapsed):
+                result["elapsed_ms"] = elapsed
+            return result
 
     def file_versions(self, path: str) -> tuple[str | None, str | None] | None:
         """Read one recorded comparison. No file lookup or fallback to current contents."""
@@ -515,11 +541,33 @@ class CodingReport:
             operation = "created" if before is None else "deleted" if after is None else "modified"
             return (before, after) if operations == [operation] else None
 
+    def latest_token_counts(self) -> tuple[dict[str, int] | None, dict[str, int] | None]:
+        """Project just the last complete counter pairs, even from older reports."""
+        def counts(key, first, second):
+            records = self.state.get(key)
+            if not isinstance(records, list) or not records or not isinstance(records[-1], dict):
+                return None
+            record = records[-1]
+            if not all(type(record.get(k)) is int and record[k] >= 0 for k in (first, second)):
+                return None
+            return {first: record[first], second: record[second]}
+
+        # A live status read must not wait for report persistence or filesystem scans.
+        if not self.lock.acquire(blocking=False):
+            return None, None
+        try:
+            return (
+                counts("usage", "input_tokens", "output_tokens"),
+                counts("compactions", "before_tokens", "after_tokens"),
+            )
+        finally:
+            self.lock.release()
+
     def summary(self):
         with self.lock:
             return deepcopy({
                 key: value for key, value in self.state.items()
                 if key not in {"identity", "baseline", "required_check", "checked_files", "submission", "check_since",
-                               "edited_targets", "command_versions", "final_digests",
+                               "edited_targets", "command_versions", "final_digests", "elapsed_ms",
                                "last_failed_call", "declined_calls", "repeats", "steering"}
             })

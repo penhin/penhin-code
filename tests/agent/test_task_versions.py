@@ -12,6 +12,67 @@ def digest(value):
     return hashlib.sha256(value).hexdigest()
 
 
+def test_active_time_survives_approval_and_retry_without_counting_waits(make_runner, monkeypatch):
+    from penhin_code.agent import report
+
+    now = 0
+    monkeypatch.setattr(report, "monotonic_ns", lambda: now * 1_000_000)
+
+    def request(_):
+        nonlocal now
+        now += 1200
+        return call("write", {"path": "note", "content": "data"})
+
+    def fail(_):
+        nonlocal now
+        # If this process stops, a later reader cannot recover the duration of this attempt.
+        assert "elapsed_ms" not in json.loads(path.read_text(encoding="utf-8"))
+        now += 75
+        raise OSError("offline")
+
+    def finish(_):
+        nonlocal now
+        now += 600
+        return text()
+
+    first, _ = make_runner(request)
+    assert first.run("write").status == "waiting"
+    path = first.report.path
+    assert json.loads(path.read_text(encoding="utf-8"))["elapsed_ms"] == 1200
+    assert "elapsed_ms" not in first.report.task_result()
+    now += 90_000
+    assert first.run().status == "waiting"
+    second, _ = make_runner(fail, session_id=first.core.id)
+    with pytest.raises(OSError, match="offline"):
+        second.resume(second.input_request.id, "1")
+    assert second.report.task_result()["elapsed_ms"] == 1275
+    now += 60_000
+    last, _ = make_runner(finish, finish, session_id=first.core.id)
+    assert last.run().status == "complete"
+    assert last.report.task_result()["elapsed_ms"] == 1875
+    assert "elapsed_ms" not in last.snapshot()["report"]
+    assert last.run().status == "complete"
+    assert last.run("another task").status == "complete"
+    assert last.report.task_result()["elapsed_ms"] == 600
+    assert last.conversation().task_result(path.stem)["elapsed_ms"] == 1875
+
+
+@pytest.mark.parametrize("elapsed", [None, True, -1, 2.5, "4", 2**53])
+def test_resuming_without_reliable_timing_does_not_publish_a_partial_total(make_runner, elapsed):
+    runner, _ = make_runner(call("write", {"path": "note", "content": "data"}))
+    assert runner.run("write").status == "waiting"
+    path = runner.report.path
+    state = json.loads(path.read_text(encoding="utf-8"))
+    if elapsed is None:
+        del state["elapsed_ms"]
+    else:
+        state["elapsed_ms"] = elapsed
+    path.write_text(json.dumps(state), encoding="utf-8")
+    saved, _ = make_runner(text(), session_id=runner.core.id)
+    assert saved.resume(saved.input_request.id, "1").status == "complete"
+    assert "elapsed_ms" not in saved.report.task_result()
+
+
 def test_file_facts_distinguish_missing_empty_and_provisional_changes():
     from penhin_code.agent.report import file_facts
 
@@ -44,7 +105,7 @@ def test_legacy_commands_keep_positions_without_inventing_history(make_runner):
         {"call_id": "twice", "returncode": 0}, {"returncode": 1},
         {"call_id": "twice", "returncode": 7}, {"call_id": "last", "returncode": False, "edited_files": "same"},
     ]
-    del state["changes"]
+    del state["changes"], state["elapsed_ms"]
     for before in (None, -1, 5, True):
         path.write_text(json.dumps({**state, "commands_before_last_edit": before}), encoding="utf-8")
         saved, _ = make_runner(session_id=runner.core.id, with_model=False)
