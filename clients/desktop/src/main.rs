@@ -34,7 +34,7 @@ fn startup() -> Value {
     let user = env::var("USER")
         .or_else(|_| env::var("USERNAME"))
         .unwrap_or_else(|_| "本机".into());
-    json!({"workspace":initial,"user":user,"version":env!("CARGO_PKG_VERSION"), "updater":can_update(),"gtkPaste":cfg!(target_os="linux")})
+    json!({"workspace":initial,"user":user,"version":env!("CARGO_PKG_VERSION"), "updater":can_update(),"gtkPaste":cfg!(target_os="linux"),"runtime":true})
 }
 
 // WebKitGTK may omit image-only clipboard entries when pasting into a textarea.
@@ -236,10 +236,17 @@ fn minimize_window(window: tauri::Window) -> Result<(), String> {
 
 #[tauri::command]
 fn close_idle(window: tauri::Window, state: State<'_, Arc<Host>>) -> Result<(), String> {
-    if state.busy() {
+    #[cfg(any(windows, target_os = "linux"))]
+    if window.state::<updates::Installation>().active() {
+        return Err("正在安装更新。".into());
+    }
+    if !state.begin_close(true) {
         return Err("请等待任务停止。".into());
     }
-    window.destroy().map_err(|e| e.to_string())
+    window.destroy().map_err(|e| {
+        state.abort_close();
+        e.to_string()
+    })
 }
 
 #[tauri::command]
@@ -286,7 +293,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .manage(Dropped::default());
     #[cfg(any(windows, target_os = "linux"))]
-    let builder = builder.plugin(
+    let builder = builder.manage(updates::Installation::default()).plugin(
         tauri_plugin_updater::Builder::new()
             .pubkey(option_env!("PENHIN_UPDATE_PUBKEY").unwrap_or_default())
             .build(),
@@ -332,12 +339,18 @@ fn main() {
         .on_window_event(|window, event| {
             let host = window.state::<Arc<Host>>();
             match event {
-                WindowEvent::CloseRequested { api, .. } if host.busy() => {
+                #[cfg(any(windows, target_os = "linux"))]
+                WindowEvent::CloseRequested { api, .. }
+                    if window.state::<updates::Installation>().active() =>
+                {
+                    api.prevent_close();
+                }
+                WindowEvent::CloseRequested { api, .. } if !host.begin_close(false) => {
                     api.prevent_close();
                     let _ = window.emit("penhin-close", ());
                 }
                 WindowEvent::Destroyed => {
-                    host.cancel(None);
+                    host.shutdown();
                 }
                 WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
                     *window.state::<Dropped>().0.lock().unwrap() = paths.clone();
@@ -352,6 +365,25 @@ fn main() {
                 _ => (),
             }
         })
-        .run(tauri::generate_context!())
-        .expect("无法启动 Penhin Code");
+        .build(tauri::generate_context!())
+        .expect("无法启动 Penhin Code")
+        .run(|app, event| match event {
+            #[cfg(any(windows, target_os = "linux"))]
+            tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } if app.state::<updates::Installation>().active() => {
+                api.prevent_exit();
+            }
+            tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } if app.get_webview_window("main").is_some()
+                && !app.state::<Arc<Host>>().begin_close(false) =>
+            {
+                api.prevent_exit();
+                let _ = app.emit("penhin-close", ());
+            }
+            // Tauri may exit without a user-initiated WindowEvent, e.g. restart.
+            tauri::RunEvent::Exit => app.state::<Arc<Host>>().shutdown(),
+            _ => (),
+        });
 }

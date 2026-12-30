@@ -1,6 +1,7 @@
 use crate::{can_update, update_cache, Host};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fs, path::Path, sync::Arc, time::Duration};
 use tauri::{ipc::Channel, AppHandle, Manager};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
@@ -11,6 +12,32 @@ pub enum Action {
     Cached,
     Prepare,
     Install,
+}
+
+// Only installation blocks window closure. Download and signature checks
+// outside this phase may be interrupted without losing the running version.
+#[derive(Default)]
+pub struct Installation(AtomicBool);
+
+impl Installation {
+    pub fn active(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn begin(&self) -> Result<Installing<'_>, String> {
+        self.0
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Installing(&self.0))
+            .map_err(|_| "正在安装更新。".to_string())
+    }
+}
+
+struct Installing<'a>(&'a AtomicBool);
+
+impl Drop for Installing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 #[cfg(windows)]
@@ -129,6 +156,8 @@ pub async fn desktop_update(
             Ok(Some(update.version))
         }
         Action::Install => {
+            let installation = app.state::<Installation>();
+            let _guard = installation.begin()?;
             let (update, bytes) = restore(&updater, &path).ok_or("invalid-cache")?;
             if version.as_ref() != Some(&update.version) {
                 return Err("invalid-cache".into());
@@ -152,5 +181,26 @@ pub async fn desktop_update(
                 app.restart()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installation_blocks_close_until_an_error_or_cancellation_returns() {
+        let installation = Installation::default();
+        let attempt = || -> Result<(), String> {
+            let _guard = installation.begin()?;
+            assert!(installation.active());
+            assert!(installation.begin().is_err());
+            assert!(installation.active());
+            Err("cancelled".into())
+        };
+        assert_eq!(attempt().unwrap_err(), "cancelled");
+        assert!(!installation.active());
+        drop(installation.begin().unwrap());
+        assert!(!installation.active());
     }
 }

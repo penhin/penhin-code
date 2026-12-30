@@ -117,7 +117,7 @@ function bindUpdates() {
 async function installUpdate() {
   if (!signedUpdates || !availableRelease || checkingUpdate() || dialog.open) return
   const report = settingsPage ? prefError : notify
-  if (jobs.size || prefsOperation) {
+  if (jobs.size || queries.size || prefsOperation) {
     return report(tr('请等待任务结束后再更新。', 'Wait for current tasks to finish before updating.'))
   }
   if (
